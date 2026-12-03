@@ -276,12 +276,13 @@ Fixes are applied to the server and fix failed can be due to (but not limited to
 
 Building the validation tools requires the source code of the Aerospike C client. Please clone it from GitHub.
 
-    git clone https://github.com/aerospike/aerospike-client-c.
+    git clone https://github.com/aerospike/aerospike-client-c
 
 Then build the client.
 
     cd aerospike-client-c
-    git checkout 5.2.8
+    git checkout 7.6.2
+    git submodule update --init --recursive
     make
     cd ..
 
@@ -335,9 +336,10 @@ package).
    changes `VERSION`; merge it.
 2. Run the Build and Release workflow on master with `release=true`. It builds
    and tests the Linux packages, the macOS `.pkg` and the Docker image, signs
-   them, publishes them to JFrog and creates the release bundle. Then it tags
-   the commit with `VERSION` and, alongside the tag, promotes the bundle to
-   TEST. With `release=false` it is a dry run that only builds and tests.
+   them, publishes all but the macOS `.pkg` to JFrog and creates the release
+   bundle. Then it tags the commit with `VERSION` and, alongside the tag,
+   promotes the bundle to TEST. With `release=false` it is a dry run that only
+   builds and tests.
 3. At GA the release candidate that passed is promoted with no rebuild. Push
    the bare `x.y.z` tag on its commit by hand, which drafts the GitHub release.
 

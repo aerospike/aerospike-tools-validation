@@ -82,7 +82,7 @@ concurrency:
 
 env:
   # The C client asvalidation links. Keep in step with .build.yml.
-  C_CLIENT_VERSION: "7.3.0"
+  C_CLIENT_VERSION: "7.6.2"
 
 jobs:
   validate-inputs:
@@ -812,10 +812,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p deploy-artifacts
+          # The macOS .pkg is built, notarized and install-tested, but not
+          # released, so only the Linux packages and their signatures ship.
+          # aql's filter deploys its .pkg; don't sync this one from it.
           find signed-artifacts/ -type f \( \
-            -name '*.deb' -o -name '*.rpm' -o -name '*.tgz' -o \
-            -name '*.tar' -o -name '*.dmg' -o -name '*.pkg' -o \
-            -name '*.exe' -o -name '*.asc' -o -name '*.sha256' \
+            -name '*.deb' -o -name '*.deb.*' -o -name '*.rpm' -o -name '*.rpm.*' \
           \) -exec cp -t deploy-artifacts/ {} +
           count=$(find deploy-artifacts/ -maxdepth 1 -type f | wc -l)
           echo "Deploy artifacts: ${count} file(s)"
