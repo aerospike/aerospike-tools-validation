@@ -65,7 +65,7 @@ jobs:
         working-directory: main
 
   e2e:
-    name: e2e (server 8.1 and 8.2)
+    name: e2e (server 5.7, 8.0, 8.1 and 8.2)
     runs-on: ubuntu-24.04
     steps:
       - name: Harden the runner (Audit all outbound calls)

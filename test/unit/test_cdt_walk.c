@@ -33,6 +33,8 @@
 #define EMPTY_OVER CDT_WALK_EMPTY_OVER
 #define INVALID_KEY CDT_WALK_INVALID_KEY
 #define CORRUPT CDT_WALK_CORRUPT
+#define VECTOR CDT_WALK_VECTOR
+#define VECTOR_ORDERED CDT_WALK_VECTOR_ORDERED
 
 static uint32_t g_checks;
 static uint32_t g_failures;
@@ -916,6 +918,323 @@ test_deep_small_stack(void)
 	tb_free(&tb);
 }
 
+// A string/blob whose first content byte is 16 is a vector in a list element or
+// map value, at any depth, with any raw header. Map keys, and anything inside
+// a list/map used as a key, are left to the key check.
+static void
+test_vectors(void)
+{
+	// Each raw header, holding subtype 16 then two bytes.
+	static const uint8_t raws[][8] = {
+		{ 0xa3, 0x10, 0x01, 0x02 },
+		{ 0xc4, 0x03, 0x10, 0x01, 0x02 },
+		{ 0xd9, 0x03, 0x10, 0x01, 0x02 },
+		{ 0xc5, 0x00, 0x03, 0x10, 0x01, 0x02 },
+		{ 0xda, 0x00, 0x03, 0x10, 0x01, 0x02 },
+		{ 0xc6, 0x00, 0x00, 0x00, 0x03, 0x10, 0x01, 0x02 },
+		{ 0xdb, 0x00, 0x00, 0x00, 0x03, 0x10, 0x01, 0x02 }
+	};
+	static const uint32_t raw_sz[] = { 4, 5, 5, 6, 6, 8, 8 };
+	tbuf tb = { 0 };
+
+	for (uint32_t i = 0; i < 7; i++) {
+		tb.sz = 0;
+		tb_u8(&tb, 0x91);
+		tb_raw(&tb, raws[i], raw_sz[i]);
+		expect(fmt("list element, header 0x%02x", raws[i][0]), &tb, 64, true,
+				VECTOR, 1, tb.sz);
+
+		tb.sz = 0;
+		tb_u8(&tb, 0x81);
+		tb_u8(&tb, 0x01);
+		tb_raw(&tb, raws[i], raw_sz[i]);
+		expect(fmt("map value, header 0x%02x", raws[i][0]), &tb, 64, true,
+				VECTOR, 1, tb.sz);
+
+		// The top-level value is not an element.
+		tb.sz = 0;
+		tb_raw(&tb, raws[i], raw_sz[i]);
+		expect(fmt("top level, header 0x%02x", raws[i][0]), &tb, 64, true, 0,
+				0, tb.sz);
+	}
+
+	// Other subtypes, and empty strings/blobs, are not vectors.
+	static const uint8_t others[] = { 0x00, 0x03, 0x04, 0x0f, 0x11, 0x12, 0x17,
+			0x90, 0xff };
+
+	for (uint32_t i = 0; i < sizeof(others); i++) {
+		uint8_t list[] = { 0x91, 0xa2, others[i], 0x10 };
+
+		tb.sz = 0;
+		tb_raw(&tb, list, sizeof(list));
+		expect(fmt("subtype 0x%02x", others[i]), &tb, 64, true, 0, 1, tb.sz);
+	}
+
+	static const uint8_t empty[][4] = { { 0x91, 0xa0 }, { 0x91, 0xc4, 0x00 },
+			{ 0x91, 0xd9, 0x00 }, { 0x81, 0x01, 0xa0 } };
+	static const uint32_t empty_sz[] = { 2, 3, 3, 3 };
+
+	for (uint32_t i = 0; i < 4; i++) {
+		tb.sz = 0;
+		tb_raw(&tb, empty[i], empty_sz[i]);
+		expect(fmt("empty raw %u", i), &tb, 64, true, 0, 1, tb.sz);
+	}
+
+	// Subtype 16 as a map key: the key check reports it, not the vector check.
+	uint8_t key[] = { 0x81, 0xa2, 0x10, 0x00, 0x01 };
+
+	tb.sz = 0;
+	tb_raw(&tb, key, sizeof(key));
+	expect("vector key, keys unchecked", &tb, 64, false, 0, 1, tb.sz);
+	expect("vector key, keys checked", &tb, 64, true, INVALID_KEY, 1, tb.sz);
+
+	// Inside a list used as a map key.
+	uint8_t in_key[] = { 0x81, 0x91, 0xa2, 0x10, 0x00, 0x01 };
+
+	tb.sz = 0;
+	tb_raw(&tb, in_key, sizeof(in_key));
+	expect("vector in a list key, keys unchecked", &tb, 64, false, 0, 2, tb.sz);
+	expect("vector in a list key, keys checked", &tb, 64, true, INVALID_KEY, 2,
+			tb.sz);
+
+	// The value after a vector key is still checked.
+	uint8_t key_and_value[] = { 0x81, 0xa2, 0x10, 0x00, 0xa2, 0x10, 0x00 };
+
+	tb.sz = 0;
+	tb_raw(&tb, key_and_value, sizeof(key_and_value));
+	expect("vector key and value", &tb, 64, false, VECTOR, 1, tb.sz);
+
+	// A map after a list key: its values are not inside the key.
+	uint8_t after_key[] = { 0x82, 0x91, 0x01, 0x01, 0x02, 0x91, 0xa2, 0x10,
+			0x00 };
+
+	tb.sz = 0;
+	tb_raw(&tb, after_key, sizeof(after_key));
+	expect("vector after a list key", &tb, 64, false, VECTOR, 2, tb.sz);
+
+	// Ordered and key-ordered map meta pairs are skipped, and a key-ordered
+	// map's values don't affect its order.
+	uint8_t kmap[] = { 0x82, 0xc7, 0x00, 0x01, 0xc0, 0x01, 0xa2, 0x10, 0x00 };
+
+	tb.sz = 0;
+	tb_raw(&tb, kmap, sizeof(kmap));
+	expect("k-ordered map value", &tb, 64, true, VECTOR, 1, tb.sz);
+
+	tb_free(&tb);
+}
+
+// A vector at each depth, through lists, maps and both.
+static void
+test_vector_depths(void)
+{
+	static const uint8_t vec[] = { 0xa3, 0x10, 0x00, 0x00 };
+
+	for (uint32_t d = 1; d <= 66; d++) {
+		tbuf tb = { 0 };
+
+		chain_into(&tb, d, (const uint8_t[]){ 0x91 }, 1);
+		tb_raw(&tb, vec, sizeof(vec));
+
+		if (d <= 64) {
+			expect(fmt("list chain vector %u", d), &tb, 64, true, VECTOR, d,
+					tb.sz);
+		}
+		else {
+			// The walk stops at the level past the limit, before the vector.
+			expect(fmt("list chain vector %u", d), &tb, 64, true, OVER, 65, 0);
+		}
+
+		tb.sz = 0;
+
+		for (uint32_t i = 0; i < d; i++) {
+			tb_u8(&tb, 0x81);
+			tb_u8(&tb, (uint8_t)(i & 0x7f));
+		}
+
+		tb_raw(&tb, vec, sizeof(vec));
+
+		if (d <= 64) {
+			expect(fmt("map chain vector %u", d), &tb, 64, true, VECTOR, d,
+					tb.sz);
+		}
+
+		// Alternate list and map, with the vector last in a wide level.
+		tb.sz = 0;
+
+		for (uint32_t i = 0; i < d; i++) {
+			if ((i & 1) == 0) {
+				tb_u8(&tb, 0x92);
+				tb_u8(&tb, 0x01);
+			}
+			else {
+				tb_u8(&tb, 0x82);
+				tb_u8(&tb, 0x01);
+				tb_u8(&tb, 0x02);
+				tb_u8(&tb, 0x03);
+			}
+		}
+
+		tb_raw(&tb, vec, sizeof(vec));
+
+		if (d <= 64) {
+			expect(fmt("mixed chain vector %u", d), &tb, 64, true, VECTOR, d,
+					tb.sz);
+		}
+
+		tb_free(&tb);
+	}
+}
+
+// Any list whose first element is an ext with bit 0 of its type byte set is
+// ordered, and so is everything below it.
+static void
+test_vector_ordered(void)
+{
+	tbuf tb = { 0 };
+
+	static const uint8_t exts[][6] = {
+		{ 0xc7, 0x00, 0x01 },
+		{ 0xc8, 0x00, 0x00, 0x01 },
+		{ 0xc9, 0x00, 0x00, 0x00, 0x00, 0x01 },
+		{ 0xd4, 0x01, 0x00 },
+		{ 0xd5, 0x01, 0x00, 0x00 }
+	};
+	static const uint32_t ext_sz[] = { 3, 4, 6, 3, 4 };
+	static const uint8_t vec[] = { 0xa2, 0x10, 0x00 };
+
+	for (uint32_t i = 0; i < 5; i++) {
+		tb.sz = 0;
+		tb_u8(&tb, 0x92);
+		tb_raw(&tb, exts[i], ext_sz[i]);
+		tb_raw(&tb, vec, sizeof(vec));
+		expect(fmt("ordered list, ext 0x%02x", exts[i][0]), &tb, 64, true,
+				VECTOR | VECTOR_ORDERED, 1, tb.sz);
+	}
+
+	// Flags 0 is unordered.
+	uint8_t unordered[] = { 0x92, 0xc7, 0x00, 0x00, 0xa2, 0x10, 0x00 };
+
+	tb.sz = 0;
+	tb_raw(&tb, unordered, sizeof(unordered));
+	expect("unordered list with flags", &tb, 64, true, VECTOR, 1, tb.sz);
+
+	// Below an ordered list, through a map value and a list.
+	uint8_t below[] = { 0x92, 0xc7, 0x00, 0x01, 0x81, 0x01, 0x91, 0xa2, 0x10,
+			0x00 };
+
+	tb.sz = 0;
+	tb_raw(&tb, below, sizeof(below));
+	expect("below an ordered list", &tb, 64, true, VECTOR | VECTOR_ORDERED, 3,
+			tb.sz);
+
+	// Beside a nested ordered list, not in it.
+	uint8_t beside[] = { 0x92, 0x92, 0xc7, 0x00, 0x01, 0x01, 0xa2, 0x10, 0x00 };
+
+	tb.sz = 0;
+	tb_raw(&tb, beside, sizeof(beside));
+	expect("beside an ordered list", &tb, 64, true, VECTOR, 2, tb.sz);
+
+	// An ordered list without a vector.
+	uint8_t no_vec[] = { 0x92, 0xc7, 0x00, 0x01, 0xa2, 0x04, 0x00 };
+
+	tb.sz = 0;
+	tb_raw(&tb, no_vec, sizeof(no_vec));
+	expect("ordered list, blob", &tb, 64, true, 0, 1, tb.sz);
+
+	tb_free(&tb);
+}
+
+// The fix changes exactly the subtype byte of each vector, and nothing else.
+static void
+test_vector_fix(void)
+{
+	tbuf tb = { 0 };
+	uint32_t want_off[8];
+	uint32_t n_want = 0;
+
+	// [vec, {1: vec, vec-key: 2, 3: [vec(str8), blob]}, "s", vec(bin16)]
+	tb_u8(&tb, 0x94);
+	want_off[n_want++] = tb.sz + 1;
+	tb_raw(&tb, (const uint8_t[]){ 0xa3, 0x10, 0x01, 0x02 }, 4);
+	tb_u8(&tb, 0x83);
+	tb_u8(&tb, 0x01);
+	want_off[n_want++] = tb.sz + 1;
+	tb_raw(&tb, (const uint8_t[]){ 0xa2, 0x10, 0x10 }, 3);
+
+	uint32_t key_off = tb.sz + 1;
+
+	tb_raw(&tb, (const uint8_t[]){ 0xa2, 0x10, 0x00 }, 3);
+	tb_u8(&tb, 0x02);
+	tb_u8(&tb, 0x03);
+	tb_u8(&tb, 0x92);
+	want_off[n_want++] = tb.sz + 2;
+	tb_raw(&tb, (const uint8_t[]){ 0xd9, 0x02, 0x10, 0x10 }, 4);
+	tb_raw(&tb, (const uint8_t[]){ 0xc4, 0x02, 0x04, 0x10 }, 4);
+	tb_raw(&tb, (const uint8_t[]){ 0xa2, 0x03, 0x10 }, 3);
+	want_off[n_want++] = tb.sz + 3;
+	tb_raw(&tb, (const uint8_t[]){ 0xc5, 0x00, 0x02, 0x10, 0x10 }, 5);
+
+	expect("fix input", &tb, 64, false, VECTOR, 3, tb.sz);
+
+	uint8_t *orig = malloc(tb.sz);
+
+	memcpy(orig, tb.buf, tb.sz);
+
+	cdt_walk_result res;
+
+	cdt_walk_fix_vectors(tb.buf, tb.sz, 64, &res);
+	g_checks++;
+
+	if (res.flags != VECTOR || res.n_vectors != n_want || res.sz != tb.sz) {
+		g_failures++;
+		fprintf(stderr, "FAIL fix: flags 0x%x n_vectors %u sz %u\n", res.flags,
+				res.n_vectors, res.sz);
+	}
+
+	for (uint32_t i = 0; i < tb.sz; i++) {
+		bool patched = false;
+
+		for (uint32_t j = 0; j < n_want; j++) {
+			patched = patched || want_off[j] == i;
+		}
+
+		uint8_t want = patched ? 0x04 : orig[i];
+
+		g_checks++;
+
+		if (tb.buf[i] != want) {
+			g_failures++;
+			fprintf(stderr, "FAIL fix byte %u: got 0x%02x, want 0x%02x\n", i,
+					tb.buf[i], want);
+		}
+	}
+
+	g_checks++;
+
+	if (tb.buf[key_off] != 0x10) {
+		g_failures++;
+		fprintf(stderr, "FAIL fix changed a map key\n");
+	}
+
+	// Fixed, the value has no vectors, and its only invalid key is left.
+	expect("after fix", &tb, 64, false, 0, 3, tb.sz);
+	expect("after fix, keys checked", &tb, 64, true, INVALID_KEY, 3, tb.sz);
+
+	// Walking reports a count but changes nothing.
+	memcpy(tb.buf, orig, tb.sz);
+	cdt_walk(tb.buf, tb.sz, 64, false, &res);
+	g_checks++;
+
+	if (res.n_vectors != n_want || memcmp(tb.buf, orig, tb.sz) != 0) {
+		g_failures++;
+		fprintf(stderr, "FAIL walk: n_vectors %u, or the walk changed bytes\n",
+				res.n_vectors);
+	}
+
+	free(orig);
+	tb_free(&tb);
+}
+
 
 //==========================================================
 // Main.
@@ -936,6 +1255,10 @@ main(void)
 	test_max_depth();
 	test_complex_nesting();
 	test_deep_small_stack();
+	test_vectors();
+	test_vector_depths();
+	test_vector_ordered();
+	test_vector_fix();
 
 	printf("test_cdt_walk: %u checks, %u failures\n", g_checks, g_failures);
 

@@ -27,6 +27,7 @@
 #include <stdint.h>
 
 #include <shared.h>
+#include <vector_check.h>
 
 #define DEFAULT_FILE_LIMIT 250                      ///< By default, start a new backup file when
                                                     ///  the current backup file crosses this size
@@ -41,6 +42,7 @@
 #define DEFAULT_CDT_MAX_DEPTH 64                    ///< Server 8.2 rejects lists/maps nested
                                                     ///  deeper than this.
 #define EXIT_CDT_DEPTH 3                            ///< Exit code for --fail-on-cdt-depth.
+#define EXIT_VECTOR 4                               ///< Exit code for --fail-on-vector.
 
 // Only used for counters: nothing else is ordered by them, and final values
 // are read after the worker threads are joined.
@@ -141,6 +143,21 @@ typedef struct {
 	uint64_t cdt_fix_skipped_depth;     ///< Fixes skipped because the record is too deep.
 	uint32_t cdt_deepest;               ///< Deepest list/map level seen, at most
 	                                    ///  cdt_max_depth + 1.
+
+	bool vector_fix;                    ///< Rewrite what server 8.2.1 refuses as a vector.
+	bool vector_only;                   ///< Only run the vector checks.
+	bool fail_on_vector;                ///< Exit with EXIT_VECTOR on a vector finding.
+
+	uint64_t vector_bins;               ///< Bins of particle type 16.
+	uint64_t vector_results[VECTOR_N_RESULTS]; ///< Those bins by check result,
+	                                    ///  VECTOR_OK being the valid ones.
+	uint64_t vector_fixed;              ///< Malformed ones rewritten as blobs.
+	uint64_t vector_fix_failed;
+	uint64_t cdt_vector_bins;           ///< List/map bins holding vector bytes.
+	uint64_t cdt_vector_fixed;
+	uint64_t cdt_vector_fix_failed;
+	uint64_t cdt_fix_skipped_vector;    ///< List fixes skipped because the record
+	                                    ///  still holds vector findings.
 } backup_config;
 
 ///
