@@ -68,6 +68,7 @@ typedef enum {
 	BIN_MALFORMED, // a malformed type-16 vector, rewritten as a blob
 	BIN_CDT, // a list/map holding vector bytes, patched
 	BIN_INT,
+	BIN_BOOL,
 	BIN_HLL // an empty HyperLogLog, left alone
 } bin_class;
 
@@ -404,9 +405,13 @@ build(void)
 	b->ival = 7;
 
 	// The output file must hold every bin type of a flagged record.
-	r = add_rec("with-hll");
+	r = add_rec("other-bin-types");
 	add_cdt(r, "l", AS_BYTES_LIST, cdt_list_d1);
 	add_bin(r, "h", BIN_HLL, AS_BYTES_HLL);
+	b = add_bin(r, "t", BIN_BOOL, AS_BYTES_BOOL);
+	b->ival = 1;
+	b = add_bin(r, "f", BIN_BOOL, AS_BYTES_BOOL);
+	b->ival = 0;
 }
 
 static bool
@@ -487,6 +492,9 @@ put_rec(aerospike *as, const char *ns, const trec *r, as_error *err)
 
 		if (b->cls == BIN_INT) {
 			as_operations_add_write_int64(&ops, b->name, b->ival);
+		}
+		else if (b->cls == BIN_BOOL) {
+			as_operations_add_write_bool(&ops, b->name, b->ival != 0);
 		}
 		else if (b->cls == BIN_HLL) {
 			as_operations_hll_init(&ops, b->name, NULL, NULL, 4);
@@ -678,6 +686,11 @@ verify(aerospike *as, const char *ns, bool fixed)
 				check(got != NULL && as_val_type(got->valuep) == AS_INTEGER &&
 						((as_integer *)got->valuep)->value == b->ival,
 						"integer changed", r->key, b->name);
+				break;
+			case BIN_BOOL:
+				check(got != NULL && as_val_type(got->valuep) == AS_BOOLEAN &&
+						((as_boolean *)got->valuep)->value == (b->ival != 0),
+						"boolean changed", r->key, b->name);
 				break;
 			case BIN_HLL:
 				check(got != NULL && as_val_type(got->valuep) == AS_BYTES &&

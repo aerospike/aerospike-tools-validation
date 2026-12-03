@@ -115,6 +115,31 @@ text_output_double(uint64_t *bytes, FILE *fd, const char *prefix1, const char *p
 }
 
 ///
+/// Writes a boolean to the backup file, as T or F like asbackup does.
+///
+/// @param bytes    Increased by the number of bytes written to the backup file.
+/// @param fd       The file descriptor of the backup file.
+/// @param prefix1  The first string prefix.
+/// @param prefix2  The second string prefix.
+/// @param val      The boolean value to be written.
+///
+/// @result         `true`, if successful.
+///
+static bool
+text_output_boolean(uint64_t *bytes, FILE *fd, const char *prefix1, const char *prefix2,
+		as_val *val)
+{
+	as_boolean *v = as_boolean_fromval(val);
+
+	if (fprintf_bytes(bytes, fd, "%s%s %c\n", prefix1, prefix2, v->value ? 'T' : 'F') < 0) {
+		err_code("Error while writing boolean to validation file");
+		return false;
+	}
+
+	return true;
+}
+
+///
 /// Writes a BLOB to the backup file.
 ///
 /// @param bytes    Increased by the number of bytes written to the backup file.
@@ -304,6 +329,9 @@ text_output_value(uint64_t *bytes, FILE *fd, bool compact, const char *bin_name,
 
 	case AS_DOUBLE:
 		return text_output_double(bytes, fd, "- D ", bin_name, val);
+
+	case AS_BOOLEAN:
+		return text_output_boolean(bytes, fd, "- Z ", bin_name, val);
 
 	case AS_STRING:
 		return text_output_string(bytes, fd, "- S ", bin_name, val);
