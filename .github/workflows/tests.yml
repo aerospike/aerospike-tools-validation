@@ -12,16 +12,16 @@ defaults:
   run:
     shell: bash
 
+env:
+  # The C client asvalidation links. Keep in step with .build.yml. It also
+  # needs the depth-limited deserializer (7.6.0+) that the strict differential
+  # test compares against.
+  C_CLIENT_VERSION: "7.6.2"
+
 jobs:
   unit:
-    name: make test (client ${{ matrix.client }})
+    name: make test
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        # 7.6.2 is the client the builds pin, and has the depth-limited
-        # deserializer the strict differential test compares against.
-        client: [ "7.6.2" ]
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
@@ -44,14 +44,14 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: client
-          key: c-client-${{ matrix.client }}-ubuntu-24.04
+          key: c-client-${{ env.C_CLIENT_VERSION }}-ubuntu-24.04
 
       - name: Checkout C client
         if: steps.cache-client.outputs.cache-hit != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: aerospike/aerospike-client-c
-          ref: ${{ matrix.client }}
+          ref: ${{ env.C_CLIENT_VERSION }}
           submodules: recursive
           path: client
 
@@ -89,14 +89,14 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: client
-          key: c-client-7.6.2-ubuntu-24.04
+          key: c-client-${{ env.C_CLIENT_VERSION }}-ubuntu-24.04
 
       - name: Checkout C client
         if: steps.cache-client.outputs.cache-hit != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: aerospike/aerospike-client-c
-          ref: 7.6.2
+          ref: ${{ env.C_CLIENT_VERSION }}
           submodules: recursive
           path: client
 
