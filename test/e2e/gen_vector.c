@@ -25,6 +25,7 @@
 //   gencheck  calls vector_fix_record() directly to check that it doesn't
 //             overwrite a record updated or deleted since it was read, and
 //             doesn't patch a vector in an ordered list
+//   bulk      writes -r flagged records of about 64 KiB each, to set "vec-bulk"
 //
 // --no-type16 says the server refuses particle type 16 (server 5.7). Records
 // holding a type-16 bin must then be refused, and the rest stored.
@@ -922,12 +923,48 @@ gencheck(aerospike *as, const char *ns)
 // Main.
 //
 
+static int
+bulk(aerospike *as, const char *ns, uint32_t n_records)
+{
+	static uint8_t blob[60000];
+	wbuf list = { 0 };
+
+	memset(blob, 0x5a, sizeof(blob));
+	mp_list(&list, 2);
+	mp_vec(&list, AS_BYTES_VECTOR, 1);
+	mp_raw(&list, AS_BYTES_BLOB, blob, sizeof(blob));
+
+	for (uint32_t i = 0; i < n_records; i++) {
+		char key_str[32];
+		as_key key;
+		as_record rec;
+		as_error err;
+
+		snprintf(key_str, sizeof(key_str), "bulk-%u", i);
+		as_key_init_str(&key, ns, "vec-bulk", key_str);
+		as_record_inita(&rec, 1);
+		as_record_set_raw_typep(&rec, "l", list.buf, list.sz, AS_BYTES_LIST,
+				false);
+
+		as_status st = aerospike_key_put(as, &err, NULL, &key, &rec);
+
+		as_record_destroy(&rec);
+		as_key_destroy(&key);
+		check(st == AEROSPIKE_OK, "put", key_str, NULL);
+	}
+
+	free(list.buf);
+	printf("bulk: %u records, %u failures\n", n_records, g_failures);
+
+	return g_failures == 0 ? 0 : 1;
+}
+
 static void
 usage(void)
 {
 	fprintf(stderr,
-			"usage: gen_vector load|verify|gencheck -h host [-p port] -n ns\n"
-			"                  [--no-type16] [--fixed|--unfixed]\n");
+			"usage: gen_vector load|verify|gencheck|bulk -h host [-p port] -n ns\n"
+			"                  [--no-type16] [--fixed|--unfixed] [-r records]\n");
 	exit(2);
 }
 
@@ -943,6 +980,7 @@ main(int argc, char **argv)
 	const char *ns = NULL;
 	uint16_t port = 3000;
 	int fixed = -1;
+	uint32_t n_records = 0;
 
 	for (int i = 2; i < argc; i++) {
 		if (strcmp(argv[i], "-h") == 0 && i + 1 < argc) {
@@ -953,6 +991,9 @@ main(int argc, char **argv)
 		}
 		else if (strcmp(argv[i], "-n") == 0 && i + 1 < argc) {
 			ns = argv[++i];
+		}
+		else if (strcmp(argv[i], "-r") == 0 && i + 1 < argc) {
+			n_records = (uint32_t)atoi(argv[++i]);
 		}
 		else if (strcmp(argv[i], "--no-type16") == 0) {
 			g_no_type16 = true;
@@ -997,6 +1038,9 @@ main(int argc, char **argv)
 	}
 	else if (strcmp(mode, "gencheck") == 0) {
 		rc = gencheck(&as, ns);
+	}
+	else if (strcmp(mode, "bulk") == 0 && n_records != 0) {
+		rc = bulk(&as, ns, n_records);
 	}
 	else {
 		usage();

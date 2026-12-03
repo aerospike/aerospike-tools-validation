@@ -15,6 +15,9 @@
 #   vectors and TTLs, and a second run reports none.
 # - The fix doesn't overwrite a record updated or deleted since it was read
 #   (gen_vector gencheck).
+# - A scan the server aborts fails the run (exit code 1), rather than ending it
+#   with the counts of the records checked so far. Checked on the first image
+#   only: the handling is the tool's.
 #
 # Servers before 7.0 have no particle type 16 and refuse it, so on 5.7 only the
 # records without one are loaded.
@@ -165,6 +168,28 @@ check_mode() {
 	fi
 }
 
+# Loads ~48 MB of flagged records, and aborts the scan on the server while
+# --nice keeps asvalidation from draining it.
+check_scan_abort() {
+	run bin/test/gen_vector bulk -h "$host" -n test -r 800 >/dev/null ||
+		{ fail "bulk load"; return; }
+
+	rc=0
+	run bin/asvalidation -h "$host" -n test -s vec-bulk -o "$work/out.asb" -r \
+		--nice 8 --fail-on-vector >"$work/log" 2>&1 &
+	local pid=$!
+
+	sleep 1
+	docker exec "$name" asinfo -v 'query-abort-all:' >/dev/null 2>&1 || true
+	docker exec "$name" asinfo -v 'scan-abort-all:' >/dev/null 2>&1 || true
+	wait "$pid" || rc=$?
+
+	echo "  scan aborted by the server: exit $rc"
+	grep -q "AEROSPIKE_ERR_SCAN_ABORTED" "$work/log" ||
+		fail "scan abort: the scan finished before the abort"
+	[ "$rc" = 1 ] || fail "scan abort: exit code $rc, expected 1"
+}
+
 test_image() {
 	local image=$1 platform=$2
 	local conf build major opts=()
@@ -218,6 +243,10 @@ test_image() {
 
 	run bin/test/gen_vector gencheck -h "$host" -n test ${opts[@]+"${opts[@]}"} 2>"$work/gencheck.err" |
 		sed 's/^/  /' || { cat "$work/gencheck.err"; fail "gencheck"; }
+
+	if [ "$image" = "${images[0]%%,*}" ]; then
+		check_scan_abort
+	fi
 }
 
 # Option conflicts are caught before connecting.

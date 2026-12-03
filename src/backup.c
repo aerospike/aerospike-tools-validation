@@ -815,6 +815,11 @@ backup_thread_func(void *cont)
 			err("Error while closing output file");
 			break;
 		}
+
+		// The scan stopped early, so not every record was checked.
+		if (status != AEROSPIKE_OK) {
+			break;
+		}
 	}
 
 	if (res != (void *)EXIT_SUCCESS) {
