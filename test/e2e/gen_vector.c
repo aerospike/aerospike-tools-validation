@@ -38,6 +38,7 @@
 
 #include <aerospike/aerospike.h>
 #include <aerospike/aerospike_key.h>
+#include <aerospike/as_hll_operations.h>
 #include <aerospike/as_operations.h>
 #include <aerospike/as_record.h>
 
@@ -65,7 +66,8 @@ typedef enum {
 	BIN_VALID, // a valid type-16 vector, left alone
 	BIN_MALFORMED, // a malformed type-16 vector, rewritten as a blob
 	BIN_CDT, // a list/map holding vector bytes, patched
-	BIN_INT
+	BIN_INT,
+	BIN_HLL // an empty HyperLogLog, left alone
 } bin_class;
 
 typedef struct wbuf_s {
@@ -399,6 +401,11 @@ build(void)
 	add_cdt(r, "c", AS_BYTES_LIST, cdt_clean);
 	b = add_bin(r, "i", BIN_INT, AS_BYTES_INTEGER);
 	b->ival = 7;
+
+	// The output file must hold every bin type of a flagged record.
+	r = add_rec("with-hll");
+	add_cdt(r, "l", AS_BYTES_LIST, cdt_list_d1);
+	add_bin(r, "h", BIN_HLL, AS_BYTES_HLL);
 }
 
 static bool
@@ -479,6 +486,9 @@ put_rec(aerospike *as, const char *ns, const trec *r, as_error *err)
 
 		if (b->cls == BIN_INT) {
 			as_operations_add_write_int64(&ops, b->name, b->ival);
+		}
+		else if (b->cls == BIN_HLL) {
+			as_operations_hll_init(&ops, b->name, NULL, NULL, 4);
 		}
 		else {
 			as_bytes *v = as_bytes_new_wrap(b->orig.buf, b->orig.sz, false);
@@ -667,6 +677,12 @@ verify(aerospike *as, const char *ns, bool fixed)
 				check(got != NULL && as_val_type(got->valuep) == AS_INTEGER &&
 						((as_integer *)got->valuep)->value == b->ival,
 						"integer changed", r->key, b->name);
+				break;
+			case BIN_HLL:
+				check(got != NULL && as_val_type(got->valuep) == AS_BYTES &&
+						as_bytes_get_type((as_bytes *)got->valuep) ==
+								AS_BYTES_HLL, "not a HyperLogLog", r->key,
+						b->name);
 				break;
 			case BIN_CLEAN:
 			case BIN_VALID:

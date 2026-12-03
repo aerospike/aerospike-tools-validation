@@ -576,6 +576,7 @@ Actually, the above `["B"]` form is not the only way to represent bytes-valued b
 | `["R"]` | Ruby bytes value. |
 | `["H"]` | PHP bytes value. |
 | `["E"]` | Erlang bytes value. |
+| `["Y"]` | HyperLogLog value, opaquely represented as a bytes value. |
 | `["M"]` | Map value, opaquely represented as a bytes value. |
 | `["L"]` | List value, opaquely represented as a bytes value. |
 | `["U"]` | LDT value, opaquely represented as a bytes value. Deprecated. |
