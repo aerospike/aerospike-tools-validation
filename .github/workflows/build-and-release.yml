@@ -813,11 +813,11 @@ jobs:
           set -euo pipefail
           mkdir -p deploy-artifacts
           # The macOS .pkg is built, notarized and install-tested, but not
-          # released: it and its .asc/.sha256 files stay out of the deploy set.
+          # released, so only the Linux packages and their signatures ship.
+          # aql's filter deploys its .pkg; don't sync this one from it.
           find signed-artifacts/ -type f \( \
-            -name '*.deb' -o -name '*.rpm' -o -name '*.tgz' -o \
-            -name '*.tar' -o -name '*.exe' -o -name '*.asc' -o -name '*.sha256' \
-          \) ! -name '*.pkg.*' ! -name '*.dmg.*' -exec cp -t deploy-artifacts/ {} +
+            -name '*.deb' -o -name '*.deb.*' -o -name '*.rpm' -o -name '*.rpm.*' \
+          \) -exec cp -t deploy-artifacts/ {} +
           count=$(find deploy-artifacts/ -maxdepth 1 -type f | wc -l)
           echo "Deploy artifacts: ${count} file(s)"
           ls -la deploy-artifacts/
