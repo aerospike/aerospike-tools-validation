@@ -19,9 +19,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 7.3.0 is the client .build.yml pins; 7.6.2 has the depth-limited
+        # 7.6.2 is the client the builds pin, and has the depth-limited
         # deserializer the strict differential test compares against.
-        client: [ "7.3.0", "7.6.2" ]
+        client: [ "7.6.2" ]
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1

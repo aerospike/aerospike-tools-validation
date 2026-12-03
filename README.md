@@ -335,7 +335,8 @@ package).
    changes `VERSION`; merge it.
 2. Run the Build and Release workflow on master with `release=true`. It builds
    and tests the Linux packages, the macOS `.pkg` and the Docker image, signs
-   them, publishes them to JFrog and creates the release bundle. Then it tags
+   them, publishes all but the macOS `.pkg` to JFrog and creates the release
+   bundle. Then it tags
    the commit with `VERSION` and, alongside the tag, promotes the bundle to
    TEST. With `release=false` it is a dry run that only builds and tests.
 3. At GA the release candidate that passed is promoted with no rebuild. Push

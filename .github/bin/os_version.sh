@@ -114,10 +114,7 @@ main() {
 		case "$distro_id" in
 		'debian' )
 		debian_version=$(cat /etc/debian_version | tr '[:upper:]' '[:lower:]')
-		if [[ "$debian_version" = "bullseye"* ]]
-		then
-			debian_version=11
-		elif [[ "$debian_version" = "bookworm"* ]]
+		if [[ "$debian_version" = "bookworm"* ]]
 		then
 			debian_version=12
 		elif [[ "$debian_version" = "trixie"* ]]
