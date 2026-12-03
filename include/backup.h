@@ -204,4 +204,6 @@ typedef struct {
 	uint64_t byte_count_node;           ///< Counts the number of bytes written to all backup files
 	                                    ///  for the currently processed cluster node.
 	uint32_t cdt_deepest;               ///< Deepest list/map level seen in this node's scan.
+	bool failed;                        ///< The scan callback stopped the scan early. The
+	                                    ///  client reports such a scan as successful.
 } per_node_context;

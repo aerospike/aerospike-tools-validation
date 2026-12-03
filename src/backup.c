@@ -598,6 +598,8 @@ cdt_check(aerospike *as, as_record *rec, backup_config *bc, uint32_t *deepest)
 static bool
 scan_callback(const as_val *val, void *cont)
 {
+	per_node_context *pnc = cont;
+
 	if (val == NULL) {
 		if (verbose) {
 			ver("Received scan end marker");
@@ -611,6 +613,7 @@ scan_callback(const as_val *val, void *cont)
 			ver("Callback detected failure");
 		}
 
+		pnc->failed = true;
 		return false;
 	}
 
@@ -618,16 +621,16 @@ scan_callback(const as_val *val, void *cont)
 
 	if (rec == NULL) {
 		err("Received value of unexpected type %d", (int32_t)as_val_type(val));
+		pnc->failed = true;
 		return false;
 	}
 
 	if (rec->key.ns[0] == 0) {
 		err("Received record without namespace, generation %d, %d bin(s)", rec->gen,
 				rec->bins.size);
+		pnc->failed = true;
 		return false;
 	}
-
-	per_node_context *pnc = cont;
 
 	atomic_incr(&pnc->conf->rec_count_checked);
 
@@ -644,11 +647,13 @@ scan_callback(const as_val *val, void *cont)
 
 		if (!close_dir_file(pnc)) {
 			err("Error while closing old output file");
+			pnc->failed = true;
 			return false;
 		}
 
 		if (!open_dir_file(pnc)) {
 			err("Error while opening new output file");
+			pnc->failed = true;
 			return false;
 		}
 	}
@@ -668,6 +673,7 @@ scan_callback(const as_val *val, void *cont)
 
 	if (!ok) {
 		err("Error while storing record in output file");
+		pnc->failed = true;
 		return false;
 	}
 
@@ -754,6 +760,7 @@ backup_thread_func(void *cont)
 		pnc.file_count = 0;
 		pnc.rec_count_node = pnc.byte_count_node = 0;
 		pnc.cdt_deepest = 0;
+		pnc.failed = false;
 
 		inf("Starting validation for node %s", pnc.node_name);
 
@@ -797,6 +804,11 @@ backup_thread_func(void *cont)
 			goto close_file;
 		}
 
+		// The callback logged why it stopped the scan.
+		if (pnc.failed) {
+			goto close_file;
+		}
+
 		inf("Completed validation for node %s, records: %" PRIu64 ", size: %" PRIu64 " "
 				"(~%" PRIu64 " B/rec)", pnc.node_name, pnc.rec_count_node,
 				pnc.byte_count_node,
@@ -817,7 +829,7 @@ backup_thread_func(void *cont)
 		}
 
 		// The scan stopped early, so not every record was checked.
-		if (status != AEROSPIKE_OK) {
+		if (status != AEROSPIKE_OK || pnc.failed) {
 			break;
 		}
 	}
