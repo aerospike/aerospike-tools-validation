@@ -292,8 +292,8 @@ test_image() {
 		fail "fix after gencheck: expected VECTOR:$valid:$valid:0:$left:0:$left"
 	[ "$records" = $((unfixable_recs + 1)) ] ||
 		fail "fix after gencheck: $records records written, expected $((unfixable_recs + 1))"
-	grep -qE "\] +1   Fix failed\$" "$work/log" ||
-		fail "fix after gencheck: no list/map Fix failed line of 1"
+	grep -qE "\] +$left   Fix failed\$" "$work/log" ||
+		fail "fix after gencheck: no list/map Fix failed line of $left"
 
 	# A list nested too deep as well: exit code 3 takes precedence over 4.
 	run bin/test/gen_vector deep -h "$host" -n test >/dev/null || fail "deep load"
