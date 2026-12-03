@@ -52,8 +52,8 @@ text_bytes_type_to_label(as_bytes_type type)
 	}
 
 	// The backup format has no vector type, so a type-16 bin is written as
-	// a blob with the same bytes - what --vector-fix turns a malformed one
-	// into.
+	// a blob with the same bytes. That is also what --vector-fix turns a
+	// malformed one into.
 	if (type == AS_BYTES_VECTOR) {
 		return 'B';
 	}

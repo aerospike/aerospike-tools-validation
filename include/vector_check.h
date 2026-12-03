@@ -28,10 +28,6 @@
 // Typedefs & constants.
 //
 
-// Particle type 16. Server 8.2.1 reads it as a vector; earlier servers stored
-// it as an opaque blob.
-#define VECTOR_PARTICLE_TYPE 16
-
 // The version 1 header: version, element type, then a little-endian 32-bit
 // dimension count.
 #define VECTOR_HEADER_SZ 6
@@ -60,8 +56,9 @@ typedef enum {
 // Public API.
 //
 
-// Checks a type-16 value the way server 8.2.1 does (vector_check_structure()
-// then vector_check_all() in as/src/base/particle_vector.c).
+// Checks a type-16 value the way server 8.2.1's vector_check_all() does, in
+// as/src/base/particle_vector.c. That runs vector_check_structure(), in
+// as/include/base/particle_vector.h, then the non-finite element scan.
 vector_result vector_check(const uint8_t *buf, uint32_t sz);
 
 // The summary line a result counts under.

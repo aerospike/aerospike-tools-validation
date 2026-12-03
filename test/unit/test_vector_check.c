@@ -147,6 +147,33 @@ test_structure(void)
 	uint8_t huge[6] = { 1, DOUBLE, 0xff, 0xff, 0xff, 0xff };
 
 	expect("2^32-1 dimensions", huge, 6, VECTOR_TOO_MANY_DIMENSIONS);
+
+	// The orders the cases above leave open. Each buffer holds exactly 'sz'
+	// bytes, so ASan catches a read past the value.
+	uint8_t bad_hdr[6] = { 2, 9, 0, 0, 0, 0 };
+
+	for (uint32_t n = 1; n < 6; n++) {
+		uint8_t *p = malloc(n);
+
+		memcpy(p, bad_hdr, n);
+		expect("short before version", p, n, VECTOR_SHORT);
+		free(p);
+	}
+
+	bad_hdr[0] = 1;
+	expect("element type before no dimensions", bad_hdr, 6,
+			VECTOR_ELEMENT_TYPE);
+
+	// Three float elements declared, two present.
+	static const uint8_t two_of_three[14] = { 1, FLOAT, 3, 0, 0, 0,
+			0, 0, 0x80, 0x3f, 0, 0, 0x80, 0x3f };
+	uint8_t *p = malloc(sizeof(two_of_three));
+
+	memcpy(p, two_of_three, sizeof(two_of_three));
+	expect("size, elements not read", p, sizeof(two_of_three), VECTOR_SIZE);
+	p[9] = 0x7f; // the first element is +Inf
+	expect("size before non-finite", p, sizeof(two_of_three), VECTOR_SIZE);
+	free(p);
 }
 
 static void

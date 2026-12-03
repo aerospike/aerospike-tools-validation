@@ -7,7 +7,7 @@ specified. Records without CDTs or detected errors are ignored.
 
 It also finds list and map bins nested deeper than Aerospike Database 8.2
 accepts (64 levels), and data that Aerospike Database 8.2.1 refuses as a
-malformed vector, so they can be dealt with before an upgrade.
+vector, so they can be dealt with before an upgrade.
 
 By default, no fixes are applied and the fix counts should report zero in
 the summary printout.  Aerospike recommends first running the validation tool without the fix
@@ -73,16 +73,18 @@ upgrade, but on 8.2.1 rewriting the record fails with error 4, `asrestore` of a
 backup holding it fails for that record, and vector distance on a malformed
 vector evaluates to unknown. Reads still return the stored bytes.
 
-asvalidation checks for this in every mode. The fix, `--vector-fix`, keeps valid
-vector bins and turns everything else 8.2.1 refuses into a plain blob (particle
-type 4) with the same bytes: a malformed type-16 bin becomes a blob bin, and in
-a list or map the subtype byte changes from 16 to 4. No data is lost; a client
-reads the value back as a blob. Only the affected bins are written, with a
-generation check, so a record updated during the run is not overwritten; it
-counts under "Fix failed". The record's TTL is kept. Vector bytes inside an
-ordered list are not changed, since that could put the list out of order; they
-also count under "Fix failed". Map keys with subtype 16 count under Invalid
-Keys and are not changed either.
+asvalidation checks for this in every mode, map keys included. The fix,
+`--vector-fix`, keeps valid vector bins and turns everything else 8.2.1 refuses
+into a plain blob (particle type 4) with the same bytes: a malformed type-16 bin
+becomes a blob bin, and in a list or map the subtype byte changes from 16 to 4.
+No data is lost; a client reads the value back as a blob. Only the affected
+bins are written, in one write per record with a generation check, so a record
+updated during the run is not overwritten; it counts under "Fix failed". The
+record's TTL is kept, and garbage bytes after a list or map are dropped. If the
+server refuses a list or map for another reason, the write is retried without
+it. Vector bytes in a map key, or inside an ordered list, are not changed,
+since that could reorder the map or the list; nor are vector bytes in a list or
+map nested too deep or corrupted. They count under "Fix failed".
 
 Recommended procedure:
 
@@ -90,6 +92,9 @@ Recommended procedure:
    vector-only pass is the fastest:
 
        asvalidation -n NAMESPACE -o vectors.asb --vector-check-only --fail-on-vector
+
+   It also reports lists and maps nested too deep, since checking them stops
+   at the depth limit; add `--fail-on-cdt-depth` to fail on those too.
 
 2. Back up the affected namespaces or sets.
 3. Run again with `--vector-fix`, then run validation once more and confirm it
@@ -110,9 +115,9 @@ A minimal set of options to run this tool.
 |--no-cdt-check-map-keys | Do not check cdt map keys.|
 |--cdt-check-depth-only | Only check list/map nesting depth (and map keys, unless `--no-cdt-check-map-keys`). Faster; cannot be combined with `--cdt-fix-ordered-list-unique`.|
 |--fail-on-cdt-depth | Exit with code 3 if any list or map is nested deeper than 64 levels.|
-|--vector-fix | Rewrite what server 8.2.1 refuses as a vector: a malformed type-16 bin as a blob with the same bytes, and bytes with subtype 16 in a list or map as subtype 4 (blob). Valid vector bins are left alone. Only those bins are written, with a generation check.|
-|--vector-check-only | Only run the vector checks. Faster; cannot be combined with `--cdt-check-depth-only`, `--fail-on-cdt-depth` or `--cdt-fix-ordered-list-unique`.|
-|--fail-on-vector | Exit with code 4 if any bin is a malformed vector or a list or map holds vector bytes. Exit code 3 from `--fail-on-cdt-depth` takes precedence.|
+|--vector-fix | Rewrite what server 8.2.1 refuses as a vector: a malformed type-16 bin as a blob with the same bytes, and bytes with subtype 16 in a list or map as subtype 4 (blob). Only those bins are written, with a generation check. Valid vector bins are left alone.|
+|--vector-check-only | Only run the vector checks, and the depth check that shares their walk. Faster; cannot be combined with `--cdt-check-depth-only` or `--cdt-fix-ordered-list-unique`.|
+|--fail-on-vector | Exit with code 4 if any bin is a malformed vector or a list or map holds vector bytes. With `--vector-fix`, only those left unfixed count. Exit code 3 from `--fail-on-cdt-depth` takes precedence.|
 | -n | Namespace |
 | -o | Output File Name |
 | -d | Output Directory |
@@ -130,14 +135,14 @@ A minimal set of options to run this tool.
 |Rejected by server 8.2+|A list or map that holds elements or flags is nested deeper than 64 levels. An empty ordered list or map holds its order flags, so it counts here.|Not fixable by this tool. Reduce the nesting in the application before upgrading. Records with such bins are never changed in fix mode.|
 |Only via empty lists/maps|Only empty lists or maps without flags are nested deeper than 64 levels. Server 8.2.0 accepts the record, but server 8.2.1+ rejects it and C client 7.6+ and UDFs cannot read it.|Not fixable by this tool. Reduce the nesting in the application.|
 |Malformed vector|A bin of particle type 16 fails one of server 8.2.1's vector rules, counted under the first it fails: Short, Version, Element type, No dimensions, Too many dimensions, Size or Non-finite.|Can be fixed with `--vector-fix`, which rewrites the bin as a blob with the same bytes.|
-|List/Map bins with vector bytes|A list element or map value, at any depth, is bytes with subtype 16. Server 8.2.1 refuses the bin even when the bytes form a valid vector.|Can be fixed with `--vector-fix`, which changes the subtype to 4 (blob), except inside an ordered list.|
+|List/Map bins with vector bytes|A list element, map value or map key, at any depth, is bytes with subtype 16. Server 8.2.1 refuses the bin even when the bytes form a valid vector.|Can be fixed with `--vector-fix`, which changes the subtype to 4 (blob), except in a map key or inside an ordered list.|
 
 ## asvalidation Modes
 asvalidation can be run in the following modes. Records without CDTs or detected errors are ignored. Records with detected errors are saved unless otherwise specified. By default, no fixes are applied.
 
 * "Validation" mode discovers problems and produces a report.
 * "Fix" mode, triggered by the --cdt-fix-ordered-list-unique option, attempts to correct discovered problems where possible.
-* Vector fix mode, triggered by the --vector-fix option, rewrites what server 8.2.1 refuses as a vector. It can be combined with either mode above. In fix mode, the list fix of a record that holds vector findings waits for the vector fix, and is skipped if the vector fix isn't used or fails.
+* Vector fix mode, triggered by the --vector-fix option, rewrites what server 8.2.1 refuses as a vector. It can be combined with either mode above. In fix mode, the list fix of a record that holds vector findings waits for the vector fix, and is skipped if the vector fix fails. Without --vector-fix, only an order fix of a list that holds no vector bytes itself still runs, since it writes that bin alone; the other list fixes of such a record are skipped.
 You should probably run asvalidation first in validation mode to see the kinds of errors it discovers before running it in fix mode to fix them.
 
 ## Options
@@ -333,10 +338,14 @@ A `<deepest>` of `<limit> + 1` means deeper than the limit. It then writes
 `VECTOR:<vector bins>:<valid>:<malformed>:<list/map bins with vector bytes>:<fixed>:<fix failed>`,
 where the fixed and fix failed counts cover both kinds of bin.
 
-Exit codes: 0 when the run completed, 1 on errors, 3 with
-`--fail-on-cdt-depth` when any list or map is nested too deep, and 4 with
-`--fail-on-vector` when any bin is a malformed vector or a list or map holds
-vector bytes. Code 3 takes precedence.
+In a fix run, the output file holds each fixed record as fixed, and each
+record whose fix failed as it was found.
+
+Exit codes: 0 when the run completed, 1 on errors (including a scan that
+stopped before checking every record), 3 with `--fail-on-cdt-depth` when any
+list or map is nested too deep, and 4 with `--fail-on-vector` when any bin is a
+malformed vector or a list or map holds vector bytes. With `--vector-fix`, code
+4 counts only those the fix left behind. Code 3 takes precedence.
 
 Other corruption reasons:
 * Has non-storage -- The bin contains an infinite or wildcard element which are not allowed as storage (unfixable).

@@ -27,7 +27,7 @@
 #include <stdint.h>
 
 #include <shared.h>
-#include <vector_check.h>
+#include <vector_fix.h>
 
 #define DEFAULT_FILE_LIMIT 250                      ///< By default, start a new backup file when
                                                     ///  the current backup file crosses this size
@@ -145,17 +145,10 @@ typedef struct {
 	                                    ///  cdt_max_depth + 1.
 
 	bool vector_fix;                    ///< Rewrite what server 8.2.1 refuses as a vector.
-	bool vector_only;                   ///< Only run the vector checks.
+	bool vector_only;                   ///< Only run the vector and depth checks.
 	bool fail_on_vector;                ///< Exit with EXIT_VECTOR on a vector finding.
 
-	uint64_t vector_bins;               ///< Bins of particle type 16.
-	uint64_t vector_results[VECTOR_N_RESULTS]; ///< Those bins by check result,
-	                                    ///  VECTOR_OK being the valid ones.
-	uint64_t vector_fixed;              ///< Malformed ones rewritten as blobs.
-	uint64_t vector_fix_failed;
-	uint64_t cdt_vector_bins;           ///< List/map bins holding vector bytes.
-	uint64_t cdt_vector_fixed;
-	uint64_t cdt_vector_fix_failed;
+	vector_stats vector;
 	uint64_t cdt_fix_skipped_vector;    ///< List fixes skipped because the record
 	                                    ///  still holds vector findings.
 } backup_config;

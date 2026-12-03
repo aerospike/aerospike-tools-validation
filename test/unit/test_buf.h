@@ -80,6 +80,14 @@ tb_be(tbuf *tb, uint64_t v, uint32_t n_bytes)
 }
 
 static inline void
+tb_le(tbuf *tb, uint64_t v, uint32_t n_bytes)
+{
+	for (uint32_t i = 0; i < n_bytes; i++) {
+		tb_u8(tb, (uint8_t)(v >> (8 * i)));
+	}
+}
+
+static inline void
 tb_free(tbuf *tb)
 {
 	free(tb->buf);

@@ -110,8 +110,8 @@ src_to_obj = $(1:$(DIR_SRC)/%.c=$(DIR_OBJ)/%.o)
 obj_to_dep = $(1:%.o=%.d)
 src_to_lib =
 
-BACKUP_INC := $(DIR_INC)/backup.h $(DIR_INC)/cdt_check.h $(DIR_INC)/cdt_walk.h $(DIR_INC)/enc_text.h $(DIR_INC)/shared.h $(DIR_INC)/utils.h $(DIR_INC)/msgpack_in.h $(DIR_INC)/vector_check.h $(DIR_INC)/vector_fix.h
-BACKUP_SRC := $(DIR_SRC)/backup.c $(DIR_SRC)/cdt_check.c $(DIR_SRC)/cdt_walk.c $(DIR_SRC)/conf.c $(DIR_SRC)/utils.c $(DIR_SRC)/enc_text.c $(DIR_SRC)/msgpack_in.c $(DIR_SRC)/vector_check.c $(DIR_SRC)/vector_fix.c
+BACKUP_INC := $(DIR_INC)/backup.h $(DIR_INC)/cdt_check.h $(DIR_INC)/cdt_walk.h $(DIR_INC)/enc_text.h $(DIR_INC)/shared.h $(DIR_INC)/utils.h $(DIR_INC)/msgpack_in.h $(DIR_INC)/vector_check.h $(DIR_INC)/vector_fix.h $(DIR_INC)/record_check.h
+BACKUP_SRC := $(DIR_SRC)/backup.c $(DIR_SRC)/cdt_check.c $(DIR_SRC)/cdt_walk.c $(DIR_SRC)/conf.c $(DIR_SRC)/utils.c $(DIR_SRC)/enc_text.c $(DIR_SRC)/msgpack_in.c $(DIR_SRC)/vector_check.c $(DIR_SRC)/vector_fix.c $(DIR_SRC)/record_check.c
 BACKUP_OBJ := $(call src_to_obj, $(BACKUP_SRC))
 BACKUP_DEP := $(call obj_to_dep, $(BACKUP_OBJ))
 
@@ -222,12 +222,14 @@ $(DIR_TEST_BIN)/gen_cdt: test/e2e/gen_cdt.c test/e2e/ref_walk.c test/e2e/ref_wal
 	$(CC) $(E2E_CFLAGS) $(TEST_INCLUDES) -o $@ test/e2e/gen_cdt.c test/e2e/ref_walk.c \
 		$(TEST_LIBRARIES)
 
-$(DIR_TEST_BIN)/gen_vector: test/e2e/gen_vector.c $(DIR_SRC)/vector_fix.c \
-		$(DIR_SRC)/vector_check.c $(DIR_SRC)/cdt_walk.c $(DIR_SRC)/utils.c $(INCS) \
-		| $(DIR_TEST_BIN)
-	$(CC) $(E2E_CFLAGS) $(TEST_INCLUDES) -o $@ test/e2e/gen_vector.c \
+GEN_VECTOR_SRC := test/e2e/gen_vector.c $(DIR_SRC)/record_check.c \
 		$(DIR_SRC)/vector_fix.c $(DIR_SRC)/vector_check.c $(DIR_SRC)/cdt_walk.c \
-		$(DIR_SRC)/utils.c $(TEST_LIBRARIES)
+		$(DIR_SRC)/cdt_check.c $(DIR_SRC)/msgpack_in.c $(DIR_SRC)/utils.c
+
+$(DIR_TEST_BIN)/gen_vector: $(GEN_VECTOR_SRC) $(DIR_TEST)/test_buf.h $(INCS) \
+		| $(DIR_TEST_BIN)
+	$(CC) $(E2E_CFLAGS) $(TEST_INCLUDES) -o $@ \
+		$(GEN_VECTOR_SRC) $(TEST_LIBRARIES)
 
 # Needs docker; see test/e2e/run.sh and test/e2e/vector.sh.
 e2e: all $(DIR_TEST_BIN)/gen_cdt $(DIR_TEST_BIN)/gen_vector

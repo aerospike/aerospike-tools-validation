@@ -22,20 +22,53 @@
 //
 
 #include <stdbool.h>
+#include <stdint.h>
 
-#include <backup.h>
+#include <shared.h>
+#include <vector_check.h>
+
+
+//==========================================================
+// Typedefs & constants.
+//
+
+typedef struct vector_stats_s {
+	uint64_t bins; // bins of particle type 16
+	uint64_t results[VECTOR_N_RESULTS]; // those bins by check result
+	uint64_t fixed; // malformed ones rewritten as blobs
+	uint64_t fix_failed;
+	uint64_t cdt_bins; // list/map bins holding vector bytes
+	uint64_t cdt_fixed;
+	uint64_t cdt_fix_failed;
+} vector_stats;
+
+// A bin of a record that server 8.2.1 refuses as a vector.
+typedef struct vector_finding_s {
+	as_bin *bin;
+	// For a list/map, the flags of its walk. 0 for a malformed type-16 bin.
+	uint32_t walk_flags;
+	// The list/map also holds something else a server may refuse to store,
+	// such as an invalid map key or elements out of order.
+	bool other_finding;
+	// Set by vector_fix_record() when it rewrote the bin.
+	bool written;
+} vector_finding;
 
 
 //==========================================================
 // Inlines & macros.
 //
 
-// Whether a bin is what server 8.2.1 reads as a vector: particle type 16. The
-// scan reads it as bytes of that type, whatever the bytes hold.
-static inline bool
-vector_is_bin(const as_bytes *b)
+static inline uint64_t
+vector_stats_malformed(const vector_stats *st)
 {
-	return as_bytes_get_type(b) == AS_BYTES_VECTOR;
+	uint64_t n = 0;
+
+	for (int r = VECTOR_OK + 1; r < VECTOR_N_RESULTS; r++) {
+		n += __atomic_load_n(&st->results[r], __ATOMIC_RELAXED);
+	}
+
+	return n;
 }
 
 
@@ -43,13 +76,18 @@ vector_is_bin(const as_bytes *b)
 // Public API.
 //
 
-// Rewrites the bins of a record that server 8.2.1 refuses as vectors: a
-// malformed type-16 bin as a blob with the same bytes, and a list/map holding
-// vector bytes with their subtype changed from 16 to blob. Valid type-16 bins
-// are left alone. Only those bins are written, with a generation check, so a
-// record updated since it was read is not overwritten, and the record's TTL is
-// kept. On success the record is changed to match what was written, so a list
-// fix that rewrites the whole record afterwards carries the change. Adds to
-// bc's vector fix counters. Returns true if the record no longer holds
-// anything server 8.2.1 refuses as a vector.
-bool vector_fix_record(aerospike *as, as_record *rec, backup_config *bc);
+// Rewrites the bins in 'findings' (vector_finding entries) that it can fix:
+// a malformed type-16 bin as a blob with the same bytes, and a list/map with
+// its vectors' subtype changed from 16 to blob and any bytes after the value
+// dropped. A list/map whose vectors are in an ordered list or a map key, or
+// whose walk stopped early, isn't changed. The bins are written in one
+// operation with a generation check, so a record updated since it was read is
+// not overwritten, and the record's TTL is kept. If the server refuses a
+// list/map, the write is retried without the list/maps that hold other
+// findings, then with only the type-16 bins. The record is then changed to
+// match what was written, including its generation, so a list fix that
+// rewrites the whole record afterwards carries the change. Adds to st's fix
+// counters, and marks each rewritten finding. Returns true if every finding
+// was fixed.
+bool vector_fix_record(aerospike *as, as_record *rec, as_vector *findings,
+		uint32_t max_depth, vector_stats *st);

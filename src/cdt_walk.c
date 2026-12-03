@@ -40,6 +40,7 @@
 
 typedef enum {
 	ELE_SCALAR,
+	ELE_RAW, // a string/blob; its length is returned in count
 	ELE_LIST,
 	ELE_MAP,
 	ELE_CORRUPT
@@ -164,25 +165,8 @@ scalar_key_ok(const uint8_t *ele)
 	}
 }
 
-// The first content byte of the string/blob at 'ele', or NULL if it is empty
-// or not a string/blob. The caller has already parsed the element.
-static inline const uint8_t *
-raw_subtype(const uint8_t *ele)
-{
-	const hdr_info *h = &hdr_table[ele[0]];
-
-	switch (h->kind) {
-	case HDR_FIXRAW:
-		return (ele[0] & 0x1f) != 0 ? ele + 1 : NULL;
-	case HDR_RAW:
-		return read_be(ele + 1, h->n) != 0 ? ele + 1 + h->n : NULL;
-	default:
-		return NULL;
-	}
-}
-
-// Whether the list element at p is the ext that heads an ordered list - its
-// ext type byte holds the list flags, and bit 0 is 'ordered'.
+// Whether the list element at p is the ext that heads an ordered list. Its
+// ext type byte holds the list flags, and bit 0 means ordered.
 static inline bool
 is_ordered_list_ext(const uint8_t *p, const uint8_t *end)
 {
@@ -207,8 +191,9 @@ is_ordered_list_ext(const uint8_t *p, const uint8_t *end)
 }
 
 // Parses the header of the element at *pp. A list/map returns its element
-// count and leaves *pp at its first element; anything else is skipped whole,
-// ext payloads included.
+// count and leaves *pp at its first element. A string/blob returns its length,
+// so its content starts at *pp - *count. Anything else is skipped whole, ext
+// payloads included.
 static inline ele_kind
 next_ele(const uint8_t **pp, const uint8_t *end, uint32_t *count)
 {
@@ -282,9 +267,10 @@ next_ele(const uint8_t **pp, const uint8_t *end, uint32_t *count)
 		return ELE_CORRUPT;
 	}
 
+	*count = (uint32_t)len;
 	*pp = p + len;
 
-	return ELE_SCALAR;
+	return ELE_RAW;
 }
 
 
@@ -292,8 +278,8 @@ next_ele(const uint8_t **pp, const uint8_t *end, uint32_t *count)
 // Local helpers.
 //
 
-// With 'patch' (an alias of buf), each vector found has its subtype byte set
-// to blob.
+// With 'patch' (an alias of buf), each vector that isn't in a map key has its
+// subtype byte set to blob.
 static void
 walk(const uint8_t *buf, uint32_t buf_sz, uint32_t max_depth, bool check_keys,
 		uint8_t *patch, cdt_walk_result *res)
@@ -306,7 +292,6 @@ walk(const uint8_t *buf, uint32_t buf_sz, uint32_t max_depth, bool check_keys,
 	const uint8_t *end = buf + buf_sz;
 	uint32_t flags = 0;
 	uint32_t depth = 0;
-	uint32_t n_vectors = 0;
 
 	if (max_depth > CDT_WALK_MAX_DEPTH) {
 		max_depth = CDT_WALK_MAX_DEPTH;
@@ -321,7 +306,7 @@ walk(const uint8_t *buf, uint32_t buf_sz, uint32_t max_depth, bool check_keys,
 		while (rem != 0) {
 			// A map counts down two per pair, so keys sit at even counts.
 			bool key_pos = (lvl & LVL_MAP) != 0 && (rem & 1) == 0;
-			bool is_key = key_pos && (lvl & LVL_CHECK_KEYS) != 0;
+			bool check_key = key_pos && (lvl & LVL_CHECK_KEYS) != 0;
 			const uint8_t *ele = p;
 			uint32_t count;
 
@@ -329,34 +314,29 @@ walk(const uint8_t *buf, uint32_t buf_sz, uint32_t max_depth, bool check_keys,
 
 			ele_kind kind = next_ele(&p, end, &count);
 
-			if (kind == ELE_SCALAR) {
-				if (is_key) {
-					if (! scalar_key_ok(ele)) {
-						flags |= CDT_WALK_INVALID_KEY;
-					}
+			if (kind == ELE_RAW && count != 0 && n_open != 0 &&
+					p[-(ptrdiff_t)count] == AS_VECTOR_TYPE) {
+				flags |= CDT_WALK_VECTOR;
 
-					continue;
+				// Changing a key's subtype could reorder the map or collide
+				// with another key, so a key is never patched.
+				if (key_pos || (lvl & LVL_IN_KEY) != 0) {
+					flags |= CDT_WALK_VECTOR_KEY;
 				}
-
-				// A list element or map value - map keys count as invalid
-				// keys instead.
-				if (key_pos || (lvl & LVL_IN_KEY) != 0 || n_open == 0) {
-					continue;
-				}
-
-				const uint8_t *sub = raw_subtype(ele);
-
-				if (sub != NULL && *sub == AS_VECTOR_TYPE) {
-					flags |= CDT_WALK_VECTOR;
-					n_vectors++;
-
+				else {
 					if ((lvl & LVL_ORDERED) != 0) {
 						flags |= CDT_WALK_VECTOR_ORDERED;
 					}
 
 					if (patch != NULL) {
-						patch[sub - buf] = AS_BLOB_TYPE;
+						patch[p - (ptrdiff_t)count - buf] = AS_BLOB_TYPE;
 					}
+				}
+			}
+
+			if (kind == ELE_SCALAR || kind == ELE_RAW) {
+				if (check_key && ! scalar_key_ok(ele)) {
+					flags |= CDT_WALK_INVALID_KEY;
 				}
 
 				continue;
@@ -369,7 +349,7 @@ walk(const uint8_t *buf, uint32_t buf_sz, uint32_t max_depth, bool check_keys,
 
 			uint32_t level = n_open + 1;
 
-			if (is_key) {
+			if (check_key) {
 				flags |= CDT_WALK_INVALID_KEY;
 			}
 
@@ -404,9 +384,12 @@ walk(const uint8_t *buf, uint32_t buf_sz, uint32_t max_depth, bool check_keys,
 
 			if (child_map && p < end && is_meta_ext(p, end)) {
 				uint32_t dummy;
+				ele_kind meta_key = next_ele(&p, end, &dummy);
+				ele_kind meta_val = meta_key == ELE_CORRUPT ?
+						ELE_CORRUPT : next_ele(&p, end, &dummy);
 
-				if (next_ele(&p, end, &dummy) != ELE_SCALAR ||
-						next_ele(&p, end, &dummy) != ELE_SCALAR) {
+				if ((meta_key != ELE_SCALAR && meta_key != ELE_RAW) ||
+						(meta_val != ELE_SCALAR && meta_val != ELE_RAW)) {
 					flags |= CDT_WALK_CORRUPT;
 					goto stop;
 				}
@@ -452,14 +435,12 @@ walk(const uint8_t *buf, uint32_t buf_sz, uint32_t max_depth, bool check_keys,
 	res->flags = flags;
 	res->depth = depth;
 	res->sz = (uint32_t)(p - buf);
-	res->n_vectors = n_vectors;
 	return;
 
 stop:
 	res->flags = flags;
 	res->depth = depth;
 	res->sz = 0;
-	res->n_vectors = n_vectors;
 }
 
 
@@ -474,9 +455,27 @@ cdt_walk(const uint8_t *buf, uint32_t buf_sz, uint32_t max_depth,
 	walk(buf, buf_sz, max_depth, check_keys, NULL, res);
 }
 
-void
-cdt_walk_fix_vectors(uint8_t *buf, uint32_t buf_sz, uint32_t max_depth,
-		cdt_walk_result *res)
+bool
+cdt_walk_vectors_fixable(uint32_t flags)
 {
-	walk(buf, buf_sz, max_depth, false, buf, res);
+	return (flags & CDT_WALK_VECTOR) != 0 && (flags & (CDT_WALK_OVER |
+			CDT_WALK_CORRUPT | CDT_WALK_VECTOR_ORDERED | CDT_WALK_VECTOR_KEY)) == 0;
+}
+
+bool
+cdt_walk_fix_vectors(uint8_t *buf, uint32_t buf_sz, uint32_t max_depth,
+		uint32_t *value_sz)
+{
+	cdt_walk_result res;
+
+	walk(buf, buf_sz, max_depth, false, NULL, &res);
+
+	if (! cdt_walk_vectors_fixable(res.flags)) {
+		return false;
+	}
+
+	walk(buf, buf_sz, max_depth, false, buf, &res);
+	*value_sz = res.sz;
+
+	return true;
 }
