@@ -114,11 +114,12 @@ cdt_fix_list(aerospike *as, as_record *rec, as_bin *bin, cdt_fix *cf,
 	as_pack_uint64(&pk, AS_LIST_WRITE_ADD_UNIQUE | AS_LIST_WRITE_NO_FAIL |
 			AS_LIST_WRITE_PARTIAL); // modify flags
 
+	// The operation takes the buffer, and as_cdt_add_packed() frees it if it
+	// fails.
 	if (! as_cdt_add_packed(&pk, &ops, bin->name, AS_OPERATOR_CDT_MODIFY)) {
 		err("as_cdt_add_packed() failed");
 		as_operations_destroy(&ops);
 		atomic_incr(&stat->nf_failed);
-		cf_free(pk.buffer);
 		return;
 	}
 
@@ -132,13 +133,11 @@ cdt_fix_list(aerospike *as, as_record *rec, as_bin *bin, cdt_fix *cf,
 		err("as_testlist_op() returned %d - %s", error.code, error.message);
 		as_operations_destroy(&ops);
 		atomic_incr(&stat->nf_failed);
-		cf_free(pk.buffer);
 		return;
 	}
 
 	as_record_destroy(op_rec);
 	as_operations_destroy(&ops);
-	cf_free(pk.buffer);
 	atomic_incr(&stat->fixed);
 }
 
