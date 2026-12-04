@@ -80,9 +80,15 @@ becomes a blob bin, and in a list or map the subtype byte changes from 16 to 4.
 No data is lost; a client reads the value back as a blob. Only the affected
 bins are written, in one write per record with a generation check, so a record
 updated during the run is not overwritten; it counts under "Fix failed". The
-record's TTL is kept, and garbage bytes after a list or map are dropped. If the
-server refuses a list or map for another reason, the write is retried without
-it. Vector bytes in a map key, or inside an ordered list, are not changed,
+check can't tell a record that was deleted and written again: one deleted
+without a durable delete, expired or truncated starts again at generation 1,
+and if it reaches the generation it was read at before the fix writes, it is
+overwritten. The record's TTL is kept, and garbage bytes after a list or map
+are dropped. If the server refuses a list or map for another reason, the write
+is retried without the lists and maps that hold other findings, then with only
+the type-16 bins, and each list or map left is then written on its own. Each
+refusal is logged with the record's digest. Vector bytes in a map key, or
+inside an ordered list, are not changed,
 since that could reorder the map or the list; nor are vector bytes in a list or
 map nested too deep or corrupted. They count under "Fix failed".
 
@@ -98,7 +104,9 @@ Recommended procedure:
 
 2. Back up the affected namespaces or sets.
 3. Run again with `--vector-fix`, then run validation once more and confirm it
-   reports zero.
+   reports zero. A record updated during the fix run is fixed by running it
+   again. Vector bytes in a map key or an ordered list, or in a list or map
+   nested too deep or corrupt, need a change in the application.
 4. Take a new backup. Backups from before the fix still hold the old values,
    and those records fail to restore into 8.2.1.
 5. Run validation again once the upgrade completes. During a rolling upgrade,
@@ -115,7 +123,7 @@ A minimal set of options to run this tool.
 |--no-cdt-check-map-keys | Do not check cdt map keys.|
 |--cdt-check-depth-only | Only check list/map nesting depth (and map keys, unless `--no-cdt-check-map-keys`). Faster; cannot be combined with `--cdt-fix-ordered-list-unique`.|
 |--fail-on-cdt-depth | Exit with code 3 if any list or map is nested deeper than 64 levels.|
-|--vector-fix | Rewrite what server 8.2.1 refuses as a vector: a malformed type-16 bin as a blob with the same bytes, and bytes with subtype 16 in a list or map as subtype 4 (blob). Only those bins are written, with a generation check. Valid vector bins are left alone.|
+|--vector-fix | Rewrite what server 8.2.1 refuses as a vector: a malformed type-16 bin as a blob with the same bytes, and bytes with subtype 16 in a list or map as subtype 4 (blob). Only those bins are written, with a generation check. Valid vector bins are left alone. Vector bytes in a map key or an ordered list are not changed and count as fix failed.|
 |--vector-check-only | Only run the vector checks, and the depth check that shares their walk. Faster; cannot be combined with `--cdt-check-depth-only` or `--cdt-fix-ordered-list-unique`.|
 |--fail-on-vector | Exit with code 4 if any bin is a malformed vector or a list or map holds vector bytes. With `--vector-fix`, only those left unfixed count. Exit code 3 from `--fail-on-cdt-depth` takes precedence.|
 | -n | Namespace |
@@ -338,14 +346,17 @@ A `<deepest>` of `<limit> + 1` means deeper than the limit. It then writes
 `VECTOR:<vector bins>:<valid>:<malformed>:<list/map bins with vector bytes>:<fixed>:<fix failed>`,
 where the fixed and fix failed counts cover both kinds of bin.
 
-In a fix run, the output file holds each fixed record as fixed, and each
-record whose fix failed as it was found.
+In a fix run, the output file holds each bin the vector fix wrote as written,
+with the record's generation after that write. A record the fix wrote only
+some bins of holds its other bins as found.
 
 Exit codes: 0 when the run completed, 1 on errors (including a scan that
 stopped before checking every record), 3 with `--fail-on-cdt-depth` when any
 list or map is nested too deep, and 4 with `--fail-on-vector` when any bin is a
 malformed vector or a list or map holds vector bytes. With `--vector-fix`, code
-4 counts only those the fix left behind. Code 3 takes precedence.
+4 counts only those the fix left behind, so it also catches a fix run whose
+writes fail, such as one by a user without write permission; without
+`--fail-on-vector`, that run exits with code 0. Code 3 takes precedence.
 
 Other corruption reasons:
 * Has non-storage -- The bin contains an infinite or wildcard element which are not allowed as storage (unfixable).

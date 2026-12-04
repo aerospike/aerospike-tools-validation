@@ -25,10 +25,11 @@
 //   gencheck  runs record_check() on records read back from the server, some
 //             changed in memory first, to check the fixes against a real
 //             server: the generation check, the list fix waiting for the
-//             vector fix, the retries after a refused write, and the bins it
-//             can't fix. It leaves one record, gc-left, holding a vector in an
-//             ordered list, which no fix changes.
-//   bulk      writes -r flagged records of about 64 KiB each, to set vec-bulk
+//             vector fix, the retries after a refused write, the bins it can't
+//             fix, and what the vector-only mode skips. It leaves one record,
+//             gc-left, holding a vector in an ordered list, which no fix
+//             changes.
+//   bulk      writes -r flagged records of about 60 KB each, to set vec-bulk
 //   deep      writes one list nested past 64 levels only through empty lists,
 //             to set vec-deep
 //
@@ -111,6 +112,10 @@ typedef struct gc_data_s {
 	tbuf m_fixed; // that map fixed
 	tbuf clean; // a list without vectors
 	tbuf ordered; // an ordered list holding vector bytes
+	tbuf sorted; // an ordered list, [1, 2]
+	tbuf sorted_other; // another, [3, 4]
+	tbuf swapped; // an ordered list out of order, [2, 1]
+	tbuf swapped_vec; // one holding vector bytes, [vector, 1]
 } gc_data;
 
 static trec g_recs[64];
@@ -969,6 +974,8 @@ gc_padded_vector_list(aerospike *as, const char *ns, const gc_data *d)
 	run_check(as, read, &bc);
 	check(fixed_count(&bc) == 2 && failed_count(&bc) == 0 &&
 			bc.cdt_list.fixed == 1, "counters", k, NULL);
+	check(bytes_are(find_bin(read, "c"), AS_BYTES_LIST, &d->l_fixed),
+			"the read doesn't match the write", k, NULL);
 	as_record_destroy(read);
 
 	as_record *after = get_raw(as, ns, k, &st);
@@ -979,12 +986,15 @@ gc_padded_vector_list(aerospike *as, const char *ns, const gc_data *d)
 	as_record_destroy(after);
 }
 
-// A map the server refuses, beside a malformed vector: the write is retried
-// without the map, so the vector is still fixed. 'bad' replaces the map in
-// memory. Servers 7.1 and later refuse both maps used here.
+// A map the server refuses, beside a malformed vector and a list holding
+// vector bytes: the vector and the list are still fixed. 'bad' replaces the
+// map in memory. Servers 7.1 and later refuse both maps used here. When the
+// walk predicts the refusal, the second round writes the vector and the list
+// together, generation 2. Otherwise the last round writes the vector alone,
+// then the list is written on its own, generation 3.
 static void
 gc_refused(aerospike *as, const char *ns, const gc_data *d, const char *k,
-		const tbuf *bad)
+		const tbuf *bad, uint16_t want_gen)
 {
 	backup_config bc;
 	as_record rec;
@@ -995,9 +1005,10 @@ gc_refused(aerospike *as, const char *ns, const gc_data *d, const char *k,
 	}
 
 	remove_key(as, ns, k);
-	as_record_inita(&rec, 2);
+	as_record_inita(&rec, 3);
 	set_raw(&rec, "v", &d->v_size, AS_BYTES_VECTOR);
 	set_raw(&rec, "m", &d->m_orig, AS_BYTES_MAP);
+	set_raw(&rec, "l", &d->l_orig, AS_BYTES_LIST);
 	put_bins(as, ns, k, &rec);
 	as_record_destroy(&rec);
 
@@ -1007,14 +1018,15 @@ gc_refused(aerospike *as, const char *ns, const gc_data *d, const char *k,
 	reset_bc(&bc, true, false);
 	run_check(as, read, &bc);
 	check(bc.vector.fixed == 1 && bc.vector.cdt_fix_failed == 1 &&
-			bc.vector.cdt_fixed == 0, "counters", k, NULL);
+			bc.vector.cdt_fixed == 1, "counters", k, NULL);
 	as_record_destroy(read);
 
 	as_record *after = get_raw(as, ns, k, &st);
 
-	check(after != NULL && after->gen == 2 &&
+	check(after != NULL && after->gen == want_gen &&
 			bytes_are(find_bin(after, "v"), AS_BYTES_BLOB, &d->v_size) &&
-			bytes_are(find_bin(after, "m"), AS_BYTES_MAP, &d->m_orig),
+			bytes_are(find_bin(after, "m"), AS_BYTES_MAP, &d->m_orig) &&
+			bytes_are(find_bin(after, "l"), AS_BYTES_LIST, &d->l_fixed),
 			"wrong bins written", k, NULL);
 	as_record_destroy(after);
 }
@@ -1047,6 +1059,216 @@ gc_unfixable(aerospike *as, const char *ns, const gc_data *d, const char *k,
 	check(stored_gen(as, ns, k) == 1, "written", k, NULL);
 }
 
+// Stores 'first' as bin f, when given, and the ordered list [1, 2] as bin s,
+// then reads the record back with s replaced by 'scanned'.
+static as_record *
+read_order(aerospike *as, const char *ns, const char *k, const gc_data *d,
+		const char *first, const tbuf *first_tb, as_bytes_type first_type,
+		const tbuf *scanned)
+{
+	as_record rec;
+	as_status st;
+
+	remove_key(as, ns, k);
+	as_record_inita(&rec, 2);
+
+	if (first != NULL) {
+		set_raw(&rec, first, first_tb, first_type);
+	}
+
+	set_raw(&rec, "s", &d->sorted, AS_BYTES_LIST);
+	put_bins(as, ns, k, &rec);
+	as_record_destroy(&rec);
+
+	as_record *read = get_raw(as, ns, k, &st);
+
+	set_raw_copy(read, "s", scanned, AS_BYTES_LIST);
+
+	return read;
+}
+
+// Checks bin s on the server, and the record's generation.
+static void
+check_order_stored(aerospike *as, const char *ns, const char *k,
+		const tbuf *want, uint16_t want_gen, const char *what)
+{
+	as_status st;
+	as_record *after = get_raw(as, ns, k, &st);
+
+	check(after != NULL && after->gen == want_gen &&
+			bytes_are(find_bin(after, "s"), AS_BYTES_LIST, want), what, k, NULL);
+	as_record_destroy(after);
+}
+
+// The order fix writes its own bin only, so without --vector-fix it still
+// runs on a list that holds no vector bytes, beside a vector finding.
+static void
+gc_order_fix(aerospike *as, const char *ns, const gc_data *d)
+{
+	const char *k = "gc-order-fix";
+	backup_config bc;
+	as_record *read = g_no_type16 ?
+			read_order(as, ns, k, d, "m", &d->m_orig, AS_BYTES_MAP, &d->swapped) :
+			read_order(as, ns, k, d, "v", &d->v_size, AS_BYTES_VECTOR,
+					&d->swapped);
+
+	reset_bc(&bc, false, true);
+	run_check(as, read, &bc);
+	check(bc.cdt_list.fixed == 1 && bc.cdt_fix_skipped_vector == 0,
+			"the order fix didn't run", k, NULL);
+	as_record_destroy(read);
+	check_order_stored(as, ns, k, &d->sorted, 2, "the order fix wasn't stored");
+}
+
+// With --vector-fix, the order fix runs after a vector fix that had nothing it
+// could write, since the record is as it was read.
+static void
+gc_order_fix_unfixable(aerospike *as, const char *ns, const gc_data *d)
+{
+	const char *k = "gc-order-fix-unfixable";
+	backup_config bc;
+	as_record *read = read_order(as, ns, k, d, "o", &d->ordered,
+			AS_BYTES_LIST, &d->swapped);
+
+	reset_bc(&bc, true, true);
+	run_check(as, read, &bc);
+	check(bc.vector.cdt_fix_failed == 1 && bc.cdt_list.fixed == 1 &&
+			bc.cdt_fix_skipped_vector == 0, "the order fix didn't run", k, NULL);
+	as_record_destroy(read);
+	check_order_stored(as, ns, k, &d->sorted, 2, "the order fix wasn't stored");
+}
+
+// After the vector fix finds the record updated since it was read, the order
+// fix doesn't run either, since it has no generation check.
+static void
+gc_order_fix_updated(aerospike *as, const char *ns, const gc_data *d)
+{
+	const char *k = "gc-order-fix-updated";
+	backup_config bc;
+	as_record *read = g_no_type16 ?
+			read_order(as, ns, k, d, "m", &d->m_orig, AS_BYTES_MAP, &d->swapped) :
+			read_order(as, ns, k, d, "v", &d->v_size, AS_BYTES_VECTOR,
+					&d->swapped);
+	as_record rec;
+
+	as_record_inita(&rec, 1);
+	set_raw(&rec, "s", &d->sorted_other, AS_BYTES_LIST);
+	put_bins(as, ns, k, &rec);
+	as_record_destroy(&rec);
+
+	reset_bc(&bc, true, true);
+	run_check(as, read, &bc);
+	check(bc.cdt_list.fixed == 0 && bc.cdt_fix_skipped_vector == 1,
+			"the order fix wasn't skipped", k, NULL);
+	as_record_destroy(read);
+	check_order_stored(as, ns, k, &d->sorted_other, 2, "overwrote the update");
+}
+
+// Without --vector-fix, the order fix of a list holding vector bytes is
+// skipped: the write would carry them.
+static void
+gc_order_fix_vector(aerospike *as, const char *ns, const gc_data *d)
+{
+	const char *k = "gc-order-fix-vector";
+	backup_config bc;
+	as_record *read = read_order(as, ns, k, d, NULL, NULL, AS_BYTES_UNDEF,
+			&d->swapped_vec);
+
+	reset_bc(&bc, false, true);
+	run_check(as, read, &bc);
+	check(bc.cdt_list.fixed == 0 && bc.cdt_fix_skipped_vector == 1,
+			"the order fix wasn't skipped", k, NULL);
+	as_record_destroy(read);
+	check_order_stored(as, ns, k, &d->sorted, 1, "written");
+}
+
+// A record with a list nested too deep skips its list fixes, but a padded
+// list the vector fix wrote counts as fixed, since the write dropped the
+// padding.
+static void
+gc_padded_deep(aerospike *as, const char *ns, const gc_data *d)
+{
+	const char *k = "gc-padded-deep";
+	backup_config bc;
+	as_record rec;
+	as_status st;
+
+	remove_key(as, ns, k);
+	as_record_inita(&rec, 2);
+	set_raw(&rec, "c", &d->l_orig, AS_BYTES_LIST);
+	set_raw(&rec, "d", &d->clean, AS_BYTES_LIST);
+	put_bins(as, ns, k, &rec);
+	as_record_destroy(&rec);
+
+	as_record *read = get_raw(as, ns, k, &st);
+	tbuf tb = { 0 };
+
+	tb_raw(&tb, d->l_orig.buf, d->l_orig.sz);
+	tb_u8(&tb, 0xc0);
+	set_raw_copy(read, "c", &tb, AS_BYTES_LIST);
+
+	tb.sz = 0;
+
+	for (uint32_t i = 0; i < 66; i++) {
+		mp_list(&tb, 1);
+	}
+
+	mp_int(&tb, 1);
+	set_raw_copy(read, "d", &tb, AS_BYTES_LIST);
+	tb_free(&tb);
+
+	reset_bc(&bc, true, true);
+	run_check(as, read, &bc);
+	check(bc.vector.cdt_fixed == 1 && bc.cdt_list.fixed == 1 &&
+			bc.cdt_fix_skipped_depth == 0 && bc.cdt_depth_over == 1,
+			"counters", k, NULL);
+	as_record_destroy(read);
+
+	as_record *after = get_raw(as, ns, k, &st);
+
+	check(after != NULL && after->gen == 2 &&
+			bytes_are(find_bin(after, "c"), AS_BYTES_LIST, &d->l_fixed) &&
+			bytes_are(find_bin(after, "d"), AS_BYTES_LIST, &d->clean),
+			"wrong bins written", k, NULL);
+	as_record_destroy(after);
+}
+
+// --vector-check-only runs only the walk: a padded list without vector bytes
+// is neither flagged nor fixed, even with the list fix set.
+static void
+gc_vector_only(aerospike *as, const char *ns, const gc_data *d)
+{
+	const char *k = "gc-vector-only";
+	backup_config bc;
+	as_record rec;
+	as_status st;
+
+	remove_key(as, ns, k);
+	as_record_inita(&rec, 1);
+	set_raw(&rec, "c", &d->clean, AS_BYTES_LIST);
+	put_bins(as, ns, k, &rec);
+	as_record_destroy(&rec);
+
+	as_record *read = get_raw(as, ns, k, &st);
+	tbuf padded = { 0 };
+
+	tb_raw(&padded, d->clean.buf, d->clean.sz);
+	tb_u8(&padded, 0xc0);
+	set_raw_copy(read, "c", &padded, AS_BYTES_LIST);
+	tb_free(&padded);
+
+	uint32_t deepest = 0;
+
+	reset_bc(&bc, true, true);
+	bc.vector_only = true;
+	bc.check_map_keys = false;
+	check(! record_check(as, read, &bc, &deepest) && deepest == 1 &&
+			bc.cdt_list.fixed == 0 && bc.cdt_fix_skipped_vector == 0,
+			"the list was checked", k, NULL);
+	as_record_destroy(read);
+	check(stored_gen(as, ns, k) == 1, "written", k, NULL);
+}
+
 static void
 gc_data_build(gc_data *d)
 {
@@ -1064,13 +1286,24 @@ gc_data_build(gc_data *d)
 	mp_list(&d->ordered, 2);
 	tb_raw(&d->ordered, (const uint8_t[]){ 0xc7, 0x00, 0x01 }, 3);
 	mp_vec(&d->ordered, AS_BYTES_VECTOR, 1);
+	tb_raw(&d->sorted, (const uint8_t[]){ 0x93, 0xc7, 0x00, 0x01, 0x01, 0x02 },
+			6);
+	tb_raw(&d->sorted_other,
+			(const uint8_t[]){ 0x93, 0xc7, 0x00, 0x01, 0x03, 0x04 }, 6);
+	tb_raw(&d->swapped, (const uint8_t[]){ 0x93, 0xc7, 0x00, 0x01, 0x02, 0x01 },
+			6);
+	mp_list(&d->swapped_vec, 3);
+	tb_raw(&d->swapped_vec, (const uint8_t[]){ 0xc7, 0x00, 0x01 }, 3);
+	mp_vec(&d->swapped_vec, AS_BYTES_VECTOR, 1);
+	mp_int(&d->swapped_vec, 1);
 }
 
 static void
 gc_data_free(gc_data *d)
 {
 	tbuf *all[] = { &d->v_size, &d->v_non_finite, &d->ok, &d->l_orig,
-			&d->l_fixed, &d->m_orig, &d->m_fixed, &d->clean, &d->ordered };
+			&d->l_fixed, &d->m_orig, &d->m_fixed, &d->clean, &d->ordered,
+			&d->sorted, &d->sorted_other, &d->swapped, &d->swapped_vec };
 
 	for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) {
 		tb_free(all[i]);
@@ -1268,17 +1501,24 @@ gencheck(aerospike *as, const char *ns)
 	gc_list_fix_skipped(as, ns, &d);
 	gc_list_fix_after(as, ns, &d);
 	gc_padded_vector_list(as, ns, &d);
+	gc_order_fix(as, ns, &d);
+	gc_order_fix_unfixable(as, ns, &d);
+	gc_order_fix_updated(as, ns, &d);
+	gc_order_fix_vector(as, ns, &d);
+	gc_padded_deep(as, ns, &d);
+	gc_vector_only(as, ns, &d);
 
-	// An invalid key type, which the walk predicts, so the retry leaves the
-	// map out.
+	// An invalid key type, which the walk predicts, so the second round
+	// leaves the map out.
 	mp_map(&bad, 1);
 	tb_u8(&bad, 0xcb);
 	tb_be(&bad, 0x3ff8000000000000, 8); // 1.5
 	mp_vec(&bad, AS_BYTES_VECTOR, 1);
-	gc_refused(as, ns, &d, "gc-refused-key", &bad);
+	gc_refused(as, ns, &d, "gc-refused-key", &bad, 2);
 
 	// Duplicate keys in a nested map, which nothing predicts, so the last
-	// retry writes the type-16 bin alone.
+	// round writes the type-16 bin alone, then the list is written on its
+	// own.
 	bad.sz = 0;
 	mp_map(&bad, 2);
 	mp_str(&bad, "a");
@@ -1289,7 +1529,7 @@ gencheck(aerospike *as, const char *ns)
 	mp_int(&bad, 2);
 	mp_str(&bad, "b");
 	mp_vec(&bad, AS_BYTES_VECTOR, 1);
-	gc_refused(as, ns, &d, "gc-refused-nested", &bad);
+	gc_refused(as, ns, &d, "gc-refused-nested", &bad, 3);
 
 	// A vector key.
 	bad.sz = 0;
@@ -1312,6 +1552,8 @@ gencheck(aerospike *as, const char *ns)
 
 	static const char *done[] = { "gc-updated", "gc-ordered", "gc-valid",
 			"gc-list-fix-skipped", "gc-list-fix-after", "gc-padded-vector-list",
+			"gc-order-fix", "gc-order-fix-unfixable", "gc-order-fix-updated",
+			"gc-order-fix-vector", "gc-padded-deep", "gc-vector-only",
 			"gc-refused-key", "gc-refused-nested", "gc-vector-key",
 			"gc-too-deep" };
 
@@ -1408,7 +1650,7 @@ deep(aerospike *as, const char *ns)
 // Main.
 //
 
-static void
+static void __attribute__((noreturn))
 usage(void)
 {
 	fprintf(stderr,
@@ -1500,7 +1742,6 @@ main(int argc, char **argv)
 	}
 	else {
 		usage();
-		rc = 2;
 	}
 
 	aerospike_close(&as, &err);

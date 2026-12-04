@@ -57,7 +57,7 @@ make_vec(uint8_t version, uint8_t type, uint32_t dims, uint32_t extra,
 		uint32_t *sz)
 {
 	uint32_t n = 6 + dims * ele_sz(type) + extra;
-	uint8_t *buf = calloc(1, n == 0 ? 1 : n);
+	uint8_t *buf = calloc(1, n);
 
 	buf[0] = version;
 	buf[1] = type;
@@ -113,7 +113,6 @@ test_structure(void)
 	expect("version 0", buf, 10, VECTOR_VERSION);
 	buf[0] = 2;
 	expect("version 2", buf, 10, VECTOR_VERSION);
-	buf[0] = 1;
 
 	// Version comes before element type.
 	buf[0] = 2;
@@ -198,6 +197,14 @@ test_caps(void)
 		expect("past the cap, wrong size", v, sz, VECTOR_TOO_MANY_DIMENSIONS);
 		free(v);
 	}
+
+	// 2^30 floats take 2^32 bytes, which wraps a 32-bit size to 0. The second
+	// count is set only by the top byte of its field.
+	static const uint8_t wrap[6] = { 1, FLOAT, 0, 0, 0, 0x40 };
+	static const uint8_t top_byte[6] = { 1, FLOAT16, 0, 0, 0, 0x01 };
+
+	expect("2^30 float dimensions", wrap, 6, VECTOR_TOO_MANY_DIMENSIONS);
+	expect("2^24 dimensions", top_byte, 6, VECTOR_TOO_MANY_DIMENSIONS);
 }
 
 static void

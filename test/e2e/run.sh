@@ -25,64 +25,16 @@ cd "$repo"
 
 image_81=aerospike/aerospike-server@sha256:bccce52129fecb2c33d073cc9f699737e81ebbdb5fbf3b639a32c3b2b301bb1b # 8.1.2.5
 image_82=aerospike/aerospike-server@sha256:84999457c37800f711b195f562504710f7150d02134bb0c741563168a8105365 # 8.2.0.0
-name=asval-e2e
-volume=asval-e2e-data
-exec_prefix=${E2E_EXEC:-}
-network=${E2E_NETWORK:-}
-host=127.0.0.1
-failures=0
-
-if [ -n "$network" ]; then
-	host=$name
-fi
-
 work=out/e2e
 mkdir -p "$work"
 
-cleanup() {
-	docker rm -f "$name" >/dev/null 2>&1 || true
-	docker volume rm -f "$volume" >/dev/null 2>&1 || true
-}
+# shellcheck source=test/e2e/lib.sh
+. test/e2e/lib.sh
 
-trap cleanup EXIT
-
-run() {
-	$exec_prefix "$@"
-}
-
-fail() {
-	echo "  FAIL: $*"
-	failures=$((failures + 1))
-}
-
-start_server() {
-	local image=$1
-	local args=(-d --name "$name" -v "$volume:/opt/aerospike/data"
-		-v "$repo/test/e2e/aerospike.conf:/opt/asval/aerospike.conf:ro")
-
-	if [ -n "$network" ]; then
-		args+=(--network "$network")
-	else
-		args+=(-p 3000:3000)
-	fi
-
-	docker rm -f "$name" >/dev/null 2>&1 || true
-	docker pull -q "$image" >/dev/null
-	docker run "${args[@]}" "$image" --config-file /opt/asval/aerospike.conf >/dev/null
-
-	for _ in $(seq 1 60); do
-		if docker exec "$name" asinfo -v 'cluster-stable:ignore-migrations=true' \
-				2>/dev/null | grep -qE '^[0-9A-F]+$'; then
-			echo "server $(docker exec "$name" asinfo -v build) up"
-			return 0
-		fi
-
-		sleep 1
-	done
-
-	docker logs --tail 20 "$name"
-	echo "server did not start"
-	exit 1
+start() {
+	pull_image "$1"
+	start_server "$1" "$repo/test/e2e/aerospike.conf"
+	echo "server $(docker exec "$name" asinfo -v build) up"
 }
 
 # Prints "deepest over strict_only flagged" from the stored bytes.
@@ -136,17 +88,14 @@ check_small_stack() {
 	[ "$rc" = 3 ] || fail "exit code $rc with a 1 MiB stack, expected 3"
 }
 
-docker volume rm -f "$volume" >/dev/null 2>&1 || true
-docker volume create "$volume" >/dev/null
-
-start_server "$image_81"
+new_volume
+start "$image_81"
 run bin/test/gen_cdt load -h "$host" -n test -d mixed -r 3000
 run bin/test/gen_cdt load -h "$host" -n test -d deep -r 4 --key-offset 1000000
 
 for server in 8.1 8.2; do
 	if [ "$server" = 8.2 ]; then
-		docker rm -f "$name" >/dev/null
-		start_server "$image_82"
+		start "$image_82"
 	fi
 
 	check_validation "$server" ""

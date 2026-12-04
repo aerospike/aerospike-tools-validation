@@ -147,7 +147,7 @@ vector_check(const uint8_t *buf, uint32_t sz)
 const char *
 vector_result_str(vector_result res)
 {
-	static const char *strs[VECTOR_N_RESULTS] = {
+	static const char *const strs[VECTOR_N_RESULTS] = {
 		[VECTOR_OK] = "Valid",
 		[VECTOR_SHORT] = "Short",
 		[VECTOR_VERSION] = "Version",

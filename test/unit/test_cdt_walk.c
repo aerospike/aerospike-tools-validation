@@ -971,9 +971,12 @@ test_vectors(void)
 		expect(fmt("subtype 0x%02x", others[i]), &tb, 64, true, 0, 1, tb.sz);
 	}
 
-	static const uint8_t empty[][4] = { { 0x91, 0xa0 }, { 0x91, 0xc4, 0x00 },
-			{ 0x91, 0xd9, 0x00 }, { 0x81, 0x01, 0xa0 } };
-	static const uint32_t empty_sz[] = { 2, 3, 3, 3 };
+	// A 16 follows each empty string/blob, so a walk that reads past an empty
+	// value sees it.
+	static const uint8_t empty[][5] = { { 0x92, 0xa0, 0x10 },
+			{ 0x92, 0xc4, 0x00, 0x10 }, { 0x92, 0xd9, 0x00, 0x10 },
+			{ 0x82, 0x01, 0xa0, 0x10, 0x02 } };
+	static const uint32_t empty_sz[] = { 3, 4, 4, 5 };
 
 	for (uint32_t i = 0; i < sizeof(empty_sz) / sizeof(empty_sz[0]); i++) {
 		tb.sz = 0;
@@ -1014,13 +1017,15 @@ test_vectors(void)
 				keys[i].flags | INVALID_KEY, keys[i].depth, tb.sz);
 	}
 
-	// Ordered and key-ordered map meta pairs are skipped, and a key-ordered
-	// map's values don't affect its order.
+	// Key-ordered and key/value-ordered map meta pairs are skipped. Either map
+	// is stored in key order, so its values don't affect its order.
 	uint8_t kmap[] = { 0x82, 0xc7, 0x00, 0x01, 0xc0, 0x01, 0xa2, 0x10, 0x00 };
 
 	tb.sz = 0;
 	tb_raw(&tb, kmap, sizeof(kmap));
 	expect("k-ordered map value", &tb, 64, true, VECTOR, 1, tb.sz);
+	tb.buf[3] = 0x03;
+	expect("kv-ordered map value", &tb, 64, true, VECTOR, 1, tb.sz);
 
 	tb_free(&tb);
 }
@@ -1115,6 +1120,8 @@ test_vector_ordered(void)
 		{ 0xd8, 0x01 }
 	};
 	static const uint32_t ext_sz[] = { 3, 4, 6, 3, 4, 6, 10, 18 };
+	// Where each ext holds its type byte, the list flags.
+	static const uint32_t flags_at[] = { 2, 3, 5, 1, 1, 1, 1, 1 };
 	static const uint8_t vec[] = { 0xa2, 0x10, 0x00 };
 
 	for (uint32_t i = 0; i < sizeof(ext_sz) / sizeof(ext_sz[0]); i++) {
@@ -1124,6 +1131,11 @@ test_vector_ordered(void)
 		tb_raw(&tb, vec, sizeof(vec));
 		expect(fmt("ordered list, ext 0x%02x", exts[i][0]), &tb, 64, true,
 				VECTOR | VECTOR_ORDERED, 1, tb.sz);
+
+		// Flags 0x10, a persisted index without the ordered bit, is unordered.
+		tb.buf[1 + flags_at[i]] = 0x10;
+		expect(fmt("unordered list, ext 0x%02x", exts[i][0]), &tb, 64, true,
+				VECTOR, 1, tb.sz);
 	}
 
 	// Flags 0 is unordered.

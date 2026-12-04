@@ -9,20 +9,23 @@
 # and lists/maps holding vector bytes at several depths. It then checks that:
 #
 # - The full check, --cdt-check-depth-only and --vector-check-only report the
-#   counts the loader expects, write exactly the flagged records to the output
-#   file, with the bin lines asbackup writes, and change nothing.
-#   --fail-on-vector exits with code 4.
+#   counts the loader expects, in the VECTOR line and the summary, write
+#   exactly the flagged records to the output file, with the bin lines
+#   asbackup writes, and change nothing. --fail-on-vector exits with code 4,
+#   also when the only findings are malformed type-16 bins.
 # - --vector-fix fixes every finding it can with one write per record, keeping
-#   valid vectors and TTLs, and a second run reports only what it can't fix.
+#   valid vectors and TTLs, in each of those modes, and a second run reports
+#   only what it can't fix. With --fail-on-vector, only that counts.
 # - The record check works against the server (gen_vector gencheck): the fix
 #   doesn't overwrite a record updated or deleted since it was read, the list
 #   fix waits for the vector fix, a refused write is retried with fewer bins,
 #   and what the fix can't change counts as fix failed.
 # - A run after gencheck reports the vector it left as fix failed, and exit
-#   code 3 from --fail-on-cdt-depth takes precedence over 4.
+#   code 3 from --fail-on-cdt-depth takes precedence over 4, also with
+#   --vector-check-only, which reports the same depth.
 # - A scan the server aborts fails the run (exit code 1), rather than ending it
-#   with the counts of the records checked so far. Checked on the first image
-#   only: the handling is the tool's.
+#   with the counts of the records checked so far. This runs on the first image
+#   only, since the exit code comes from the tool, not the server.
 #
 # Servers before 7.0 have no particle type 16 and refuse it, so on 5.7 only the
 # records without one are loaded. Only servers before 7.1 store a map key that
@@ -50,38 +53,14 @@ default_images=(
 )
 read -r -a images <<<"${VECTOR_IMAGES:-${default_images[*]}}"
 
-name=asval-e2e
-volume=asval-e2e-data
-exec_prefix=${E2E_EXEC:-}
-network=${E2E_NETWORK:-}
-host=127.0.0.1
-failures=0
-
-if [ -n "$network" ]; then
-	host=$name
-fi
-
 work=out/e2e-vector
 mkdir -p "$work"
 
-cleanup() {
-	docker rm -f "$name" >/dev/null 2>&1 || true
-	docker volume rm -f "$volume" >/dev/null 2>&1 || true
-}
+# shellcheck source=test/e2e/lib.sh
+. test/e2e/lib.sh
 
-trap cleanup EXIT
-
-run() {
-	$exec_prefix "$@"
-}
-
-fail() {
-	echo "  FAIL: $*"
-	failures=$((failures + 1))
-}
-
-# test/e2e/aerospike.conf, plus nsup so records can have a TTL, plus the memory
-# size servers before 7.0 need.
+# test/e2e/aerospike.conf, with nsup set so records can have a TTL, and on
+# servers before 7.0, the memory size they need.
 write_conf() {
 	local conf=$1 major=$2
 
@@ -95,50 +74,42 @@ write_conf() {
 		}' test/e2e/aerospike.conf >"$conf"
 }
 
-start_server() {
-	local image=$1 platform=$2 conf=$3
-	local args=(-d --name "$name" -v "$volume:/opt/aerospike/data"
-		-v "$conf:/opt/asval/aerospike.conf:ro")
-
-	if [ -n "$network" ]; then
-		args+=(--network "$network")
-	else
-		args+=(-p 3000:3000)
-	fi
-
-	if [ -n "$platform" ]; then
-		args+=(--platform "$platform")
-	fi
-
-	docker rm -f "$name" >/dev/null 2>&1 || true
-	docker volume rm -f "$volume" >/dev/null 2>&1 || true
-	docker volume create "$volume" >/dev/null
-	docker pull -q ${platform:+--platform "$platform"} "$image" >/dev/null
-	docker run "${args[@]}" "$image" --config-file /opt/asval/aerospike.conf >/dev/null
-
-	for _ in $(seq 1 90); do
-		if docker exec "$name" asinfo -v 'cluster-stable:ignore-migrations=true' \
-				2>/dev/null | grep -qE '^[0-9A-F]+$'; then
-			return 0
-		fi
-
-		sleep 1
-	done
-
-	docker logs --tail 20 "$name"
-	echo "server did not start"
-	exit 1
-}
-
 # Runs asvalidation with the given options, and sets rc, vector (the VECTOR
-# machine line) and records (the SUMMARY record count).
+# machine line), depth (the CDT_DEPTH line) and records (the SUMMARY record
+# count).
 validate() {
 	rc=0
 	rm -f "$work/machine"
 	run bin/asvalidation -h "$host" -n test -o "$work/out.asb" -r \
 		-m "$work/machine" "$@" >"$work/log" 2>&1 || rc=$?
 	vector=$(grep "^VECTOR:" "$work/machine" | tail -1 || true)
+	depth=$(grep "^CDT_DEPTH:" "$work/machine" | tail -1 || true)
 	records=$(grep "^SUMMARY:" "$work/machine" | tail -1 | cut -d: -f2 || true)
+}
+
+# The vector summary lines other than the per-rule ones, joined with "|", each
+# as its count, the indent, and its label.
+vector_summary() {
+	sed -n '/\] Vector Mode: /,$p' "$work/log" | sed -E 's/^.*\] +//' |
+		grep -E '^(Vector Mode: .*|[0-9]+ +(Vector bins|Valid|Malformed|Fixed|Fix failed|List/Map bins with vector bytes|List fixes skipped for vector findings))$' |
+		paste -sd '|' -
+}
+
+# What vector_summary should print for the loaded data: want_summary mode
+# fixed fix_failed list_map_fixed list_map_fix_failed [list_fixes_skipped]
+want_summary() {
+	printf 'Vector Mode: %s|%s Vector bins|%s   Valid|%s   Malformed|%s     Fixed|%s     Fix failed|%s List/Map bins with vector bytes|%s   Fixed|%s   Fix failed' \
+		"$1" "$bins" "$valid" "$malformed" "$2" "$3" "$cdt" "$4" "$5"
+	[ -z "${6:-}" ] || printf '|%s List fixes skipped for vector findings' "$6"
+}
+
+check_summary() {
+	local label=$1 want
+	shift
+	want=$(want_summary "$@")
+
+	[ "$(vector_summary)" = "$want" ] ||
+		fail "$label: summary \"$(vector_summary)\", expected \"$want\""
 }
 
 # The count on each malformed vector line of the summary, in order.
@@ -171,9 +142,10 @@ check_bin_lines() {
 	done <<<"$outprefixes"
 }
 
+# check_mode label keys_checked options...
 check_mode() {
-	local label=$1
-	shift
+	local label=$1 keys=$2
+	shift 2
 
 	validate --fail-on-vector "$@"
 	echo "  $label: exit $rc, $vector, $records records"
@@ -184,15 +156,44 @@ check_mode() {
 	[ "$(flagged_keys)" = "$expected_keys" ] || fail "$label: wrong records written"
 	[ "$(rule_counts)" = "$rules" ] ||
 		fail "$label: malformed vectors by rule $(rule_counts), expected $rules"
+	check_summary "$label" validate 0 0 0 0
 	check_bin_lines "$label"
 
 	if grep -q "Invalid bytes type" "$work/log"; then
 		fail "$label: the output file can't hold a bin type"
 	fi
+
+	if grep -q "check-map-keys = True" "$work/log"; then
+		[ "$keys" = yes ] || fail "$label: map keys checked"
+	else
+		[ "$keys" = no ] || fail "$label: map keys not checked"
+	fi
 }
 
-# Loads ~48 MB of flagged records, and aborts the scan on the server while
-# --nice keeps asvalidation from draining it.
+# Fixes the loaded data with the given options, and checks what's stored.
+# fix_leg label options...
+fix_leg() {
+	local label=$1 want_rc=0 skipped=
+	shift
+
+	[ "$unfixable" = 0 ] || want_rc=4
+
+	for opt in "$@"; do
+		[ "$opt" != --cdt-fix-ordered-list-unique ] || skipped=0
+	done
+
+	validate --vector-fix --fail-on-vector "$@"
+	echo "  $label: exit $rc, $vector"
+	[ "$rc" = "$want_rc" ] || fail "$label: exit code $rc, expected $want_rc"
+	[ "$vector" = "VECTOR:$bins:$valid:$malformed:$cdt:$fixed:$unfixable" ] ||
+		fail "$label: expected VECTOR:$bins:$valid:$malformed:$cdt:$fixed:$unfixable"
+	check_summary "$label" fix "$malformed" 0 "$((cdt - unfixable))" "$unfixable" $skipped
+	run bin/test/gen_vector verify -h "$host" -n test ${opts[@]+"${opts[@]}"} --fixed |
+		sed 's/^/  /' || fail "$label: records not fixed as expected"
+}
+
+# Loads about 48 MB of flagged records, and aborts the scan on the server
+# while --nice keeps asvalidation from draining it.
 check_scan_abort() {
 	run bin/test/gen_vector bulk -h "$host" -n test -r 800 >/dev/null ||
 		{ fail "bulk load"; return; }
@@ -215,9 +216,10 @@ check_scan_abort() {
 
 test_image() {
 	local image=$1 platform=$2
-	local conf build major minor opts=()
+	local conf build major minor fixed
 
-	docker pull -q ${platform:+--platform "$platform"} "$image" >/dev/null
+	opts=()
+	pull_image "$image" "$platform"
 	build=$(docker run --rm ${platform:+--platform "$platform"} --entrypoint asd \
 		"$image" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -1)
 	major=${build%%.*}
@@ -235,7 +237,8 @@ test_image() {
 	fi
 
 	echo "===== $build${platform:+ ($platform)}"
-	start_server "$image" "$platform" "$conf"
+	new_volume
+	start_server "$image" "$conf" "$platform"
 
 	local load
 	load=$(run bin/test/gen_vector load -h "$host" -n test ${opts[@]+"${opts[@]}"}) ||
@@ -250,20 +253,24 @@ test_image() {
 	echo "  malformed vectors by rule: $rules"
 
 	# Validation finds everything in every mode, and changes nothing.
-	check_mode "full check"
-	check_mode "depth only" --cdt-check-depth-only
-	check_mode "vector only" --vector-check-only
+	check_mode "full check" yes
+	check_mode "depth only" yes --cdt-check-depth-only
+	check_mode "vector only" no --vector-check-only
+
+	# Malformed type-16 bins alone also exit with code 4.
+	if [ "$malformed" != 0 ]; then
+		validate --fail-on-vector -B v,ok
+		echo "  type-16 bins only: exit $rc, $vector"
+		[ "$rc" = 4 ] || fail "type-16 bins only: exit code $rc, expected 4"
+		[ "$vector" = "VECTOR:$bins:$valid:$malformed:0:0:0" ] ||
+			fail "type-16 bins only: expected VECTOR:$bins:$valid:$malformed:0:0:0"
+	fi
+
 	run bin/test/gen_vector verify -h "$host" -n test ${opts[@]+"${opts[@]}"} --unfixed |
 		sed 's/^/  /' || fail "validation changed records"
 
-	validate --vector-fix
-	local fixed=$((malformed + cdt - unfixable))
-	echo "  vector fix: exit $rc, $vector"
-	[ "$rc" = 0 ] || fail "fix: exit code $rc"
-	[ "$vector" = "VECTOR:$bins:$valid:$malformed:$cdt:$fixed:$unfixable" ] ||
-		fail "fix: expected VECTOR:$bins:$valid:$malformed:$cdt:$fixed:$unfixable"
-	run bin/test/gen_vector verify -h "$host" -n test ${opts[@]+"${opts[@]}"} --fixed |
-		sed 's/^/  /' || fail "records not fixed as expected"
+	fixed=$((malformed + cdt - unfixable))
+	fix_leg "vector fix" --cdt-fix-ordered-list-unique
 
 	# Only what the fix can't change is left.
 	local want_rc=0
@@ -276,6 +283,13 @@ test_image() {
 		fail "after the fix: expected VECTOR:$valid:$valid:0:$unfixable:0:0"
 	[ "$records" = "$unfixable_recs" ] ||
 		fail "after the fix: $records records written, expected $unfixable_recs"
+
+	# The other modes fix the same, from the data as loaded.
+	for mode in --vector-check-only --cdt-check-depth-only; do
+		run bin/test/gen_vector load -h "$host" -n test ${opts[@]+"${opts[@]}"} \
+			>/dev/null || fail "reload"
+		fix_leg "vector fix, $mode" "$mode"
+	done
 
 	run bin/test/gen_vector gencheck -h "$host" -n test ${opts[@]+"${opts[@]}"} 2>"$work/gencheck.err" |
 		sed 's/^/  /' || { cat "$work/gencheck.err"; fail "gencheck"; }
@@ -296,10 +310,19 @@ test_image() {
 		fail "fix after gencheck: no list/map Fix failed line of $left"
 
 	# A list nested too deep as well: exit code 3 takes precedence over 4.
+	# The vector-only mode reports the same depth.
 	run bin/test/gen_vector deep -h "$host" -n test >/dev/null || fail "deep load"
 	validate --fail-on-cdt-depth --fail-on-vector
-	echo "  depth and vector findings: exit $rc"
+	echo "  depth and vector findings: exit $rc, $depth"
 	[ "$rc" = 3 ] || fail "depth and vector findings: exit code $rc, expected 3"
+	local full_depth=$depth
+
+	validate --vector-check-only --fail-on-cdt-depth --fail-on-vector
+	echo "  vector only, depth and vector findings: exit $rc, $depth"
+	[ "$rc" = 3 ] ||
+		fail "vector only, depth and vector findings: exit code $rc, expected 3"
+	[ "$depth" = "$full_depth" ] ||
+		fail "vector only, depth and vector findings: $depth, expected $full_depth"
 
 	if [ "$image" = "${images[0]%%,*}" ]; then
 		check_scan_abort

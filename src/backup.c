@@ -304,32 +304,21 @@ atomic_max(uint32_t *target, uint32_t value)
 }
 
 ///
-/// Callback function for the cluster node scan. Passed to `aerospike_scan_node()`.
+/// Checks one scanned record and writes it to the output file if it's flagged.
 ///
-/// @param val   The record to be processed. `NULL` indicates scan completion.
-/// @param cont  The user-specified context passed to `aerospike_scan_node()`.
+/// @param pnc  The per-node context.
+/// @param val  The record.
 ///
-/// @result      `false` to abort the scan, `true` to keep going.
+/// @result     `false` to abort the scan, `true` to keep going.
 ///
 static bool
-scan_callback(const as_val *val, void *cont)
+scan_record(per_node_context *pnc, const as_val *val)
 {
-	per_node_context *pnc = cont;
-
-	if (val == NULL) {
-		if (verbose) {
-			ver("Received scan end marker");
-		}
-
-		return false;
-	}
-
 	if (stop) {
 		if (verbose) {
 			ver("Callback detected failure");
 		}
 
-		pnc->failed = true;
 		return false;
 	}
 
@@ -337,14 +326,12 @@ scan_callback(const as_val *val, void *cont)
 
 	if (rec == NULL) {
 		err("Received value of unexpected type %d", (int32_t)as_val_type(val));
-		pnc->failed = true;
 		return false;
 	}
 
 	if (rec->key.ns[0] == 0) {
 		err("Received record without namespace, generation %d, %d bin(s)", rec->gen,
 				rec->bins.size);
-		pnc->failed = true;
 		return false;
 	}
 
@@ -363,13 +350,11 @@ scan_callback(const as_val *val, void *cont)
 
 		if (!close_dir_file(pnc)) {
 			err("Error while closing old output file");
-			pnc->failed = true;
 			return false;
 		}
 
 		if (!open_dir_file(pnc)) {
 			err("Error while opening new output file");
-			pnc->failed = true;
 			return false;
 		}
 	}
@@ -389,7 +374,6 @@ scan_callback(const as_val *val, void *cont)
 
 	if (!ok) {
 		err("Error while storing record in output file");
-		pnc->failed = true;
 		return false;
 	}
 
@@ -410,6 +394,37 @@ scan_callback(const as_val *val, void *cont)
 		}
 
 		safe_unlock();
+	}
+
+	return true;
+}
+
+///
+/// Callback function for the cluster node scan. Passed to `aerospike_scan_node()`.
+///
+/// @param val   The record to be processed. `NULL` indicates scan completion.
+/// @param cont  The user-specified context passed to `aerospike_scan_node()`.
+///
+/// @result      `false` to abort the scan, `true` to keep going.
+///
+static bool
+scan_callback(const as_val *val, void *cont)
+{
+	per_node_context *pnc = cont;
+
+	if (val == NULL) {
+		if (verbose) {
+			ver("Received scan end marker");
+		}
+
+		return false;
+	}
+
+	// The client reports a scan its callback stopped as complete, so the
+	// stop is recorded here.
+	if (! scan_record(pnc, val)) {
+		pnc->failed = true;
+		return false;
 	}
 
 	return true;
@@ -1547,7 +1562,9 @@ usage(const char *name)
 	fprintf(stderr, "                      blob with the same bytes, and bytes with subtype\n");
 	fprintf(stderr, "                      16 in a list/map become subtype 4 (blob). Only\n");
 	fprintf(stderr, "                      those bins are written, with a generation check.\n");
-	fprintf(stderr, "                      Valid vector bins are left alone.\n");
+	fprintf(stderr, "                      Valid vector bins are left alone. Vector bytes in\n");
+	fprintf(stderr, "                      a map key or an ordered list are not changed and\n");
+	fprintf(stderr, "                      count as fix failed.\n");
 	fprintf(stderr, " --vector-check-only\n");
 	fprintf(stderr, "                      Only run the vector checks and the depth check\n");
 	fprintf(stderr, "                      that shares their walk. Cannot be used with\n");
@@ -2235,6 +2252,9 @@ main(int32_t argc, char **argv)
 	as_config as_conf;
 	as_config_init(&as_conf);
 	as_conf.conn_timeout_ms = TIMEOUT;
+	// Servers that support it say why they refuse a fix's write.
+	as_conf.policies.operate.base.error_detail_verbosity =
+			AS_ERROR_DETAIL_MESSAGE;
 	as_conf.use_services_alternate = conf.use_services_alternate;
 
 	if (! as_config_add_hosts(&as_conf, conf.host, (uint16_t)conf.port)) {

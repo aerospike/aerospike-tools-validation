@@ -295,41 +295,40 @@ single_bin_fix(const list_fix *lf)
 static void
 fix_record(aerospike *as, as_record *rec, backup_config *bc, record_state *rs)
 {
-	bool vector_clear = rs->findings.size == 0 || (bc->vector_fix &&
-			vector_fix_record(as, rec, &rs->findings, bc->cdt_max_depth,
-					&bc->vector));
+	vector_fix_outcome vo = VECTOR_FIX_DONE;
 
-	if (rs->list_fixes.size == 0) {
-		return;
-	}
-
-	if (rs->too_deep) {
-		atomic_add(&bc->cdt_fix_skipped_depth, rs->list_fixes.size);
-		return;
+	if (rs->findings.size != 0) {
+		vo = bc->vector_fix ? vector_fix_record(as, rec, &rs->findings,
+				bc->cdt_max_depth, &bc->vector) : VECTOR_FIX_LEFT;
 	}
 
 	for (uint32_t i = 0; i < rs->list_fixes.size; i++) {
 		list_fix *lf = as_vector_get(&rs->list_fixes, i);
-
-		if (lf->type != AS_BYTES_LIST) {
-			continue;
-		}
-
 		const vector_finding *vf = find_finding(&rs->findings, lf->bin);
 
 		// The vector fix wrote only the value, which dropped the padding.
 		// A list it could fix is not in an ordered list, so needs no order
 		// fix.
-		if (vf != NULL && vf->written) {
+		if (lf->type == AS_BYTES_LIST && vf != NULL && vf->written) {
 			atomic_incr(&bc->cdt_list.fixed);
 			continue;
 		}
 
-		// Without --vector-fix, an order fix of a list that holds no vector
-		// bytes still runs. After a failed vector fix it doesn't: the record
-		// may have changed since it was read.
-		if (! vector_clear && (bc->vector_fix || vf != NULL ||
-				! single_bin_fix(lf))) {
+		if (rs->too_deep) {
+			atomic_incr(&bc->cdt_fix_skipped_depth);
+			continue;
+		}
+
+		if (lf->type != AS_BYTES_LIST) {
+			continue;
+		}
+
+		// While vector findings are left, only an order fix of a list that
+		// holds no vector bytes runs, since it writes that bin alone. After
+		// a write failed for another reason, none runs: the record may have
+		// changed since it was read.
+		if (vo == VECTOR_FIX_UNKNOWN || (vo == VECTOR_FIX_LEFT &&
+				(vf != NULL || ! single_bin_fix(lf)))) {
 			atomic_incr(&bc->cdt_fix_skipped_vector);
 			continue;
 		}

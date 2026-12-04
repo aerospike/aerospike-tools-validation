@@ -51,6 +51,33 @@ typedef enum {
 	VECTOR_N_RESULTS
 } vector_result;
 
+typedef struct vector_stats_s {
+	uint64_t bins; // bins of particle type 16
+	uint64_t results[VECTOR_N_RESULTS]; // those bins by check result
+	uint64_t fixed; // malformed ones rewritten as blobs
+	uint64_t fix_failed;
+	uint64_t cdt_bins; // list/map bins holding vector bytes
+	uint64_t cdt_fixed;
+	uint64_t cdt_fix_failed;
+} vector_stats;
+
+
+//==========================================================
+// Inlines & macros.
+//
+
+static inline uint64_t
+vector_stats_malformed(const vector_stats *st)
+{
+	uint64_t n = 0;
+
+	for (int r = VECTOR_OK + 1; r < VECTOR_N_RESULTS; r++) {
+		n += __atomic_load_n(&st->results[r], __ATOMIC_RELAXED);
+	}
+
+	return n;
+}
+
 
 //==========================================================
 // Public API.

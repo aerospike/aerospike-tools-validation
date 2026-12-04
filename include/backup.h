@@ -27,7 +27,7 @@
 #include <stdint.h>
 
 #include <shared.h>
-#include <vector_fix.h>
+#include <vector_check.h>
 
 #define DEFAULT_FILE_LIMIT 250                      ///< By default, start a new backup file when
                                                     ///  the current backup file crosses this size
