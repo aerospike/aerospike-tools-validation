@@ -506,7 +506,7 @@ put_rec(aerospike *as, const char *ns, const trec *r, as_error *err)
 
 	aerospike_key_remove(as, &rm_err, NULL, &key);
 
-	as_operations_inita(&ops, r->n_bins);
+	as_operations_inita(&ops, (uint16_t)r->n_bins);
 	ops.ttl = TTL;
 
 	for (uint32_t i = 0; i < r->n_bins; i++) {
@@ -658,6 +658,20 @@ set_raw_copy(as_record *rec, const char *name, const tbuf *tb,
 
 	memcpy(copy, tb->buf, tb->sz);
 	as_record_set_raw_typep(rec, name, copy, tb->sz, type, true);
+}
+
+// A copy of tb with a nil after it, as the scan read it padded. Servers
+// refuse to store padding now, so it is added in memory.
+static void
+set_padded(as_record *rec, const char *name, const tbuf *tb,
+		as_bytes_type type)
+{
+	tbuf padded = { 0 };
+
+	tb_raw(&padded, tb->buf, tb->sz);
+	tb_u8(&padded, 0xc0);
+	set_raw_copy(rec, name, &padded, type);
+	tb_free(&padded);
 }
 
 static void
@@ -891,8 +905,7 @@ gc_valid(aerospike *as, const char *ns, const gc_data *d)
 }
 
 // A record with a vector finding and a list that needs the padding fix, which
-// rewrites the whole record. The scan read it padded; servers refuse to store
-// padding now, so it is added in memory.
+// rewrites the whole record, read back padded.
 static as_record *
 read_padded(aerospike *as, const char *ns, const char *k, const gc_data *d,
 		const tbuf *list)
@@ -908,12 +921,8 @@ read_padded(aerospike *as, const char *ns, const char *k, const gc_data *d,
 	as_record_destroy(&rec);
 
 	as_record *read = get_raw(as, ns, k, &st);
-	tbuf padded = { 0 };
 
-	tb_raw(&padded, list->buf, list->sz);
-	tb_u8(&padded, 0xc0);
-	set_raw_copy(read, "c", &padded, AS_BYTES_LIST);
-	tb_free(&padded);
+	set_padded(read, "c", list, AS_BYTES_LIST);
 
 	return read;
 }
@@ -1182,32 +1191,73 @@ gc_order_fix_vector(aerospike *as, const char *ns, const gc_data *d)
 	check_order_stored(as, ns, k, &d->sorted, 1, "written");
 }
 
-// A record with a list nested too deep skips its list fixes, but a padded
-// list the vector fix wrote counts as fixed, since the write dropped the
-// padding.
+// A padded list without vector bytes, in a record without vector findings:
+// the padding fix runs, with or without --vector-fix.
 static void
-gc_padded_deep(aerospike *as, const char *ns, const gc_data *d)
+gc_list_fix_clean(aerospike *as, const char *ns, const gc_data *d)
 {
-	const char *k = "gc-padded-deep";
+	const char *k = "gc-list-fix-clean";
 	backup_config bc;
 	as_record rec;
 	as_status st;
 
 	remove_key(as, ns, k);
-	as_record_inita(&rec, 2);
-	set_raw(&rec, "c", &d->l_orig, AS_BYTES_LIST);
+	as_record_inita(&rec, 1);
+	set_raw(&rec, "c", &d->clean, AS_BYTES_LIST);
+	put_bins(as, ns, k, &rec);
+	as_record_destroy(&rec);
+
+	as_record *read = get_raw(as, ns, k, &st);
+
+	set_padded(read, "c", &d->clean, AS_BYTES_LIST);
+	reset_bc(&bc, false, true);
+	run_check(as, read, &bc);
+	check(bc.cdt_list.fixed == 1 && bc.cdt_fix_skipped_vector == 0,
+			"the padding fix didn't run", k, NULL);
+	check(bytes_are(find_bin(read, "c"), AS_BYTES_LIST, &d->clean),
+			"the read doesn't match the write", k, NULL);
+	as_record_destroy(read);
+
+	as_record *after = get_raw(as, ns, k, &st);
+
+	check(after != NULL && after->gen == 2 &&
+			bytes_are(find_bin(after, "c"), AS_BYTES_LIST, &d->clean),
+			"the padding fix wasn't stored", k, NULL);
+	as_record_destroy(after);
+}
+
+// A record with a list nested too deep skips its list fixes. With vector
+// bytes, a padded list and map the vector fix wrote count as fixed, since the
+// write dropped the padding. Without, the padded list is left alone.
+static void
+gc_padded_deep(aerospike *as, const char *ns, const gc_data *d, bool vectors)
+{
+	const char *k = vectors ? "gc-padded-deep" : "gc-padded-deep-clean";
+	const tbuf *list = vectors ? &d->l_orig : &d->clean;
+	backup_config bc;
+	as_record rec;
+	as_status st;
+
+	remove_key(as, ns, k);
+	as_record_inita(&rec, 3);
+	set_raw(&rec, "c", list, AS_BYTES_LIST);
 	set_raw(&rec, "d", &d->clean, AS_BYTES_LIST);
+
+	if (vectors) {
+		set_raw(&rec, "m", &d->m_orig, AS_BYTES_MAP);
+	}
+
 	put_bins(as, ns, k, &rec);
 	as_record_destroy(&rec);
 
 	as_record *read = get_raw(as, ns, k, &st);
 	tbuf tb = { 0 };
 
-	tb_raw(&tb, d->l_orig.buf, d->l_orig.sz);
-	tb_u8(&tb, 0xc0);
-	set_raw_copy(read, "c", &tb, AS_BYTES_LIST);
+	set_padded(read, "c", list, AS_BYTES_LIST);
 
-	tb.sz = 0;
+	if (vectors) {
+		set_padded(read, "m", &d->m_orig, AS_BYTES_MAP);
+	}
 
 	for (uint32_t i = 0; i < 66; i++) {
 		mp_list(&tb, 1);
@@ -1219,16 +1269,28 @@ gc_padded_deep(aerospike *as, const char *ns, const gc_data *d)
 
 	reset_bc(&bc, true, true);
 	run_check(as, read, &bc);
-	check(bc.vector.cdt_fixed == 1 && bc.cdt_list.fixed == 1 &&
-			bc.cdt_fix_skipped_depth == 0 && bc.cdt_depth_over == 1,
-			"counters", k, NULL);
+
+	if (vectors) {
+		check(bc.vector.cdt_fixed == 2 && bc.cdt_list.fixed == 1 &&
+				bc.cdt_map.fixed == 1 && bc.cdt_fix_skipped_depth == 0 &&
+				bc.cdt_depth_over == 1, "counters", k, NULL);
+	}
+	else {
+		check(bc.vector.cdt_bins == 0 && bc.cdt_list.fixed == 0 &&
+				bc.cdt_fix_skipped_depth == 1 && bc.cdt_depth_over == 1,
+				"counters", k, NULL);
+	}
+
 	as_record_destroy(read);
 
 	as_record *after = get_raw(as, ns, k, &st);
 
-	check(after != NULL && after->gen == 2 &&
-			bytes_are(find_bin(after, "c"), AS_BYTES_LIST, &d->l_fixed) &&
-			bytes_are(find_bin(after, "d"), AS_BYTES_LIST, &d->clean),
+	check(after != NULL && after->gen == (vectors ? 2 : 1) &&
+			bytes_are(find_bin(after, "c"), AS_BYTES_LIST,
+					vectors ? &d->l_fixed : &d->clean) &&
+			bytes_are(find_bin(after, "d"), AS_BYTES_LIST, &d->clean) &&
+			(! vectors ||
+					bytes_are(find_bin(after, "m"), AS_BYTES_MAP, &d->m_fixed)),
 			"wrong bins written", k, NULL);
 	as_record_destroy(after);
 }
@@ -1250,12 +1312,8 @@ gc_vector_only(aerospike *as, const char *ns, const gc_data *d)
 	as_record_destroy(&rec);
 
 	as_record *read = get_raw(as, ns, k, &st);
-	tbuf padded = { 0 };
 
-	tb_raw(&padded, d->clean.buf, d->clean.sz);
-	tb_u8(&padded, 0xc0);
-	set_raw_copy(read, "c", &padded, AS_BYTES_LIST);
-	tb_free(&padded);
+	set_padded(read, "c", &d->clean, AS_BYTES_LIST);
 
 	uint32_t deepest = 0;
 
@@ -1505,7 +1563,9 @@ gencheck(aerospike *as, const char *ns)
 	gc_order_fix_unfixable(as, ns, &d);
 	gc_order_fix_updated(as, ns, &d);
 	gc_order_fix_vector(as, ns, &d);
-	gc_padded_deep(as, ns, &d);
+	gc_list_fix_clean(as, ns, &d);
+	gc_padded_deep(as, ns, &d, true);
+	gc_padded_deep(as, ns, &d, false);
 	gc_vector_only(as, ns, &d);
 
 	// An invalid key type, which the walk predicts, so the second round
@@ -1553,7 +1613,8 @@ gencheck(aerospike *as, const char *ns)
 	static const char *done[] = { "gc-updated", "gc-ordered", "gc-valid",
 			"gc-list-fix-skipped", "gc-list-fix-after", "gc-padded-vector-list",
 			"gc-order-fix", "gc-order-fix-unfixable", "gc-order-fix-updated",
-			"gc-order-fix-vector", "gc-padded-deep", "gc-vector-only",
+			"gc-order-fix-vector", "gc-list-fix-clean", "gc-padded-deep",
+			"gc-padded-deep-clean", "gc-vector-only",
 			"gc-refused-key", "gc-refused-nested", "gc-vector-key",
 			"gc-too-deep" };
 

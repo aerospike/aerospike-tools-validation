@@ -1138,6 +1138,19 @@ test_vector_ordered(void)
 				VECTOR, 1, tb.sz);
 	}
 
+	// An ext type of 0x10 holds list flags, not a subtype, so without a
+	// vector beside it nothing is flagged.
+	static const uint8_t index_only[][5] = { { 0x92, 0xc7, 0x00, 0x10, 0x01 },
+			{ 0x91, 0xd4, 0x10, 0x00 } };
+	static const uint32_t index_only_sz[] = { 5, 4 };
+
+	for (uint32_t i = 0; i < 2; i++) {
+		tb.sz = 0;
+		tb_raw(&tb, index_only[i], index_only_sz[i]);
+		expect(fmt("persisted index only, ext 0x%02x", index_only[i][1]), &tb,
+				64, true, 0, 1, tb.sz);
+	}
+
 	// Flags 0 is unordered.
 	uint8_t unordered[] = { 0x92, 0xc7, 0x00, 0x00, 0xa2, 0x10, 0x00 };
 
@@ -1198,8 +1211,9 @@ test_vector_fix(void)
 	uint32_t want_off[8];
 	uint32_t n_want = 0;
 
-	// [vec, {1: vec, 2: 2, 3: [vec(str8), blob]}, "\x10", vec(bin16)]. The
-	// blob and the string hold a 16 after their subtype, which stays.
+	// [vec, {1: vec, 2: 2, 3: [persisted index, vec(str8), blob]}, "\x10",
+	// vec(bin16)]. The blob and the string hold a 16 after their subtype, and
+	// the index's ext type is 0x10, which all stay.
 	tb_u8(&tb, 0x94);
 	want_off[n_want++] = tb.sz + 1;
 	tb_raw(&tb, (const uint8_t[]){ 0xa3, 0x10, 0x01, 0x02 }, 4);
@@ -1210,7 +1224,8 @@ test_vector_fix(void)
 	tb_u8(&tb, 0x02);
 	tb_u8(&tb, 0x02);
 	tb_u8(&tb, 0x03);
-	tb_u8(&tb, 0x92);
+	tb_u8(&tb, 0x93);
+	tb_raw(&tb, (const uint8_t[]){ 0xc7, 0x00, 0x10 }, 3);
 	want_off[n_want++] = tb.sz + 2;
 	tb_raw(&tb, (const uint8_t[]){ 0xd9, 0x02, 0x10, 0x10 }, 4);
 	tb_raw(&tb, (const uint8_t[]){ 0xc4, 0x02, 0x04, 0x10 }, 4);

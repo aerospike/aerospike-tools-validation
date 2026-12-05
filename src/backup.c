@@ -1549,9 +1549,10 @@ usage(const char *name)
 	fprintf(stderr, "                      Fix CDT ordered list records.\n");
 	fprintf(stderr, " --cdt-check-depth-only\n");
 	fprintf(stderr, "                      Only check list/map nesting depth and map keys,\n");
-	fprintf(stderr, "                      skipping the order, duplicate key and padding\n");
-	fprintf(stderr, "                      checks. Cannot be used with\n");
-	fprintf(stderr, "                      --cdt-fix-ordered-list-unique.\n");
+	fprintf(stderr, "                      plus the vector checks, skipping the order,\n");
+	fprintf(stderr, "                      duplicate key and padding checks. Records with\n");
+	fprintf(stderr, "                      vector findings go to the output file. Cannot be\n");
+	fprintf(stderr, "                      used with --cdt-fix-ordered-list-unique.\n");
 	fprintf(stderr, " --fail-on-cdt-depth\n");
 	fprintf(stderr, "                      Exit with code %d if any list/map is nested\n",
 			EXIT_CDT_DEPTH);

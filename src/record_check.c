@@ -307,10 +307,13 @@ fix_record(aerospike *as, as_record *rec, backup_config *bc, record_state *rs)
 		const vector_finding *vf = find_finding(&rs->findings, lf->bin);
 
 		// The vector fix wrote only the value, which dropped the padding.
-		// A list it could fix is not in an ordered list, so needs no order
-		// fix.
-		if (lf->type == AS_BYTES_LIST && vf != NULL && vf->written) {
-			atomic_incr(&bc->cdt_list.fixed);
+		// That was all a written list needed, since a list it could fix is
+		// not in an ordered list. A map may also need its order or keys
+		// fixed.
+		if (vf != NULL && vf->written && ! lf->cf.nf_map_order &&
+				! lf->cf.nf_map_dupkey) {
+			atomic_incr(lf->type == AS_BYTES_LIST ?
+					&bc->cdt_list.fixed : &bc->cdt_map.fixed);
 			continue;
 		}
 

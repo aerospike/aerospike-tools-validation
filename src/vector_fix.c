@@ -312,13 +312,21 @@ done:
 		return true;
 	}
 
+	// An earlier write may have gone through.
+	bool partly = false;
+
+	for (uint32_t i = 0; i < n_vals; i++) {
+		partly = partly || vals[i].f->written;
+	}
+
 	if (status == AEROSPIKE_ERR_RECORD_GENERATION ||
 			status == AEROSPIKE_ERR_RECORD_NOT_FOUND) {
-		ver("Record %s: updated or deleted since it was read, vector fix not "
-				"applied", dig);
+		ver("Record %s: updated or deleted since it was read, vector fix %s",
+				dig, partly ? "only partly applied" : "not applied");
 	}
 	else {
-		err("Record %s: vector fix failed: %d - %s", dig, error.code,
+		err("Record %s: vector fix failed%s: %d - %s", dig,
+				partly ? ", only partly applied" : "", error.code,
 				error.message);
 	}
 

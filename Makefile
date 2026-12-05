@@ -151,8 +151,9 @@ endif
 TESTS := $(DIR_TEST_BIN)/test_cdt_walk $(DIR_TEST_BIN)/test_cdt_diff \
 		$(DIR_TEST_BIN)/test_cdt_check $(DIR_TEST_BIN)/test_vector_check
 
-E2E_CFLAGS := -std=gnu99 -g -O2 -Wall -Wextra -Wconversion -Wsign-conversion \
-		-Wmissing-declarations -D_GNU_SOURCE -pthread
+E2E_CFLAGS := -std=gnu99 -g -O2 -fno-strict-aliasing -Wall -Wextra \
+		-Wconversion -Wsign-conversion -Wmissing-declarations -D_GNU_SOURCE \
+		-pthread
 
 .PHONY: all clean ragel test e2e
 

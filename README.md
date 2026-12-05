@@ -121,7 +121,7 @@ A minimal set of options to run this tool.
 |------|---|
 |--cdt-fix-ordered-list-unique|Fix ordered lists that were not stored in order and also remove duplicate elements.|
 |--no-cdt-check-map-keys | Do not check cdt map keys.|
-|--cdt-check-depth-only | Only check list/map nesting depth (and map keys, unless `--no-cdt-check-map-keys`). Faster; cannot be combined with `--cdt-fix-ordered-list-unique`.|
+|--cdt-check-depth-only | Only check list/map nesting depth (and map keys, unless `--no-cdt-check-map-keys`), plus the vector checks. Records with vector findings are written to the output file, and the mode works with `--vector-fix` and `--fail-on-vector`. Faster; cannot be combined with `--cdt-fix-ordered-list-unique`.|
 |--fail-on-cdt-depth | Exit with code 3 if any list or map is nested deeper than 64 levels.|
 |--vector-fix | Rewrite what server 8.2.1 refuses as a vector: a malformed type-16 bin as a blob with the same bytes, and bytes with subtype 16 in a list or map as subtype 4 (blob). Only those bins are written, with a generation check. Valid vector bins are left alone. Vector bytes in a map key or an ordered list are not changed and count as fix failed.|
 |--vector-check-only | Only run the vector checks, and the depth check that shares their walk. Faster; cannot be combined with `--cdt-check-depth-only` or `--cdt-fix-ordered-list-unique`.|
@@ -140,17 +140,17 @@ A minimal set of options to run this tool.
 |Invalid Keys|The bin has a map with at least one invalid key.|This type of error is unfixable without your manual intervention.|
 |Order|The bin has elements out of order.|Can be fixed by reordering the list with the --cdt-fix-ordered-list-unique option. See server version requirements in Recommendations and Server Versions for When to Run asvalidation.|
 |Padding|The bin has garbage bytes after the valid list or map.|Can be fixed by truncating the extra bytes. See server version requirements in Recommendations and Server Versions for When to Run asvalidation.|
-|Rejected by server 8.2+|A list or map that holds elements or flags is nested deeper than 64 levels. An empty ordered list or map holds its order flags, so it counts here.|Not fixable by this tool. Reduce the nesting in the application before upgrading. Records with such bins are never changed in fix mode.|
+|Rejected by server 8.2+|A list or map that holds elements or flags is nested deeper than 64 levels. An empty ordered list or map holds its order flags, so it counts here.|Not fixable by this tool. Reduce the nesting in the application before upgrading. The list fix skips records with such bins, but `--vector-fix` still rewrites their other vector findings.|
 |Only via empty lists/maps|Only empty lists or maps without flags are nested deeper than 64 levels. Server 8.2.0 accepts the record, but server 8.2.1+ rejects it and C client 7.6+ and UDFs cannot read it.|Not fixable by this tool. Reduce the nesting in the application.|
 |Malformed vector|A bin of particle type 16 fails one of server 8.2.1's vector rules, counted under the first it fails: Short, Version, Element type, No dimensions, Too many dimensions, Size or Non-finite.|Can be fixed with `--vector-fix`, which rewrites the bin as a blob with the same bytes.|
-|List/Map bins with vector bytes|A list element, map value or map key, at any depth, is bytes with subtype 16. Server 8.2.1 refuses the bin even when the bytes form a valid vector.|Can be fixed with `--vector-fix`, which changes the subtype to 4 (blob), except in a map key or inside an ordered list.|
+|List/Map bins with vector bytes|A list element, map value or map key, at any depth up to the 64-level limit, is bytes with subtype 16. Server 8.2.1 refuses the bin even when the bytes form a valid vector. A bin nested deeper counts under the depth lines instead.|Can be fixed with `--vector-fix`, which changes the subtype to 4 (blob), except in a map key or inside an ordered list.|
 
 ## asvalidation Modes
 asvalidation can be run in the following modes. Records without CDTs or detected errors are ignored. Records with detected errors are saved unless otherwise specified. By default, no fixes are applied.
 
 * "Validation" mode discovers problems and produces a report.
 * "Fix" mode, triggered by the --cdt-fix-ordered-list-unique option, attempts to correct discovered problems where possible.
-* Vector fix mode, triggered by the --vector-fix option, rewrites what server 8.2.1 refuses as a vector. It can be combined with either mode above. In fix mode, the list fix of a record that holds vector findings waits for the vector fix, and is skipped if the vector fix fails. Without --vector-fix, only an order fix of a list that holds no vector bytes itself still runs, since it writes that bin alone; the other list fixes of such a record are skipped.
+* Vector fix mode, triggered by the --vector-fix option, rewrites what server 8.2.1 refuses as a vector. It can be combined with either mode above. In fix mode, the list fix of a record that holds vector findings waits for the vector fix, then runs on the fixed values. While vector findings are left, with or without --vector-fix, only an order fix of a list that holds no vector bytes itself still runs, since it writes that bin alone. The other list fixes of such a record are skipped. After a vector fix write fails for another reason, such as the record changing since it was read, every list fix of the record is skipped.
 You should probably run asvalidation first in validation mode to see the kinds of errors it discovers before running it in fix mode to fix them.
 
 ## Options
