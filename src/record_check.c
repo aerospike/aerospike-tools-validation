@@ -244,8 +244,7 @@ check_cdt_bin(as_bin *bin, backup_config *bc, uint32_t *deepest,
 	if (has_vector) {
 		// Padding isn't one: the vector fix writes only the value.
 		vf.other_finding = vf.other_finding || cf.nf_list_order ||
-				cf.nf_map_order || cf.nf_map_dupkey ||
-				(cf.need_log && ! need_fix);
+				cf.nf_map_order || (cf.need_log && ! need_fix);
 		as_vector_append(&rs->findings, &vf);
 	}
 
@@ -308,10 +307,8 @@ fix_record(aerospike *as, as_record *rec, backup_config *bc, record_state *rs)
 
 		// The vector fix wrote only the value, which dropped the padding.
 		// That was all a written list needed, since a list it could fix is
-		// not in an ordered list. A map may also need its order or keys
-		// fixed.
-		if (vf != NULL && vf->written && ! lf->cf.nf_map_order &&
-				! lf->cf.nf_map_dupkey) {
+		// not in an ordered list. A map may also need its order fixed.
+		if (vf != NULL && vf->written && ! lf->cf.nf_map_order) {
 			atomic_incr(lf->type == AS_BYTES_LIST ?
 					&bc->cdt_list.fixed : &bc->cdt_map.fixed);
 			continue;
