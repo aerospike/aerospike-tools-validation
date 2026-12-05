@@ -40,6 +40,16 @@
 // A map key that is not an integer, string or blob.
 #define CDT_WALK_INVALID_KEY 0x04u
 #define CDT_WALK_CORRUPT 0x08u
+// An element at any level, map keys included, is a string/blob whose first
+// content byte is 16, the vector subtype. Server 8.2.1 refuses to write such a
+// list/map.
+#define CDT_WALK_VECTOR 0x10u
+// One of those vectors is in an ordered list, at any level above it. Changing
+// its subtype could put that list out of order.
+#define CDT_WALK_VECTOR_ORDERED 0x20u
+// One of those vectors is a map key, or is inside a list/map used as a map key.
+// Changing its subtype could reorder the map or collide with another key.
+#define CDT_WALK_VECTOR_KEY 0x40u
 
 typedef struct cdt_walk_result_s {
 	uint32_t flags;
@@ -53,6 +63,18 @@ typedef struct cdt_walk_result_s {
 //
 
 // Walks one msgpack value without recursion. OVER and CORRUPT stop the walk;
-// EMPTY_OVER and INVALID_KEY do not. Bytes after the value are not examined.
+// the other flags do not. Bytes after the value are not examined.
 void cdt_walk(const uint8_t *buf, uint32_t buf_sz, uint32_t max_depth,
 		bool check_keys, cdt_walk_result *res);
+
+// Whether a walk's flags show vectors that cdt_walk_fix_vectors() can change:
+// the walk saw all of the value, and no vector is in an ordered list or a map
+// key.
+bool cdt_walk_vectors_fixable(uint32_t flags);
+
+// If the value's vectors are fixable, changes the subtype byte of each from 16
+// to 4 (blob), sets *value_sz to the bytes in the top-level value, and returns
+// true. Bytes after the value are left as they are. Otherwise leaves buf
+// unchanged and returns false.
+bool cdt_walk_fix_vectors(uint8_t *buf, uint32_t buf_sz, uint32_t max_depth,
+		uint32_t *value_sz);

@@ -159,6 +159,9 @@ typedef enum {
 #define CDT_MAP_KEYS 3002
 #define CDT_DEPTH_ONLY 3003
 #define CDT_FAIL_ON_DEPTH 3005
+#define VECTOR_FIX_OPT 3006
+#define VECTOR_ONLY_OPT 3007
+#define VECTOR_FAIL_OPT 3008
 
 typedef struct {
 	void *conf;                                 ///< The global configuration and stats.
