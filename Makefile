@@ -172,7 +172,7 @@ clean:
 rpm deb osx-pkg:
 	$(MAKE) -C pkg $@
 
-$(DIR_DOCS): $(INCS) $(SRCS) README.md
+$(DIR_DOCS): $(INCS) $(SRCS) README.md UPGRADING.md
 	if [ ! -d $(DIR_DOCS) ]; then mkdir $(DIR_DOCS); fi
 	doxygen doxyfile
 
