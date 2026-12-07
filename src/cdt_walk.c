@@ -30,9 +30,17 @@
 
 #define AS_STRING_TYPE 3
 #define AS_BLOB_TYPE 4
+#define AS_VECTOR_TYPE 16
+
+// Per-level state. ORDERED and IN_KEY are inherited by every level below.
+#define LVL_MAP 0x01u // a map; elements alternate key, value
+#define LVL_CHECK_KEYS 0x02u // a map whose keys are checked
+#define LVL_ORDERED 0x04u // in an ordered list
+#define LVL_IN_KEY 0x08u // in a list/map that is a map key
 
 typedef enum {
 	ELE_SCALAR,
+	ELE_RAW, // a string/blob; its length is returned in count
 	ELE_LIST,
 	ELE_MAP,
 	ELE_CORRUPT
@@ -157,9 +165,35 @@ scalar_key_ok(const uint8_t *ele)
 	}
 }
 
+// Whether the list element at p is the ext that heads an ordered list. Its
+// ext type byte holds the list flags, and bit 0 means ordered.
+static inline bool
+is_ordered_list_ext(const uint8_t *p, const uint8_t *end)
+{
+	size_t avail = (size_t)(end - p);
+
+	switch (p[0]) {
+	case 0xc7:
+		return avail >= 3 && (p[2] & 1) != 0;
+	case 0xc8:
+		return avail >= 4 && (p[3] & 1) != 0;
+	case 0xc9:
+		return avail >= 6 && (p[5] & 1) != 0;
+	case 0xd4:
+	case 0xd5:
+	case 0xd6:
+	case 0xd7:
+	case 0xd8:
+		return avail >= 2 && (p[1] & 1) != 0;
+	default:
+		return false;
+	}
+}
+
 // Parses the header of the element at *pp. A list/map returns its element
-// count and leaves *pp at its first element; anything else is skipped whole,
-// ext payloads included.
+// count and leaves *pp at its first element. A string/blob returns its length,
+// so its content starts at *pp - *count. Anything else is skipped whole, ext
+// payloads included.
 static inline ele_kind
 next_ele(const uint8_t **pp, const uint8_t *end, uint32_t *count)
 {
@@ -233,23 +267,26 @@ next_ele(const uint8_t **pp, const uint8_t *end, uint32_t *count)
 		return ELE_CORRUPT;
 	}
 
+	*count = (uint32_t)len;
 	*pp = p + len;
 
-	return ELE_SCALAR;
+	return ELE_RAW;
 }
 
 
 //==========================================================
-// Public API.
+// Local helpers.
 //
 
-void
-cdt_walk(const uint8_t *buf, uint32_t buf_sz, uint32_t max_depth,
-		bool check_keys, cdt_walk_result *res)
+// With 'patch' (an alias of buf), each vector that isn't in a map key has its
+// subtype byte set to blob.
+static void
+walk(const uint8_t *buf, uint32_t buf_sz, uint32_t max_depth, bool check_keys,
+		uint8_t *patch, cdt_walk_result *res)
 {
-	// Parent levels; the innermost open level lives in rem and keys.
+	// Parent levels; the innermost open level lives in rem and lvl.
 	uint32_t saved_rem[CDT_WALK_MAX_DEPTH];
-	bool saved_keys[CDT_WALK_MAX_DEPTH];
+	uint8_t saved_lvl[CDT_WALK_MAX_DEPTH];
 	uint32_t n_open = 0;
 	const uint8_t *p = buf;
 	const uint8_t *end = buf + buf_sz;
@@ -260,16 +297,16 @@ cdt_walk(const uint8_t *buf, uint32_t buf_sz, uint32_t max_depth,
 		max_depth = CDT_WALK_MAX_DEPTH;
 	}
 
-	// Elements left in the innermost open level, and whether its keys are
-	// checked (a map, with check_keys). Before the first list/map opens, that
-	// level is the top-level value itself.
+	// Elements left in the innermost open level, and its state. Before the
+	// first list/map opens, that level is the top-level value itself.
 	uint32_t rem = 1;
-	bool keys = false;
+	uint8_t lvl = 0;
 
 	while (true) {
 		while (rem != 0) {
 			// A map counts down two per pair, so keys sit at even counts.
-			bool is_key = keys && (rem & 1) == 0;
+			bool key_pos = (lvl & LVL_MAP) != 0 && (rem & 1) == 0;
+			bool check_key = key_pos && (lvl & LVL_CHECK_KEYS) != 0;
 			const uint8_t *ele = p;
 			uint32_t count;
 
@@ -277,8 +314,28 @@ cdt_walk(const uint8_t *buf, uint32_t buf_sz, uint32_t max_depth,
 
 			ele_kind kind = next_ele(&p, end, &count);
 
-			if (kind == ELE_SCALAR) {
-				if (is_key && ! scalar_key_ok(ele)) {
+			if (kind == ELE_RAW && count != 0 && n_open != 0 &&
+					p[-(ptrdiff_t)count] == AS_VECTOR_TYPE) {
+				flags |= CDT_WALK_VECTOR;
+
+				// Changing a key's subtype could reorder the map or collide
+				// with another key, so a key is never patched.
+				if (key_pos || (lvl & LVL_IN_KEY) != 0) {
+					flags |= CDT_WALK_VECTOR_KEY;
+				}
+				else {
+					if ((lvl & LVL_ORDERED) != 0) {
+						flags |= CDT_WALK_VECTOR_ORDERED;
+					}
+
+					if (patch != NULL) {
+						patch[p - (ptrdiff_t)count - buf] = AS_BLOB_TYPE;
+					}
+				}
+			}
+
+			if (kind == ELE_SCALAR || kind == ELE_RAW) {
+				if (check_key && ! scalar_key_ok(ele)) {
 					flags |= CDT_WALK_INVALID_KEY;
 				}
 
@@ -292,7 +349,7 @@ cdt_walk(const uint8_t *buf, uint32_t buf_sz, uint32_t max_depth,
 
 			uint32_t level = n_open + 1;
 
-			if (is_key) {
+			if (check_key) {
 				flags |= CDT_WALK_INVALID_KEY;
 			}
 
@@ -327,9 +384,12 @@ cdt_walk(const uint8_t *buf, uint32_t buf_sz, uint32_t max_depth,
 
 			if (child_map && p < end && is_meta_ext(p, end)) {
 				uint32_t dummy;
+				ele_kind meta_key = next_ele(&p, end, &dummy);
+				ele_kind meta_val = meta_key == ELE_CORRUPT ?
+						ELE_CORRUPT : next_ele(&p, end, &dummy);
 
-				if (next_ele(&p, end, &dummy) != ELE_SCALAR ||
-						next_ele(&p, end, &dummy) != ELE_SCALAR) {
+				if ((meta_key != ELE_SCALAR && meta_key != ELE_RAW) ||
+						(meta_val != ELE_SCALAR && meta_val != ELE_RAW)) {
 					flags |= CDT_WALK_CORRUPT;
 					goto stop;
 				}
@@ -338,11 +398,28 @@ cdt_walk(const uint8_t *buf, uint32_t buf_sz, uint32_t max_depth,
 			}
 
 			if (n_eles != 0) {
+				uint8_t child = lvl & (LVL_ORDERED | LVL_IN_KEY);
+
+				if (key_pos) {
+					child |= LVL_IN_KEY;
+				}
+
+				if (child_map) {
+					child |= LVL_MAP;
+
+					if (check_keys) {
+						child |= LVL_CHECK_KEYS;
+					}
+				}
+				else if (is_ordered_list_ext(p, end)) {
+					child |= LVL_ORDERED;
+				}
+
 				saved_rem[n_open] = rem;
-				saved_keys[n_open] = keys;
+				saved_lvl[n_open] = lvl;
 				n_open++;
 				rem = n_eles;
-				keys = child_map && check_keys;
+				lvl = child;
 			}
 		}
 
@@ -352,7 +429,7 @@ cdt_walk(const uint8_t *buf, uint32_t buf_sz, uint32_t max_depth,
 
 		n_open--;
 		rem = saved_rem[n_open];
-		keys = saved_keys[n_open];
+		lvl = saved_lvl[n_open];
 	}
 
 	res->flags = flags;
@@ -364,4 +441,41 @@ stop:
 	res->flags = flags;
 	res->depth = depth;
 	res->sz = 0;
+}
+
+
+//==========================================================
+// Public API.
+//
+
+void
+cdt_walk(const uint8_t *buf, uint32_t buf_sz, uint32_t max_depth,
+		bool check_keys, cdt_walk_result *res)
+{
+	walk(buf, buf_sz, max_depth, check_keys, NULL, res);
+}
+
+bool
+cdt_walk_vectors_fixable(uint32_t flags)
+{
+	return (flags & CDT_WALK_VECTOR) != 0 && (flags & (CDT_WALK_OVER |
+			CDT_WALK_CORRUPT | CDT_WALK_VECTOR_ORDERED | CDT_WALK_VECTOR_KEY)) == 0;
+}
+
+bool
+cdt_walk_fix_vectors(uint8_t *buf, uint32_t buf_sz, uint32_t max_depth,
+		uint32_t *value_sz)
+{
+	cdt_walk_result res;
+
+	walk(buf, buf_sz, max_depth, false, NULL, &res);
+
+	if (! cdt_walk_vectors_fixable(res.flags)) {
+		return false;
+	}
+
+	walk(buf, buf_sz, max_depth, false, buf, &res);
+	*value_sz = res.sz;
+
+	return true;
 }

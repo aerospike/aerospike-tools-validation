@@ -22,16 +22,13 @@
 #include <stdbool.h>
 
 #include <backup.h>
-#include <cdt_check.h>
-#include <cdt_walk.h>
 #include <conf.h>
 #include <enc_text.h>
+#include <record_check.h>
 #include <utils.h>
-
-#include "msgpack_in.h"
+#include <vector_check.h>
 
 #include <aerospike/as_atomic.h>
-#include <aerospike/as_msgpack.h>
 
 
 //==========================================================
@@ -296,87 +293,6 @@ open_dir_file(per_node_context *pnc)
 	return true;
 }
 
-extern bool as_cdt_add_packed(as_packer* pk, as_operations* ops, const as_bin_name name, as_operator op_type);
-
-static void
-cdt_fix_list(aerospike *as, as_record *rec, as_bin *bin, cdt_fix *cf,
-		cdt_stats *stat)
-{
-	if (! cf->nf_list_order && cf->nf_padding != 0) { // fix padding only
-		as_error error;
-		as_bytes *b = (as_bytes *)bin->valuep;
-
-		as_bytes_truncate(b, cf->nf_padding);
-
-		if (aerospike_key_put(as, &error, NULL, &rec->key, rec) !=
-				AEROSPIKE_OK) {
-			err("aerospike_key_put() returned %d - %s", error.code, error.message);
-			atomic_incr(&stat->nf_failed);
-			return;
-		}
-
-		atomic_incr(&stat->fixed);
-		return;
-	}
-
-	as_operations ops;
-	as_operations_init(&ops, 2);
-
-	as_operations_add_list_clear(&ops, bin->name);
-
-	uint32_t new_buf_sz =
-			as_pack_list_header_get_size(4) + // OP list hdr
-			1 + // append items OP code
-			as_pack_list_header_get_size(cf->ele_count) + // value_list hdr
-			cf->content_sz + // value_list contents
-			1 + // create flags
-			1; // modify flags
-
-	// add list append items
-	as_packer pk = {
-			.buffer = cf_malloc(new_buf_sz),
-			.capacity = new_buf_sz
-	};
-
-	as_pack_list_header(&pk, 4);
-	as_pack_uint64(&pk, 2); // list append items OP code
-
-	as_pack_list_header(&pk, cf->ele_count);
-	memcpy(pk.buffer + pk.offset, cf->contents, cf->content_sz);
-	pk.offset += cf->content_sz;
-
-	as_pack_uint64(&pk, AS_LIST_ORDERED); // create flags
-	as_pack_uint64(&pk, AS_LIST_WRITE_ADD_UNIQUE | AS_LIST_WRITE_NO_FAIL |
-			AS_LIST_WRITE_PARTIAL); // modify flags
-
-	if (! as_cdt_add_packed(&pk, &ops, bin->name, AS_OPERATOR_CDT_MODIFY)) {
-		err("as_cdt_add_packed() failed");
-		as_operations_destroy(&ops);
-		atomic_incr(&stat->nf_failed);
-		cf_free(pk.buffer);
-		return;
-	}
-
-	as_error error;
-	as_record *op_rec = NULL;
-
-	// Results go to their own record: passing the scanned record would replace
-	// its bins with the operation's results before it is written out.
-	if (aerospike_key_operate(as, &error, NULL, &rec->key, &ops, &op_rec) !=
-			AEROSPIKE_OK) {
-		err("as_testlist_op() returned %d - %s", error.code, error.message);
-		as_operations_destroy(&ops);
-		atomic_incr(&stat->nf_failed);
-		cf_free(pk.buffer);
-		return;
-	}
-
-	as_record_destroy(op_rec);
-	as_operations_destroy(&ops);
-	cf_free(pk.buffer);
-	atomic_incr(&stat->fixed);
-}
-
 static void
 atomic_max(uint32_t *target, uint32_t value)
 {
@@ -387,166 +303,17 @@ atomic_max(uint32_t *target, uint32_t value)
 	}
 }
 
-// Return true if a list/map bin is nested deeper than the server accepts, so
-// rewriting the record would fail on server 8.2+.
-static bool
-cdt_record_too_deep(const as_record *rec, uint32_t max_depth)
-{
-	for (int32_t i = 0; i < rec->bins.size; ++i) {
-		as_val *val = (as_val *)rec->bins.entries[i].valuep;
-
-		if (val->type != AS_BYTES) {
-			continue;
-		}
-
-		as_bytes *b = (as_bytes *)val;
-		as_bytes_type b_type = as_bytes_get_type(b);
-
-		if (b_type != AS_BYTES_LIST && b_type != AS_BYTES_MAP) {
-			continue;
-		}
-
-		cdt_walk_result wr;
-
-		cdt_walk(as_bytes_get(b), as_bytes_size(b), max_depth, false, &wr);
-
-		if ((wr.flags & CDT_WALK_OVER) != 0) {
-			return true;
-		}
-	}
-
-	return false;
-}
-
-// Return true to log the record. *deepest is raised to the deepest list/map
-// level seen.
-static bool
-cdt_check(aerospike *as, as_record *rec, backup_config *bc, uint32_t *deepest)
-{
-	bool need_log = false; // log record if any bin is corrupt
-	bool too_deep = bc->cdt_fix &&
-			cdt_record_too_deep(rec, bc->cdt_max_depth);
-
-	for (int32_t i = 0; i < rec->bins.size; ++i) {
-		as_bin *bin = &rec->bins.entries[i];
-		as_val *val = (as_val *)bin->valuep;
-
-		if (val->type != AS_BYTES) {
-			continue;
-		}
-
-		as_bytes *b = (as_bytes *)val;
-		as_bytes_type b_type = as_bytes_get_type(b);
-
-		if (b_type != AS_BYTES_LIST && b_type != AS_BYTES_MAP) {
-			continue;
-		}
-
-		uint8_t *buf = as_bytes_get(b);
-		uint32_t buf_sz = as_bytes_size(b);
-		cdt_stats *st;
-
-		switch (msgpack_buf_peek_type(buf, buf_sz)) {
-		case MSGPACK_TYPE_LIST:
-			st = &bc->cdt_list;
-			break;
-		case MSGPACK_TYPE_MAP:
-			st = &bc->cdt_map;
-			break;
-		default:
-			continue;
-		}
-
-		atomic_incr(&st->count);
-
-		cdt_walk_result wr;
-
-		cdt_walk(buf, buf_sz, bc->cdt_max_depth, bc->check_map_keys, &wr);
-
-		uint32_t walk_flags = wr.flags;
-
-		if (wr.depth > *deepest) {
-			*deepest = wr.depth;
-		}
-
-		if ((walk_flags & CDT_WALK_OVER) != 0) {
-			atomic_incr(&bc->cdt_depth_over);
-			need_log = true;
-		}
-		else if ((walk_flags & CDT_WALK_EMPTY_OVER) != 0) {
-			atomic_incr(&bc->cdt_depth_over_strict);
-			need_log = true;
-		}
-
-		if ((walk_flags & CDT_WALK_INVALID_KEY) != 0) {
-			atomic_incr(&st->cf_invalidkey);
-			need_log = true;
-		}
-
-		if ((walk_flags & CDT_WALK_CORRUPT) != 0) {
-			need_log = true;
-
-			if (bc->cdt_depth_only) {
-				atomic_incr(&st->cannot_fix);
-				atomic_incr(&st->cf_corrupt);
-			}
-		}
-
-		if (bc->cdt_depth_only) {
-			continue;
-		}
-
-		cdt_fix cf = { NULL };
-		bool need_fix = cdt_need_fix(buf, buf_sz, &cf, bc);
-
-		if (cf.need_log) {
-			need_log = true;
-		}
-
-		if (! need_fix) {
-			continue;
-		}
-
-		need_log = true;
-
-		// A rewrite would carry the invalid key or the damage along.
-		if (! bc->cdt_fix ||
-				(walk_flags & (CDT_WALK_INVALID_KEY | CDT_WALK_CORRUPT)) != 0) {
-			continue;
-		}
-
-		if (too_deep) {
-			atomic_incr(&bc->cdt_fix_skipped_depth);
-			continue;
-		}
-
-		if (b_type == AS_BYTES_LIST) {
-			cdt_fix_list(as, rec, bin, &cf, &bc->cdt_list);
-		}
-	}
-
-	return need_log;
-}
-
 ///
-/// Callback function for the cluster node scan. Passed to `aerospike_scan_node()`.
+/// Checks one scanned record and writes it to the output file if it's flagged.
 ///
-/// @param val   The record to be processed. `NULL` indicates scan completion.
-/// @param cont  The user-specified context passed to `aerospike_scan_node()`.
+/// @param pnc  The per-node context.
+/// @param val  The record.
 ///
-/// @result      `false` to abort the scan, `true` to keep going.
+/// @result     `false` to abort the scan, `true` to keep going.
 ///
 static bool
-scan_callback(const as_val *val, void *cont)
+scan_record(per_node_context *pnc, const as_val *val)
 {
-	if (val == NULL) {
-		if (verbose) {
-			ver("Received scan end marker");
-		}
-
-		return false;
-	}
-
 	if (stop) {
 		if (verbose) {
 			ver("Callback detected failure");
@@ -568,11 +335,9 @@ scan_callback(const as_val *val, void *cont)
 		return false;
 	}
 
-	per_node_context *pnc = cont;
-
 	atomic_incr(&pnc->conf->rec_count_checked);
 
-	if (! cdt_check(pnc->conf->as, rec, pnc->conf, &pnc->cdt_deepest)) {
+	if (! record_check(pnc->conf->as, rec, pnc->conf, &pnc->cdt_deepest)) {
 		return true;
 	}
 
@@ -635,6 +400,37 @@ scan_callback(const as_val *val, void *cont)
 }
 
 ///
+/// Callback function for the cluster node scan. Passed to `aerospike_scan_node()`.
+///
+/// @param val   The record to be processed. `NULL` indicates scan completion.
+/// @param cont  The user-specified context passed to `aerospike_scan_node()`.
+///
+/// @result      `false` to abort the scan, `true` to keep going.
+///
+static bool
+scan_callback(const as_val *val, void *cont)
+{
+	per_node_context *pnc = cont;
+
+	if (val == NULL) {
+		if (verbose) {
+			ver("Received scan end marker");
+		}
+
+		return false;
+	}
+
+	// The client reports a scan its callback stopped as complete, so the
+	// stop is recorded here.
+	if (! scan_record(pnc, val)) {
+		pnc->failed = true;
+		return false;
+	}
+
+	return true;
+}
+
+///
 /// Main backup worker thread function.
 ///
 ///   - Pops the backup_thread_args for a cluster node off the job queue.
@@ -658,6 +454,8 @@ backup_thread_func(void *cont)
 
 	cf_queue *job_queue = cont;
 	void *res = (void *)EXIT_FAILURE;
+	bool finished = false; // every job was taken
+	bool scan_failed = false; // a node's scan failed; the other nodes still run
 
 	while (true) {
 		if (stop) {
@@ -676,7 +474,8 @@ backup_thread_func(void *cont)
 				ver("Job queue is empty");
 			}
 
-			res = (void *)EXIT_SUCCESS;
+			finished = true;
+			res = scan_failed ? (void *)EXIT_FAILURE : (void *)EXIT_SUCCESS;
 			break;
 		}
 
@@ -695,6 +494,7 @@ backup_thread_func(void *cont)
 		pnc.file_count = 0;
 		pnc.rec_count_node = pnc.byte_count_node = 0;
 		pnc.cdt_deepest = 0;
+		pnc.failed = false;
 
 		inf("Starting validation for node %s", pnc.node_name);
 
@@ -729,12 +529,17 @@ backup_thread_func(void *cont)
 
 		if (status != AEROSPIKE_OK) {
 			if (ae.code == AEROSPIKE_OK) {
-				inf("Node scan for %s aborted", pnc.node_name);
+				err("Node scan for %s aborted", pnc.node_name);
 			} else {
 				err("Error while running node scan for %s - code %d: %s at %s:%d", pnc.node_name,
 						ae.code, ae.message, ae.file, ae.line);
 			}
 
+			goto close_file;
+		}
+
+		// The callback logged why it stopped the scan.
+		if (pnc.failed) {
 			goto close_file;
 		}
 
@@ -756,9 +561,21 @@ backup_thread_func(void *cont)
 			err("Error while closing output file");
 			break;
 		}
+
+		// The callback stopped the scan on an error or an interrupt, which
+		// ends the run.
+		if (pnc.failed) {
+			break;
+		}
+
+		// Not every record of this node was checked, so the run fails, but
+		// the other nodes are still checked.
+		if (status != AEROSPIKE_OK) {
+			scan_failed = true;
+		}
 	}
 
-	if (res != (void *)EXIT_SUCCESS) {
+	if (! finished) {
 		if (verbose) {
 			ver("Indicating failure to other threads");
 		}
@@ -860,6 +677,8 @@ counter_thread_func(void *cont)
 
 	uint64_t records = atomic_load(&conf->rec_count_total);
 	uint64_t bytes = atomic_load(&conf->byte_count_total);
+	const vector_stats *vs = &conf->vector;
+	uint64_t vector_malformed = vector_stats_malformed(vs);
 	inf("Found %" PRIu64 " invalid record(s) from %u node(s), "
 			"%" PRIu64 " byte(s) in total (~%" PRIu64 " B/rec)", records,
 			args->n_node_names, bytes, records == 0 ? 0 : bytes / records);
@@ -877,6 +696,15 @@ counter_thread_func(void *cont)
 			conf->cdt_depth_over, conf->cdt_depth_over_strict) < 0 ||
 			fflush(args->mach_fd) == EOF)) {
 		err_code("Error while writing machine-readable depth summary");
+	}
+
+	if (args->mach_fd != NULL && (fprintf(args->mach_fd,
+			"VECTOR:%" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%" PRIu64
+			":%" PRIu64 "\n", vs->bins, vs->results[VECTOR_OK],
+			vector_malformed, vs->cdt_bins, vs->fixed + vs->cdt_fixed,
+			vs->fix_failed + vs->cdt_fix_failed) < 0 ||
+			fflush(args->mach_fd) == EOF)) {
+		err_code("Error while writing machine-readable vector summary");
 	}
 
 	inf("CDT Mode: %s", conf->cdt_fix ? "fix" : "validate");
@@ -925,6 +753,26 @@ counter_thread_func(void *cont)
 	}
 	else {
 		inf("Deepest list/map nesting: %u levels", conf->cdt_deepest);
+	}
+
+	inf("Vector Mode: %s", conf->vector_fix ? "fix" : "validate");
+	inf("%10" PRIu64 " Vector bins", vs->bins);
+	inf("%10" PRIu64 "   Valid", vs->results[VECTOR_OK]);
+	inf("%10" PRIu64 "   Malformed", vector_malformed);
+
+	for (int r = VECTOR_OK + 1; r < VECTOR_N_RESULTS; r++) {
+		inf("%10" PRIu64 "     %s", vs->results[r],
+				vector_result_str((vector_result)r));
+	}
+
+	inf("%10" PRIu64 "     Fixed", vs->fixed);
+	inf("%10" PRIu64 "     Fix failed", vs->fix_failed);
+	inf("%10" PRIu64 " List/Map bins with vector bytes", vs->cdt_bins);
+	inf("%10" PRIu64 "   Fixed", vs->cdt_fixed);
+	inf("%10" PRIu64 "   Fix failed", vs->cdt_fix_failed);
+	if (conf->cdt_fix) {
+		inf("%10" PRIu64 " List fixes skipped for vector findings",
+				conf->cdt_fix_skipped_vector);
 	}
 
 	if (verbose) {
@@ -1701,13 +1549,35 @@ usage(const char *name)
 	fprintf(stderr, "                      Fix CDT ordered list records.\n");
 	fprintf(stderr, " --cdt-check-depth-only\n");
 	fprintf(stderr, "                      Only check list/map nesting depth and map keys,\n");
-	fprintf(stderr, "                      skipping the order, duplicate key and padding\n");
-	fprintf(stderr, "                      checks. Cannot be used with\n");
-	fprintf(stderr, "                      --cdt-fix-ordered-list-unique.\n");
+	fprintf(stderr, "                      plus the vector checks, skipping the order,\n");
+	fprintf(stderr, "                      duplicate key and padding checks. Records with\n");
+	fprintf(stderr, "                      vector findings go to the output file. Cannot be\n");
+	fprintf(stderr, "                      used with --cdt-fix-ordered-list-unique.\n");
 	fprintf(stderr, " --fail-on-cdt-depth\n");
 	fprintf(stderr, "                      Exit with code %d if any list/map is nested\n",
 			EXIT_CDT_DEPTH);
 	fprintf(stderr, "                      deeper than the limit.\n");
+	fprintf(stderr, " --vector-fix\n");
+	fprintf(stderr, "                      Rewrite what server 8.2.1+ refuses as a vector:\n");
+	fprintf(stderr, "                      a malformed bin of particle type 16 becomes a\n");
+	fprintf(stderr, "                      blob with the same bytes, and bytes with subtype\n");
+	fprintf(stderr, "                      16 in a list/map become subtype 4 (blob). Only\n");
+	fprintf(stderr, "                      those bins are written, with a generation check.\n");
+	fprintf(stderr, "                      Valid vector bins are left alone. Vector bytes in\n");
+	fprintf(stderr, "                      a map key or an ordered list are not changed and\n");
+	fprintf(stderr, "                      count as fix failed.\n");
+	fprintf(stderr, " --vector-check-only\n");
+	fprintf(stderr, "                      Only run the vector checks and the depth check\n");
+	fprintf(stderr, "                      that shares their walk. Cannot be used with\n");
+	fprintf(stderr, "                      --cdt-check-depth-only or\n");
+	fprintf(stderr, "                      --cdt-fix-ordered-list-unique.\n");
+	fprintf(stderr, " --fail-on-vector\n");
+	fprintf(stderr, "                      Exit with code %d if any bin is a malformed vector\n",
+			EXIT_VECTOR);
+	fprintf(stderr, "                      or a list/map holds vector bytes. With\n");
+	fprintf(stderr, "                      --vector-fix, only those left unfixed count. Exit\n");
+	fprintf(stderr, "                      code %d from --fail-on-cdt-depth takes precedence.\n",
+			EXIT_CDT_DEPTH);
 
 	fprintf(stderr, "\n");
 	fprintf(stderr, "Configuration File Allowed Options\n");
@@ -1878,6 +1748,9 @@ main(int32_t argc, char **argv)
 		{ "no-cdt-check-map-keys", no_argument, NULL, CDT_MAP_KEYS },
 		{ "cdt-check-depth-only", no_argument, NULL, CDT_DEPTH_ONLY },
 		{ "fail-on-cdt-depth", no_argument, NULL, CDT_FAIL_ON_DEPTH },
+		{ "vector-fix", no_argument, NULL, VECTOR_FIX_OPT },
+		{ "vector-check-only", no_argument, NULL, VECTOR_ONLY_OPT },
+		{ "fail-on-vector", no_argument, NULL, VECTOR_FAIL_OPT },
 
 		// Config options
 		{ "host", required_argument, 0, 'h'},
@@ -2232,6 +2105,18 @@ main(int32_t argc, char **argv)
 			conf.fail_on_cdt_depth = true;
 			break;
 
+		case VECTOR_FIX_OPT:
+			conf.vector_fix = true;
+			break;
+
+		case VECTOR_ONLY_OPT:
+			conf.vector_only = true;
+			break;
+
+		case VECTOR_FAIL_OPT:
+			conf.fail_on_vector = true;
+			break;
+
 		default:
 			usage(argv[0]);
 			goto cleanup1;
@@ -2279,6 +2164,18 @@ main(int32_t argc, char **argv)
 		err("Invalid options: --cdt-check-depth-only is mutually exclusive with "
 				"--cdt-fix-ordered-list-unique.");
 		goto cleanup1;
+	}
+
+	if (conf.vector_only && (conf.cdt_depth_only || conf.cdt_fix)) {
+		err("Invalid options: --vector-check-only is mutually exclusive with "
+				"--cdt-check-depth-only and --cdt-fix-ordered-list-unique.");
+		goto cleanup1;
+	}
+
+	// Map keys aren't type-checked in this mode, so the summary leaves out the
+	// key counts.
+	if (conf.vector_only) {
+		conf.check_map_keys = false;
 	}
 
 	if (conf.node_list != NULL && conf.partition_str != NULL) {
@@ -2356,6 +2253,9 @@ main(int32_t argc, char **argv)
 	as_config as_conf;
 	as_config_init(&as_conf);
 	as_conf.conn_timeout_ms = TIMEOUT;
+	// Servers that support it say why they refuse a fix's write.
+	as_conf.policies.operate.base.error_detail_verbosity =
+			AS_ERROR_DETAIL_MESSAGE;
 	as_conf.use_services_alternate = conf.use_services_alternate;
 
 	if (! as_config_add_hosts(&as_conf, conf.host, (uint16_t)conf.port)) {
@@ -2577,6 +2477,21 @@ cleanup9:
 		res = EXIT_CDT_DEPTH;
 	}
 
+	// With --vector-fix, only the findings the fix left behind count.
+	uint64_t n_vector_findings = vector_stats_malformed(&conf.vector) +
+			atomic_load(&conf.vector.cdt_bins);
+
+	if (conf.vector_fix) {
+		n_vector_findings -= atomic_load(&conf.vector.fixed) +
+				atomic_load(&conf.vector.cdt_fixed);
+	}
+
+	if (res == EXIT_SUCCESS && conf.fail_on_vector && n_vector_findings != 0) {
+		inf("Found malformed vectors or vector bytes in lists/maps, exiting "
+				"with code %d", EXIT_VECTOR);
+		res = EXIT_VECTOR;
+	}
+
 cleanup8:
 	if (conf.output_file != NULL && !close_file(&backup_args.shared_fd,
 			&fd_buf)) {
@@ -2695,6 +2610,10 @@ config_default(backup_config *conf)
 	conf->cdt_depth_only = false;
 	conf->fail_on_cdt_depth = false;
 	conf->cdt_max_depth = DEFAULT_CDT_MAX_DEPTH;
+
+	conf->vector_fix = false;
+	conf->vector_only = false;
+	conf->fail_on_vector = false;
 
 	memset(&conf->tls, 0, sizeof(as_config_tls));
 }

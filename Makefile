@@ -110,8 +110,8 @@ src_to_obj = $(1:$(DIR_SRC)/%.c=$(DIR_OBJ)/%.o)
 obj_to_dep = $(1:%.o=%.d)
 src_to_lib =
 
-BACKUP_INC := $(DIR_INC)/backup.h $(DIR_INC)/cdt_check.h $(DIR_INC)/cdt_walk.h $(DIR_INC)/enc_text.h $(DIR_INC)/shared.h $(DIR_INC)/utils.h $(DIR_INC)/msgpack_in.h
-BACKUP_SRC := $(DIR_SRC)/backup.c $(DIR_SRC)/cdt_check.c $(DIR_SRC)/cdt_walk.c $(DIR_SRC)/conf.c $(DIR_SRC)/utils.c $(DIR_SRC)/enc_text.c $(DIR_SRC)/msgpack_in.c
+BACKUP_INC := $(DIR_INC)/backup.h $(DIR_INC)/cdt_check.h $(DIR_INC)/cdt_walk.h $(DIR_INC)/enc_text.h $(DIR_INC)/shared.h $(DIR_INC)/utils.h $(DIR_INC)/msgpack_in.h $(DIR_INC)/vector_check.h $(DIR_INC)/vector_fix.h $(DIR_INC)/record_check.h
+BACKUP_SRC := $(DIR_SRC)/backup.c $(DIR_SRC)/cdt_check.c $(DIR_SRC)/cdt_walk.c $(DIR_SRC)/conf.c $(DIR_SRC)/utils.c $(DIR_SRC)/enc_text.c $(DIR_SRC)/msgpack_in.c $(DIR_SRC)/vector_check.c $(DIR_SRC)/vector_fix.c $(DIR_SRC)/record_check.c
 BACKUP_OBJ := $(call src_to_obj, $(BACKUP_SRC))
 BACKUP_DEP := $(call obj_to_dep, $(BACKUP_OBJ))
 
@@ -149,10 +149,11 @@ ifeq ($(OS), Linux)
 endif
 
 TESTS := $(DIR_TEST_BIN)/test_cdt_walk $(DIR_TEST_BIN)/test_cdt_diff \
-		$(DIR_TEST_BIN)/test_cdt_check
+		$(DIR_TEST_BIN)/test_cdt_check $(DIR_TEST_BIN)/test_vector_check
 
-E2E_CFLAGS := -std=gnu99 -g -O2 -Wall -Wextra -Wconversion -Wsign-conversion \
-		-Wmissing-declarations -D_GNU_SOURCE -pthread
+E2E_CFLAGS := -std=gnu99 -g -O2 -fno-strict-aliasing -Wall -Wextra \
+		-Wconversion -Wsign-conversion -Wmissing-declarations -D_GNU_SOURCE \
+		-pthread
 
 .PHONY: all clean ragel test e2e
 
@@ -200,6 +201,11 @@ $(DIR_TEST_BIN)/test_cdt_walk: $(DIR_TEST)/test_cdt_walk.c $(DIR_TEST)/test_buf.
 	$(CC) $(TEST_CFLAGS) -I$(DIR_INC) -o $@ $(DIR_TEST)/test_cdt_walk.c \
 		$(DIR_SRC)/cdt_walk.c
 
+$(DIR_TEST_BIN)/test_vector_check: $(DIR_TEST)/test_vector_check.c \
+		$(DIR_SRC)/vector_check.c $(DIR_INC)/vector_check.h | $(DIR_TEST_BIN)
+	$(CC) $(TEST_CFLAGS) -I$(DIR_INC) -o $@ $(DIR_TEST)/test_vector_check.c \
+		$(DIR_SRC)/vector_check.c
+
 $(DIR_TEST_BIN)/test_cdt_diff: $(DIR_TEST)/test_cdt_diff.c $(DIR_TEST)/test_buf.h \
 		$(DIR_SRC)/cdt_walk.c $(DIR_SRC)/msgpack_in.c $(INCS) | $(DIR_TEST_BIN)
 	$(CC) $(TEST_CFLAGS) -fno-sanitize=alignment $(TEST_INCLUDES) -o $@ \
@@ -217,9 +223,19 @@ $(DIR_TEST_BIN)/gen_cdt: test/e2e/gen_cdt.c test/e2e/ref_walk.c test/e2e/ref_wal
 	$(CC) $(E2E_CFLAGS) $(TEST_INCLUDES) -o $@ test/e2e/gen_cdt.c test/e2e/ref_walk.c \
 		$(TEST_LIBRARIES)
 
-# Needs docker; see test/e2e/run.sh.
-e2e: all $(DIR_TEST_BIN)/gen_cdt
+GEN_VECTOR_SRC := test/e2e/gen_vector.c $(DIR_SRC)/record_check.c \
+		$(DIR_SRC)/vector_fix.c $(DIR_SRC)/vector_check.c $(DIR_SRC)/cdt_walk.c \
+		$(DIR_SRC)/cdt_check.c $(DIR_SRC)/msgpack_in.c $(DIR_SRC)/utils.c
+
+$(DIR_TEST_BIN)/gen_vector: $(GEN_VECTOR_SRC) $(DIR_TEST)/test_buf.h $(INCS) \
+		| $(DIR_TEST_BIN)
+	$(CC) $(E2E_CFLAGS) $(TEST_INCLUDES) -o $@ \
+		$(GEN_VECTOR_SRC) $(TEST_LIBRARIES)
+
+# Needs docker; see test/e2e/run.sh and test/e2e/vector.sh.
+e2e: all $(DIR_TEST_BIN)/gen_cdt $(DIR_TEST_BIN)/gen_vector
 	test/e2e/run.sh
+	test/e2e/vector.sh
 
 $(BACKUP): $(BACKUP_OBJ) | $(DIR_BIN)
 	$(CC) $(LDFLAGS) -o $(BACKUP) $(BACKUP_OBJ) $(LIBRARIES)
