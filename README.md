@@ -39,8 +39,10 @@ to fail on lists and maps nested too deep as well:
 
     asvalidation -n NAMESPACE -o vectors.asb --vector-check-only --fail-on-vector
 
-`--vector-fix` rewrites most vector findings as blobs with the same bytes. The
-rest, and lists and maps nested too deep, need a change in the application.
+`--vector-fix` rewrites most vector findings as blobs with the same bytes, and a
+record updated during the fix run is fixed by running it again. Vector bytes in
+a map key or an ordered list, and lists and maps nested too deep, need a change
+in the application.
 [UPGRADING.md](UPGRADING.md) details what each release refuses, what fails
 afterwards, the clients and UDFs affected, and the recommended procedure.
 
