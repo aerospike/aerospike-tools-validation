@@ -155,7 +155,7 @@ E2E_CFLAGS := -std=gnu99 -g -O2 -fno-strict-aliasing -Wall -Wextra \
 		-Wconversion -Wsign-conversion -Wmissing-declarations -D_GNU_SOURCE \
 		-pthread
 
-.PHONY: all clean ragel test e2e
+.PHONY: all clean test e2e
 
 all: $(BINS)
 
@@ -168,14 +168,11 @@ clean:
 	if [ -d $(DIR_DOCS) ]; then rm -r $(DIR_DOCS); fi
 	if [ -d $(DIR_ENV) ]; then rm -r $(DIR_ENV); fi
 
-ragel:
-	ragel $(DIR_SRC)/spec.rl
-
 .PHONY: rpm deb osx-pkg
 rpm deb osx-pkg:
 	$(MAKE) -C pkg $@
 
-$(DIR_DOCS): $(INCS) $(SRCS) README.md
+$(DIR_DOCS): $(INCS) $(SRCS) README.md UPGRADING.md
 	if [ ! -d $(DIR_DOCS) ]; then mkdir $(DIR_DOCS); fi
 	doxygen doxyfile
 

@@ -1,9 +1,8 @@
 PROJECT_NAME = "Aerospike Validation Tools"
 
 OUTPUT_DIRECTORY = .
-INPUT = src include README.md
+INPUT = src include README.md UPGRADING.md
 FILE_PATTERNS = *.h *.c
-EXCLUDE = src/spec.c
 USE_MDFILE_AS_MAINPAGE = README.md
 
 TAB_SIZE = 4

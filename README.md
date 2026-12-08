@@ -21,97 +21,30 @@ release.  There exist edge cases in this scenario that could result in
 some CDTs becoming corrupted: the validation tool is designed to
 detect &mdash;and if possible correct&mdash; those bins.
 
-### Before upgrading to Aerospike Database 8.2
+### Before upgrading to Aerospike Database 8.2 or 8.2.1
 
-Server 8.2 rejects list and map values nested deeper than 64 levels. Earlier
-servers accepted any depth, so existing data can be deeper, and some writes on
-8.2 can still store a deeper bin: a UDF write, or on 8.2.0 a list or map
-operation that nests a 64-level value inside another. The upgrade itself
-succeeds and such records can still be read as raw bytes, but afterwards:
+Server 8.2 rejects lists and maps nested deeper than 64 levels. Server 8.2.1
+adds a vector type: a bin of particle type 16 must hold a valid vector, and a
+list or map can't hold bytes with subtype 16. Earlier servers stored such data.
+It survives the upgrade, but rewriting a record that holds it, or restoring the
+record from a backup, fails afterwards.
 
-* rewriting the record, including a client read-modify-write, fails with
-  error 1 ("list/map nested too deeply");
-* `asrestore` of a backup that contains such a record stops at that record;
-* XDR does not ship such a record to an 8.2 cluster.
-
-The msgpack deserializer shared by C client 7.6.0 and later, and by server UDFs
-(server 8.2 and the 7.2.0.22, 8.0.0.20 and 8.1.2.5 releases), also refuses values
-nested deeper than 64 levels, even when the deepest lists or maps are empty.
-Reads of such records with the default deserialization fail, and a UDF sees the
-bin as nil; a UDF that writes the bin back deletes it. Server 8.2.0 still accepts
-a record that is too deep only through empty lists or maps; server 8.2.1 and
-later reject it too.
-
-Run asvalidation on every namespace before upgrading servers to 8.2, before an
-XDR source ships to an 8.2 cluster, and before moving applications to C client
-7.6 or later or relying on UDFs on the releases above. Run it again after the
-upgrade, since the writes above can still store bins that are too deep. A
-depth-only pass is the fastest:
+Run asvalidation on every namespace before the upgrade, and again after it. A
+depth-only pass is the fastest check before 8.2:
 
     asvalidation -n NAMESPACE -o deep.asb --cdt-check-depth-only --fail-on-cdt-depth
 
-Older versions of asvalidation can crash on deeply nested data while checking
-map keys; with those, add `--no-cdt-check-map-keys`. This version does not.
+A vector-only pass is the fastest check before 8.2.1; add `--fail-on-cdt-depth`
+to fail on lists and maps nested too deep as well:
 
-### Before upgrading to Aerospike Database 8.2.1
+    asvalidation -n NAMESPACE -o vectors.asb --vector-check-only --fail-on-vector
 
-Server 8.2.1 adds a vector type, stored as particle type 16, and checks every
-client, UDF and expression write:
-
-* A bin of particle type 16 must hold a valid version 1 vector: a 6-byte
-  header (version `0x01`, an element type of `0x01` float16, `0x02` int32,
-  `0x03` float or `0x04` double, and a little-endian 32-bit dimension count of
-  at least 1), followed by exactly that many little-endian elements. The
-  elements take at most 256 KiB, and every element is finite.
-* A list or map can't hold bytes with subtype 16 at any depth, valid vector or
-  not.
-
-Servers 7.0 through 8.2.0 stored particle type 16 as an opaque blob without
-checking it. No client offered a vector type before 8.2.1, so such data exists
-only where an application set the bytes type to 16 itself. It survives the
-upgrade, but on 8.2.1 rewriting the record fails with error 4, `asrestore` of a
-backup holding it fails for that record, and vector distance on a malformed
-vector evaluates to unknown. Reads still return the stored bytes.
-
-asvalidation checks for this in every mode, map keys included. The fix,
-`--vector-fix`, keeps valid vector bins and turns everything else 8.2.1 refuses
-into a plain blob (particle type 4) with the same bytes: a malformed type-16 bin
-becomes a blob bin, and in a list or map the subtype byte changes from 16 to 4.
-No data is lost; a client reads the value back as a blob. Only the affected
-bins are written, in one write per record with a generation check, so a record
-updated during the run is not overwritten; it counts under "Fix failed". The
-check can't tell a record that was deleted and written again: one deleted
-without a durable delete, expired or truncated starts again at generation 1,
-and if it reaches the generation it was read at before the fix writes, it is
-overwritten. The record's TTL is kept, and garbage bytes after a list or map
-are dropped. If the server refuses a list or map for another reason, the write
-is retried without the lists and maps that hold other findings, then with only
-the type-16 bins, and each list or map left is then written on its own. Each
-refusal is logged with the record's digest. Vector bytes in a map key, or
-inside an ordered list, are not changed,
-since that could reorder the map or the list; nor are vector bytes in a list or
-map nested too deep or corrupted. They count under "Fix failed".
-
-Recommended procedure:
-
-1. Run asvalidation on every namespace before the upgrade to 8.2.1. A
-   vector-only pass is the fastest:
-
-       asvalidation -n NAMESPACE -o vectors.asb --vector-check-only --fail-on-vector
-
-   It also reports lists and maps nested too deep, since checking them stops
-   at the depth limit; add `--fail-on-cdt-depth` to fail on those too.
-
-2. Back up the affected namespaces or sets.
-3. Run again with `--vector-fix`, then run validation once more and confirm it
-   reports zero. A record updated during the fix run is fixed by running it
-   again. Vector bytes in a map key or an ordered list, or in a list or map
-   nested too deep or corrupt, need a change in the application.
-4. Take a new backup. Backups from before the fix still hold the old values,
-   and those records fail to restore into 8.2.1.
-5. Run validation again once the upgrade completes. During a rolling upgrade,
-   nodes still on 8.2.0 accept writes without the check and replicate them,
-   and XDR from a source older than 8.2.1 stores them as given.
+`--vector-fix` rewrites most vector findings as blobs with the same bytes, and a
+record updated during the fix run is fixed by running it again. Vector bytes in
+a map key or an ordered list, and lists and maps nested too deep, need a change
+in the application.
+[UPGRADING.md](UPGRADING.md) details what each release refuses, what fails
+afterwards, the clients and UDFs affected, and the recommended procedure.
 
 ## Options
 
@@ -414,12 +347,12 @@ one line `x.y.z`, or `x.y.z-rcN` for a release candidate. `make` stamps it into
 the binary, and `make rpm` / `make deb` name the packages from it, both through
 `build/version`. Builds from other branches report `<version>-<n>-g<sha>`.
 `asvalidation --version` prints the part before the first `-` on a `Version`
-line and the last field, if any, on a `Build` line: `2.3.1-rc1` prints
-`Version 2.3.1` and `Build rc1`, and `2.3.1` prints no `Build` line.
+line and the last field, if any, on a `Build` line: `2.4.0-rc1` prints
+`Version 2.4.0` and `Build rc1`, and `2.4.0` prints no `Build` line.
 
 Packages never carry `rcN` in their version; it becomes the package iteration,
-so `2.3.1-rc2` builds `aerospike-asvalidation_2.3.1-2ubuntu24.04_amd64.deb` and
-`aerospike-asvalidation-2.3.1-2.el9.x86_64.rpm`. From 2.3.1 the packages are
+so `2.4.0-rc2` builds `aerospike-asvalidation_2.4.0-2ubuntu24.04_amd64.deb` and
+`aerospike-asvalidation-2.4.0-2.el9.x86_64.rpm`. From 2.4.0 the packages are
 named `aerospike-asvalidation` and replace the older `asvalidation` package:
 `dnf upgrade` swaps it automatically, and with apt run
 `apt install aerospike-asvalidation` once (`apt upgrade` alone keeps the old
@@ -428,7 +361,7 @@ package).
 ### Release
 
 1. Run the Bump Version workflow from the Actions tab with the new version
-   (`2.3.1-rc1`, then the next `-rcN` for each respin). It opens a PR that
+   (`2.4.0-rc1`, then the next `-rcN` for each respin). It opens a PR that
    changes `VERSION`; merge it.
 2. Run the Build and Release workflow on master with `release=true`. It builds
    and tests the Linux packages, the macOS `.pkg` and the Docker image, signs
