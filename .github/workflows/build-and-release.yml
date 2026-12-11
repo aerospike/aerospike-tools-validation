@@ -294,7 +294,7 @@ jobs:
       - name: Install JFrog CLI
         if: inputs.release == true
         continue-on-error: true
-        uses: step-security/setup-jfrog-cli@53aeacb709fce45d0baf69a13ec3342f7e2d71a9 # v5.1.0
+        uses: step-security/setup-jfrog-cli@453e4a43a6e023dbc5733d425c652429c529bcd4 # v5.3.5
         env:
           JF_URL: https://artifact.aerospike.io
           JF_PROJECT: database
@@ -1072,7 +1072,7 @@ jobs:
 
       - name: Install JFrog CLI
         id: jf
-        uses: step-security/setup-jfrog-cli@53aeacb709fce45d0baf69a13ec3342f7e2d71a9 # v5.1.0
+        uses: step-security/setup-jfrog-cli@453e4a43a6e023dbc5733d425c652429c529bcd4 # v5.3.5
         env:
           JF_URL: https://artifact.aerospike.io
           JF_PROJECT: database
@@ -1197,7 +1197,7 @@ jobs:
           egress-policy: audit
 
       - name: Setup JFrog CLI
-        uses: step-security/setup-jfrog-cli@53aeacb709fce45d0baf69a13ec3342f7e2d71a9 # v5.1.0
+        uses: step-security/setup-jfrog-cli@453e4a43a6e023dbc5733d425c652429c529bcd4 # v5.3.5
         env:
           JF_URL: https://artifact.aerospike.io
           JF_PROJECT: database
