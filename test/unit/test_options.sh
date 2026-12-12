@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+#
+# Checks the options and config keys asvalidation 3.0 removed, the required
+# -o, and the exit code of a config file error. Every case stops before the
+# scan, and port 1 refuses the connection, so no server is needed.
+#
+set -euo pipefail
+
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+bin=$repo/bin/asvalidation
+work=$(mktemp -d)
+checks=0
+failures=0
+
+trap 'rm -rf "$work"' EXIT
+
+# Keeps ~/.aerospike/astools.conf out of it. Every case also passes
+# --no-config-file or --only-config-file, which skip /etc/aerospike.
+export HOME=$work
+
+# expect rc pattern args...: runs asvalidation and wants exit code rc and a
+# line on stderr that matches pattern (a grep basic regex).
+expect() {
+	local want=$1 pattern=$2 rc=0
+	shift 2
+	checks=$((checks + 1))
+	"$bin" "$@" >"$work/stdout" 2>"$work/stderr" </dev/null || rc=$?
+
+	if [ "$rc" != "$want" ]; then
+		echo "  FAIL: asvalidation $*: exit $rc, want $want"
+		sed 's/^/    /' "$work/stderr" | head -5
+		failures=$((failures + 1))
+	elif ! grep -q -- "$pattern" "$work/stderr"; then
+		echo "  FAIL: asvalidation $*: no \"$pattern\" on stderr:"
+		sed 's/^/    /' "$work/stderr" | head -5
+		failures=$((failures + 1))
+	fi
+}
+
+# not_started: the last run stopped before it connected.
+not_started() {
+	checks=$((checks + 1))
+
+	if grep -q 'Starting validation' "$work/stderr"; then
+		echo "  FAIL: the run went on to connect:"
+		sed 's/^/    /' "$work/stderr" | head -5
+		failures=$((failures + 1))
+	fi
+}
+
+conf=$work/astools.conf
+
+# write_conf file text: text is printf %b input.
+write_conf() {
+	printf '%b' "$2" >"$1"
+}
+
+base=(-h 127.0.0.1 -p 1 -n test)
+out=$work/out.asb
+cli=(--no-config-file "${base[@]}" -o "$out")
+removed='was removed in asvalidation 3\.0'
+
+# Removed options, short and long, with and without an argument.
+for opt in -d --directory -F --file-limit; do
+	expect 1 "$removed.* -o" "${cli[@]}" "$opt" 10
+	expect 1 "$removed.* -o" "${cli[@]}" "$opt"
+done
+
+expect 1 "$removed.* -o" "${cli[@]}" --directory=/tmp/x
+expect 1 "$removed.* -o" "${cli[@]}" -d/tmp/x
+
+for opt in -N --nice; do
+	expect 1 "$removed.*--records-per-second" "${cli[@]}" "$opt" 8
+	expect 1 "$removed.*--records-per-second" "${cli[@]}" "$opt"
+done
+
+# -o is required, and takes a file, not a directory.
+expect 1 'Please specify an output file (-o)' --no-config-file "${base[@]}"
+
+mkdir "$work/outdir"
+expect 1 'outdir is a directory' --no-config-file "${base[@]}" -o "$work/outdir" -r
+checks=$((checks + 1))
+
+if [ ! -d "$work/outdir" ]; then
+	echo "  FAIL: -o DIR -r removed the directory"
+	failures=$((failures + 1))
+fi
+
+# Removed config keys, with the key, the replacement and the file named.
+for key in 'directory = "/tmp/x"' 'file-limit = 10'; do
+	write_conf "$conf" "[asvalidation]\n$key\n"
+	expect 1 "Error in config file \[0:$conf\]: \`${key%% *}\` .*$removed.*output-file" \
+		--only-config-file "$conf" "${base[@]}" -o "$out"
+done
+
+write_conf "$conf" '[asvalidation]\nbandwidth = 8\n'
+expect 1 "Error in config file \[0:$conf\]: \`bandwidth\` .*$removed.*records-per-second" \
+	--only-config-file "$conf" "${base[@]}" -o "$out"
+
+write_conf "$conf" '[asvalidation]\nno-bins = true\n'
+expect 1 "Error in config file \[0:$conf\]: \`no-bins\` .*$removed" \
+	--only-config-file "$conf" "${base[@]}" -o "$out"
+
+# The same through --config-file and the default ~/.aerospike/astools.conf,
+# which read the default files first.
+write_conf "$conf" '[asvalidation]\nbandwidth = 8\n'
+expect 1 "Error in config file \[0:$conf\]: \`bandwidth\` .*$removed" \
+	--config-file "$conf" "${base[@]}" -o "$out"
+
+mkdir "$work/.aerospike"
+write_conf "$work/.aerospike/astools.conf" '[asvalidation]\nno-bins = true\n'
+expect 1 "Error in config file \[0:$work/.aerospike/astools.conf\]: \`no-bins\` .*$removed" \
+	"${base[@]}" -o "$out"
+rm -r "$work/.aerospike"
+
+# A removed key stops the run from an included file and from a file or
+# subdirectory of an included directory, which skips files with other errors.
+inc=$work/inc.conf
+write_conf "$inc" '[asvalidation]\nbandwidth = 8\n'
+write_conf "$conf" "[include]\nfile = \"$inc\"\n"
+expect 1 "Error in config file \[1:$inc\]: \`bandwidth\` .*$removed" \
+	--only-config-file "$conf" "${base[@]}" -o "$out"
+
+mkdir -p "$work/conf.d/sub"
+write_conf "$work/conf.d/val.conf" '[asvalidation]\nbandwidth = 8\nrecords-per-second = 100\n'
+write_conf "$conf" "[include]\ndirectory = \"$work/conf.d\"\n"
+expect 1 "Error in config file \[1:$work/conf.d/val.conf\]: \`bandwidth\` .*$removed" \
+	--only-config-file "$conf" "${base[@]}" -o "$out"
+not_started
+
+mv "$work/conf.d/val.conf" "$work/conf.d/sub/"
+write_conf "$work/conf.d/sub/val.conf" '[asvalidation]\nno-bins = true\n'
+expect 1 "Error in config file \[1:$work/conf.d/sub/val.conf\]: \`no-bins\` .*$removed" \
+	--only-config-file "$conf" "${base[@]}" -o "$out"
+not_started
+
+# Any other config file error exits 1 (2.4.0 exited 0).
+write_conf "$conf" '[asvalidation]\nnamespace =\n'
+expect 1 "Error in config file \[0:$conf\]" --only-config-file "$conf" "${base[@]}" -o "$out"
+not_started
+
+expect 1 "Error in config file \[0:$conf\]" --config-file "$conf" "${base[@]}" -o "$out"
+not_started
+
+write_conf "$conf" '[asvalidation]\nno-such-key = 1\n'
+expect 1 "Error in config file \[0:$conf\]: Unknown parameter \`no-such-key\`" \
+	--only-config-file "$conf" "${base[@]}" -o "$out"
+not_started
+
+expect 1 'mutually exclusive' --no-config-file --only-config-file "$conf" \
+	"${base[@]}" -o "$out"
+
+# Other errors in an include directory are still skipped.
+rm -r "$work/conf.d/sub"
+write_conf "$work/conf.d/bad.conf" '[asvalidation]\nno-such-key = 1\n'
+write_conf "$conf" "[include]\ndirectory = \"$work/conf.d\"\n"
+expect 1 "Starting validation .* to $out" --only-config-file "$conf" "${base[@]}" -o "$out"
+
+# What stays is still accepted: the run gets as far as connecting.
+expect 1 "Starting validation .* to $out" "${cli[@]}" -r -L 100
+expect 1 'Starting validation .* to \[stdout\]' --no-config-file "${base[@]}" -o -
+
+write_conf "$conf" "[asvalidation]\noutput-file = \"$out\"\nrecords-per-second = 100\n"
+expect 1 "Starting validation .* to $out" --only-config-file "$conf" "${base[@]}"
+
+echo "test_options: $checks checks, $failures failures"
+[ "$failures" -eq 0 ]
