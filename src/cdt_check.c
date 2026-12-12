@@ -111,7 +111,10 @@ cdt_map_need_fix(const uint8_t *buf, uint32_t sz, cdt_fix *cf, cdt_stats *st)
 
 	uint32_t ele_count;
 
-	if (! msgpack_get_map_ele_count(&mp, &ele_count)) {
+	// Each pair takes at least 2 bytes. A larger count is corrupt, and the
+	// doubled counts below would wrap at 2^31 pairs.
+	if (! msgpack_get_map_ele_count(&mp, &ele_count) ||
+			ele_count > (sz - mp.offset) / 2) {
 		cf->need_log = true;
 		atomic_incr(&st->cannot_fix);
 		atomic_incr(&st->cf_corrupt);
@@ -293,6 +296,14 @@ cdt_list_need_fix(const uint8_t *buf, uint32_t sz, cdt_fix *cf, cdt_stats *st)
 
 	for (uint32_t i = 1; i < ele_count - 1; i++) {
 		msgpack_cmp_type cmp = msgpack_cmp(&mp_prev, &mp);
+
+		// The elements after the first are parsed only here, so a failed
+		// compare is the first sign of corrupt data, as a failed msgpack_sz()
+		// is on the map path.
+		if (cmp == MSGPACK_CMP_ERROR) {
+			cdt_check_set_cannotfix(&mp, cf, st);
+			return false;
+		}
 
 		if (cmp != MSGPACK_CMP_LESS && cmp != MSGPACK_CMP_EQUAL) {
 			if (mp.has_nonstorage || (ele_count - i - 2 != 0 &&
