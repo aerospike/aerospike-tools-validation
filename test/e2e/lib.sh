@@ -66,6 +66,9 @@ start_server() {
 		args+=(--platform "$platform")
 	fi
 
+	# Stop a running server cleanly, so it flushes its write buffer to the data
+	# volume. Killed right after a load, it loses the records not yet flushed.
+	docker stop -t 60 "$name" >/dev/null 2>&1 || true
 	docker rm -f "$name" >/dev/null 2>&1 || true
 	docker run "${args[@]}" "$image" --config-file /opt/asval/aerospike.conf >/dev/null
 
