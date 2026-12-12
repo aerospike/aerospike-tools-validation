@@ -23,7 +23,9 @@
 //   recursive function, copied below unchanged) must fail exactly when the walk
 //   reports INVALID_KEY. Inputs stay shallow so it cannot overflow the stack.
 // - Duplicate keys: cdt_need_fix() must find a duplicate map key exactly when
-//   the pairwise check asvalidation used before (copied below unchanged) does.
+//   the pairwise check asvalidation used before (copied below unchanged) does,
+//   and in maps of distinct keys, exactly when one key was planted again in
+//   another encoding. Enough of the cases must go through the sort.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,6 +47,7 @@
 #define N_STRICT_CASES 50000
 #define N_KEY_CASES 50000
 #define N_DUP_CASES 20000
+#define SORTED_MIN 8 // DUP_KEY_SORT_MIN in cdt_check.c
 #define MAX_PRINTED 5
 
 typedef struct gen_cfg_s {
@@ -219,7 +222,6 @@ old_dup_key_check(uint32_t ele_count, const uint8_t *contents,
 
 	return false;
 }
-
 
 
 //==========================================================
@@ -588,8 +590,14 @@ put_dup_key(tbuf *tb, uint32_t pool)
 		}
 		break;
 	case 6 ... 8:
-		tb_u8(tb, 0xd1);
-		tb_be(tb, (uint64_t)(-(int64_t)v - 1), 2);
+		if (v < 32768) {
+			tb_u8(tb, 0xd1);
+			tb_be(tb, (uint64_t)(-(int64_t)v - 1), 2);
+		}
+		else {
+			tb_u8(tb, 0xd2);
+			tb_be(tb, (uint64_t)(-(int64_t)v - 1), 4);
+		}
 		break;
 	case 9 ... 12:
 		tb_u8(tb, 0xa5);
@@ -625,6 +633,15 @@ put_dup_key(tbuf *tb, uint32_t pool)
 			tb_u8(tb, (uint8_t)(v & 0x7f));
 		}
 		break;
+	case 19:
+		if (rnd_below(50) == 0) {
+			tb_u8(tb, 0xcb);
+			tb_be(tb, v % 2 == 0 ? 0x7ff8000000000000ULL : (uint64_t)v << 40, 8);
+		}
+		else {
+			tb_u8(tb, (uint8_t)(v & 0x7f));
+		}
+		break;
 	case 20:
 		tb_u8(tb, 0xa5);
 		tb_u8(tb, 0x17);
@@ -643,16 +660,197 @@ put_dup_key(tbuf *tb, uint32_t pool)
 		tb_u8(tb, 0xcf);
 		tb_be(tb, 0x8000000000000000ULL | v, 8);
 		break;
-	default:
-		if (rnd_below(50) == 0) {
-			tb_u8(tb, 0xcb);
-			tb_be(tb, v % 2 == 0 ? 0x7ff8000000000000ULL : (uint64_t)v << 40, 8);
+	}
+}
+
+// Kinds of sortable key, each with a value: keys of different kinds never
+// compare equal, and keys of one kind compare equal exactly when their values
+// do, in whichever encoding put_key() writes them.
+typedef enum {
+	KEY_INT,
+	KEY_NEGINT,
+	KEY_BIG, // above INT64_MAX
+	KEY_BYTES, // with an Aerospike type byte: string, blob, language blob
+	KEY_EMPTY, // empty string or blob: these compare equal
+	KEY_NIL,
+	KEY_TRUE,
+	KEY_FALSE,
+	N_KEY_KINDS
+} key_kind;
+
+typedef struct key_spec_s {
+	key_kind kind;
+	uint8_t bytes_type;
+	uint32_t v;
+} key_spec;
+
+// Writes the key in an encoding picked at random among those that hold it.
+static void
+put_key(tbuf *tb, const key_spec *k)
+{
+	uint64_t v = k->v;
+
+	switch (k->kind) {
+	case KEY_INT: {
+		static const uint8_t enc[] = {
+			0x00, 0xcc, 0xcd, 0xce, 0xcf, 0xd0, 0xd1, 0xd2, 0xd3
+		};
+		uint8_t e;
+
+		do {
+			e = enc[rnd_below((uint32_t)sizeof(enc))];
+		} while ((e == 0x00 && v >= 128) || (e == 0xcc && v >= 256) ||
+				(e == 0xd0 && v >= 128) || (e == 0xd1 && v >= 32768));
+
+		if (e == 0x00) {
+			tb_u8(tb, (uint8_t)v);
+			break;
 		}
-		else {
-			tb_u8(tb, (uint8_t)(v & 0x7f));
+
+		tb_u8(tb, e);
+		tb_be(tb, v, e == 0xcc || e == 0xd0 ? 1 :
+				e == 0xcd || e == 0xd1 ? 2 : e == 0xce || e == 0xd2 ? 4 : 8);
+		break;
+	}
+	case KEY_NEGINT: {
+		uint64_t x = (uint64_t)(-(int64_t)v - 1);
+		uint32_t e;
+
+		do {
+			e = rnd_below(5);
+		} while ((e == 0 && v >= 32) || (e == 1 && v >= 128));
+
+		switch (e) {
+		case 0:
+			tb_u8(tb, (uint8_t)(0xe0 | (x & 0x1f)));
+			break;
+		case 1:
+			tb_u8(tb, 0xd0);
+			tb_be(tb, x, 1);
+			break;
+		case 2:
+			tb_u8(tb, 0xd1);
+			tb_be(tb, x, 2);
+			break;
+		case 3:
+			tb_u8(tb, 0xd2);
+			tb_be(tb, x, 4);
+			break;
+		default:
+			tb_u8(tb, 0xd3);
+			tb_be(tb, x, 8);
+			break;
 		}
 		break;
 	}
+	case KEY_BIG:
+		tb_u8(tb, 0xcf);
+		tb_be(tb, 0x8000000000000000ULL | v, 8);
+		break;
+	case KEY_BYTES: {
+		// The type byte and 4 value bytes, as fixstr, str 8, str 16, bin 8 or
+		// bin 16: the header family doesn't change how the key compares.
+		static const uint8_t hdr[][3] = {
+			{ 0xa5 }, { 0xd9, 0x05 }, { 0xda, 0x00, 0x05 }, { 0xc4, 0x05 },
+			{ 0xc5, 0x00, 0x05 }
+		};
+		static const uint8_t hdr_sz[] = { 1, 2, 3, 2, 3 };
+		uint32_t e = rnd_below((uint32_t)sizeof(hdr_sz));
+
+		tb_raw(tb, hdr[e], hdr_sz[e]);
+		tb_u8(tb, k->bytes_type);
+		tb_be(tb, v, 4);
+		break;
+	}
+	case KEY_EMPTY: {
+		static const uint8_t hdr[][3] = {
+			{ 0xa0 }, { 0xd9, 0x00 }, { 0xda, 0x00, 0x00 }, { 0xc4, 0x00 },
+			{ 0xc5, 0x00, 0x00 }
+		};
+		static const uint8_t hdr_sz[] = { 1, 2, 3, 2, 3 };
+		uint32_t e = rnd_below((uint32_t)sizeof(hdr_sz));
+
+		tb_raw(tb, hdr[e], hdr_sz[e]);
+		break;
+	}
+	case KEY_NIL:
+		tb_u8(tb, 0xc0);
+		break;
+	case KEY_TRUE:
+		tb_u8(tb, 0xc3);
+		break;
+	case KEY_FALSE:
+		tb_u8(tb, 0xc2);
+		break;
+	default:
+		break;
+	}
+}
+
+// n distinct keys of random kinds, and in half the maps one key replaced by
+// another key's kind and value, written in its own random encoding. Returns
+// whether it planted that duplicate.
+static bool
+make_distinct_keys(key_spec *keys, uint32_t n)
+{
+	static const uint8_t bytes_types[] = { 3, 4, 7, 8, 9, 23 };
+	bool used[N_KEY_KINDS] = { false };
+
+	for (uint32_t i = 0; i < n; i++) {
+		key_kind kind = (key_kind)rnd_below(N_KEY_KINDS);
+
+		// The kinds with no value can each occur once.
+		if (kind >= KEY_EMPTY && used[kind]) {
+			kind = KEY_INT;
+		}
+
+		used[kind] = true;
+		keys[i] = (key_spec){
+			.kind = kind,
+			.bytes_type = bytes_types[rnd_below((uint32_t)sizeof(bytes_types))],
+			.v = i
+		};
+	}
+
+	if (n < 2 || rnd_below(2) == 0) {
+		return false;
+	}
+
+	uint32_t from = rnd_below(n);
+	uint32_t to = rnd_below(n - 1);
+
+	keys[to < from ? to : to + 1] = keys[from];
+
+	return true;
+}
+
+// The keys of a map's contents, all of the types the sort accepts.
+static bool
+all_keys_sortable(const uint8_t *contents, uint32_t sz)
+{
+	msgpack_in mp = { .buf = contents, .buf_sz = sz };
+
+	while (mp.offset < sz) {
+		switch (msgpack_peek_type(&mp)) {
+		case MSGPACK_TYPE_NIL:
+		case MSGPACK_TYPE_FALSE:
+		case MSGPACK_TYPE_TRUE:
+		case MSGPACK_TYPE_NEGINT:
+		case MSGPACK_TYPE_INT:
+		case MSGPACK_TYPE_STRING:
+		case MSGPACK_TYPE_BYTES:
+		case MSGPACK_TYPE_GEOJSON:
+			break;
+		default:
+			return false;
+		}
+
+		if (msgpack_sz_rep(&mp, 2) == 0) {
+			return false;
+		}
+	}
+
+	return true;
 }
 
 static uint32_t
@@ -660,11 +858,15 @@ test_dup_keys(void)
 {
 	uint32_t failures = 0;
 	uint32_t n_dup = 0;
+	uint32_t n_sorted = 0;
+	key_spec *specs = malloc(400 * sizeof(key_spec));
 
 	for (uint32_t c = 0; c < N_DUP_CASES; c++) {
 		uint32_t n = rnd_below(4) == 0 ? 1 + rnd_below(20) : 16 + rnd_below(385);
 		uint32_t pool = rnd_below(2) == 0 ? 2 * n : 100 * n;
 		bool ordered = rnd_below(4) == 0;
+		bool distinct = rnd_below(2) == 0;
+		bool planted = distinct && make_distinct_keys(specs, n);
 		tbuf tb = { 0 };
 
 		put_map_hdr(&tb, n + (ordered ? 1 : 0));
@@ -676,14 +878,25 @@ test_dup_keys(void)
 		uint32_t contents = tb.sz;
 
 		for (uint32_t i = 0; i < n; i++) {
-			put_dup_key(&tb, pool);
-			tb_u8(&tb, (uint8_t)rnd_below(128));
+			if (distinct) {
+				put_key(&tb, &specs[i]);
+			}
+			else {
+				put_dup_key(&tb, pool);
+			}
+
+			// Values of any size: one byte or more.
+			if (rnd_below(2) == 0) {
+				put_dup_key(&tb, pool);
+			}
+			else {
+				tb_u8(&tb, (uint8_t)rnd_below(128));
+			}
 		}
 
-		// What cdt_need_fix() hands the duplicate check: the header count, and
+		// What cdt_need_fix() hands the duplicate check: the pair count, and
 		// the contents after the header (and after the meta pair).
-		bool ref = old_dup_key_check(n + (ordered ? 1 : 0), tb.buf + contents,
-				tb.sz - contents);
+		bool ref = old_dup_key_check(n, tb.buf + contents, tb.sz - contents);
 
 		backup_config bc;
 		cdt_fix cf = { NULL };
@@ -704,10 +917,17 @@ test_dup_keys(void)
 
 		n_dup += ref ? 1 : 0;
 
-		if (reached && got != ref) {
+		if (reached && n >= SORTED_MIN &&
+				all_keys_sortable(tb.buf + contents, tb.sz - contents)) {
+			n_sorted++;
+		}
+
+		if (reached && (got != ref || (distinct && got != planted))) {
 			if (failures++ < MAX_PRINTED) {
-				fprintf(stderr, "FAIL dup case %u (%u keys%s): old %d, new %d\n  ",
-						c, n, ordered ? ", ordered" : "", ref, got);
+				fprintf(stderr, "FAIL dup case %u (%u keys%s%s): old %d, new %d\n  ",
+						c, n, ordered ? ", ordered" : "",
+						distinct ? planted ? ", planted" : ", distinct" : "",
+						ref, got);
 				print_hex(&tb);
 			}
 		}
@@ -715,8 +935,18 @@ test_dup_keys(void)
 		tb_free(&tb);
 	}
 
-	printf("test_cdt_diff: duplicate keys, %u cases (%u with duplicates), "
-			"%u mismatches\n", N_DUP_CASES, n_dup, failures);
+	free(specs);
+
+	printf("test_cdt_diff: duplicate keys, %u cases (%u with duplicates, %u "
+			"sortable), %u mismatches\n", N_DUP_CASES, n_dup, n_sorted, failures);
+
+	// The other cases compare the pairwise check with its own copy, so a
+	// change to the generator must not leave too few maps the sort handles.
+	// test_cdt_check checks that the sort runs on them.
+	if (n_sorted < N_DUP_CASES / 3) {
+		fprintf(stderr, "FAIL only %u cases are sortable\n", n_sorted);
+		failures++;
+	}
 
 	return failures;
 }

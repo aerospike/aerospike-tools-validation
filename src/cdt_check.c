@@ -28,8 +28,8 @@
 // Typedefs & constants.
 //
 
-// Below this many keys, comparing every pair is cheaper than sorting.
-#define DUP_KEY_SORT_MIN 16
+// From this many keys up, sorting is faster than comparing every pair.
+#define DUP_KEY_SORT_MIN 8
 
 
 //==========================================================
@@ -108,28 +108,27 @@ dup_key_check_pairs(uint32_t ele_count, const uint8_t *contents,
 	return false;
 }
 
-typedef struct key_ref_s {
-	const uint8_t *buf;
-	uint32_t sz;
-} key_ref;
-
+// The keys were sized when they were collected, so comparing doesn't size
+// them again.
 static msgpack_cmp_type
-key_ref_cmp(const key_ref *a, const key_ref *b)
+key_cmp(const uint8_t *contents, uint32_t content_sz, uint32_t a, uint32_t b)
 {
-	msgpack_in ma = { .buf = a->buf, .buf_sz = a->sz };
-	msgpack_in mb = { .buf = b->buf, .buf_sz = b->sz };
+	const msgpack_in ma = { .buf = contents, .buf_sz = content_sz, .offset = a };
+	const msgpack_in mb = { .buf = contents, .buf_sz = content_sz, .offset = b };
 
-	return msgpack_cmp(&ma, &mb);
+	return msgpack_cmp_peek(&ma, &mb);
 }
 
-// Bottom-up merge sort of n keys, using tmp (n entries) as scratch. Returns
-// whichever of the two arrays holds the result. It never reads or writes out
-// of bounds, whatever the comparisons return.
-static key_ref *
-key_ref_sort(key_ref *keys, key_ref *tmp, uint32_t n)
+// Bottom-up merge sort of the n key offsets in keys, using tmp (n entries) as
+// scratch. Returns true as soon as two keys compare equal: if any two keys are
+// equal, some merge compares two equal keys, so false means no duplicates. It
+// never reads or writes out of bounds, whatever the comparisons return.
+static bool
+key_sort_find_dup(const uint8_t *contents, uint32_t content_sz, uint32_t *keys,
+		uint32_t *tmp, uint32_t n)
 {
-	key_ref *src = keys;
-	key_ref *dst = tmp;
+	uint32_t *src = keys;
+	uint32_t *dst = tmp;
 
 	for (uint64_t width = 1; width < n; width *= 2) {
 		for (uint64_t lo = 0; lo < n; lo += 2 * width) {
@@ -140,8 +139,14 @@ key_ref_sort(key_ref *keys, key_ref *tmp, uint32_t n)
 			uint32_t k = (uint32_t)lo;
 
 			while (i < mid && j < hi) {
-				dst[k++] = key_ref_cmp(&src[j], &src[i]) == MSGPACK_CMP_LESS ?
-						src[j++] : src[i++];
+				msgpack_cmp_type cmp = key_cmp(contents, content_sz, src[j],
+						src[i]);
+
+				if (cmp == MSGPACK_CMP_EQUAL) {
+					return true;
+				}
+
+				dst[k++] = cmp == MSGPACK_CMP_LESS ? src[j++] : src[i++];
 			}
 
 			while (i < mid) {
@@ -153,18 +158,20 @@ key_ref_sort(key_ref *keys, key_ref *tmp, uint32_t n)
 			}
 		}
 
-		key_ref *swap = src;
+		uint32_t *swap = src;
 
 		src = dst;
 		dst = swap;
 	}
 
-	return src;
+	return false;
 }
 
-// Keys whose msgpack_cmp() order is total: equal keys end up next to each
-// other after sorting. Lists and maps (unordered maps do not compare
-// reliably) and doubles (NaN compares equal to every double) are not.
+// Return true for key types that msgpack_cmp() orders totally, which the sort
+// needs to find every pair of equal keys. Lists and maps don't qualify: a NaN
+// inside a list makes the order cyclic, so [1.0, "m"] and [NaN, "m"] can sort
+// apart, and unordered maps don't compare reliably. Doubles are left out as a
+// precaution.
 static bool
 key_sortable(const msgpack_in *mp)
 {
@@ -183,9 +190,10 @@ key_sortable(const msgpack_in *mp)
 	}
 }
 
-// Return true if two keys are equal. Sorts the keys (O(n log n)) when that
-// gives the same answer as comparing every pair, otherwise compares every
-// pair. The contents have already been parsed, so every element is complete.
+// Return true if two keys are equal. Sorts the keys when there are at least
+// DUP_KEY_SORT_MIN of them and key_sortable() accepts every one, otherwise
+// compares every pair. The contents have already been parsed, so every element
+// is complete.
 static bool
 cdt_map_dup_key_check(uint32_t ele_count, const uint8_t *contents,
 		uint32_t content_sz)
@@ -196,7 +204,7 @@ cdt_map_dup_key_check(uint32_t ele_count, const uint8_t *contents,
 
 	// A key and its value take at least 2 bytes, whatever the header claims.
 	uint32_t max_keys = content_sz / 2 < ele_count ? content_sz / 2 : ele_count;
-	key_ref *keys = cf_malloc(2 * (size_t)max_keys * sizeof(key_ref));
+	uint32_t *keys = cf_malloc(2 * (size_t)max_keys * sizeof(uint32_t));
 
 	if (keys == NULL) {
 		return dup_key_check_pairs(ele_count, contents, content_sz);
@@ -210,24 +218,20 @@ cdt_map_dup_key_check(uint32_t ele_count, const uint8_t *contents,
 	uint32_t n_keys = 0;
 
 	while (n_keys < max_keys && mp.offset < content_sz) {
-		uint32_t off = mp.offset;
-
 		if (! key_sortable(&mp)) {
 			cf_free(keys);
 			return dup_key_check_pairs(ele_count, contents, content_sz);
 		}
 
-		msgpack_sz(&mp);
-		keys[n_keys++] = (key_ref){ contents + off, mp.offset - off };
-		msgpack_sz(&mp);
+		keys[n_keys++] = mp.offset;
+
+		if (msgpack_sz_rep(&mp, 2) == 0) {
+			break;
+		}
 	}
 
-	key_ref *sorted = key_ref_sort(keys, keys + max_keys, n_keys);
-	bool dup = false;
-
-	for (uint32_t i = 1; i < n_keys && ! dup; i++) {
-		dup = key_ref_cmp(&sorted[i - 1], &sorted[i]) == MSGPACK_CMP_EQUAL;
-	}
+	bool dup = key_sort_find_dup(contents, content_sz, keys, keys + max_keys,
+			n_keys);
 
 	cf_free(keys);
 
@@ -334,7 +338,7 @@ cdt_map_need_fix(const uint8_t *buf, uint32_t sz, cdt_fix *cf, cdt_stats *st)
 			cf->nf_map_order = true;
 
 			if (mp.offset <= sz) {
-				if (cdt_map_dup_key_check(ele_count, cf->contents,
+				if (cdt_map_dup_key_check(cf->ele_count, cf->contents,
 						cf->content_sz)) {
 					cf->need_log = true;
 					atomic_incr(&st->cannot_fix);
