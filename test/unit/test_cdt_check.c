@@ -39,6 +39,16 @@ typedef struct expected_s {
 static uint32_t g_checks;
 static uint32_t g_failures;
 
+const char *__asan_default_options(void);
+
+// Stop on any allocation sized from a corrupt header count, even where the
+// system would grant it.
+const char *
+__asan_default_options(void)
+{
+	return "max_allocation_size_mb=1024";
+}
+
 
 //==========================================================
 // Helpers.
