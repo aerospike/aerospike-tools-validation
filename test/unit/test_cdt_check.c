@@ -350,6 +350,20 @@ test_failed_compare(void)
 			(expected){ .cf_corrupt = 1 });
 	check("k-ordered map, key cut short", kmap_short, sizeof(kmap_short),
 			(expected){ .cf_corrupt = 1 });
+
+	// An empty key that ends the bin, with no value after it: the compare
+	// must not read a type byte past the end.
+	static const uint8_t kmap_empty_key[] = {
+		0x83, 0xc7, 0x00, 0x01, 0xc0, 0x01, 0x01, 0xa0
+	};
+	static const uint8_t kmap_empty_bin8_key[] = {
+		0x83, 0xc7, 0x00, 0x01, 0xc0, 0x01, 0x01, 0xc4, 0x00
+	};
+
+	check("k-ordered map, empty key cut short", kmap_empty_key,
+			sizeof(kmap_empty_key), (expected){ .cf_corrupt = 1 });
+	check("k-ordered map, empty bin 8 key cut short", kmap_empty_bin8_key,
+			sizeof(kmap_empty_bin8_key), (expected){ .cf_corrupt = 1 });
 }
 
 
