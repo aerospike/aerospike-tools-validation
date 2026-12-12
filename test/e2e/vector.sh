@@ -193,14 +193,14 @@ fix_leg() {
 }
 
 # Loads about 48 MB of flagged records, and aborts the scan on the server
-# while --nice keeps asvalidation from draining it.
+# while --records-per-second keeps it from finishing first.
 check_scan_abort() {
 	run bin/test/gen_vector bulk -h "$host" -n test -r 800 >/dev/null ||
 		{ fail "bulk load"; return; }
 
 	rc=0
 	run bin/asvalidation -h "$host" -n test -s vec-bulk -o "$work/out.asb" -r \
-		--nice 8 --fail-on-vector >"$work/log" 2>&1 &
+		--records-per-second 100 --fail-on-vector >"$work/log" 2>&1 &
 	local pid=$!
 
 	sleep 1

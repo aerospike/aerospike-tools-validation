@@ -52,12 +52,10 @@
 #pragma GCC diagnostic warning "-Wsign-conversion"
 
 #include <ctype.h>
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
 #include <getopt.h>
-#include <libgen.h>
 #include <math.h>
 #include <pthread.h>
 #include <regex.h>
@@ -80,7 +78,6 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/stat.h>
-#include <sys/statvfs.h>
 #include <sys/types.h>
 
 #define VERSION_1_1 "1.1"               ///< Indicates a new-style backup file.
@@ -93,14 +90,7 @@
 #define META_NAMESPACE "namespace"      ///< The meta data tag that specifies the namespace from
                                         ///  which this backup file was created.
 
-#define GLOBAL_PREFIX "* "              ///< Every global data (= secondary index information and
-                                        ///  UDF files) line starts with this prefix.
-#define RECORD_META_PREFIX "+ "         ///< Every record meta data (= digest, generation, etc.)
-                                        ///  line starts with this prefix.
 #define RECORD_BIN_PREFIX "- "          ///< Every record bin line starts with this prefix.
-
-#define MAX_TOKEN_SIZE 1000             ///< The maximal length of an individual syntactic token in
-                                        ///  the backup file.
 
 #define DEFAULT_HOST "127.0.0.1"        ///< The default host to connect to.
 #define DEFAULT_PORT 3000               ///< The default port to connect to.
