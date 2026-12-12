@@ -15,13 +15,15 @@
  * the License.
  */
 
-// Tests of the order, duplicate-key and padding checks in cdt_check.c. Each
-// sample is copied into a heap buffer of exactly its size, as the client stores
-// a bin, so AddressSanitizer stops on any read outside the bin.
+// Tests of the order, duplicate-key, padding and corruption checks in
+// cdt_check.c. Each
+// sample is copied into a heap buffer of exactly its size, as the client
+// stores a bin, so AddressSanitizer stops on any read outside the bin.
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <cdt_check.h>
 
@@ -33,6 +35,7 @@ typedef struct expected_s {
 	bool need_fix;
 	uint64_t nf_order;
 	uint64_t cf_dupkey;
+	uint64_t cf_corrupt;
 } expected;
 
 static uint32_t g_checks;
@@ -58,16 +61,18 @@ check(const char *name, const uint8_t *bytes, uint32_t sz, expected want)
 	bool need_fix = cdt_need_fix(buf, sz, &cf, &bc);
 	uint64_t nf_order = bc.cdt_list.nf_order + bc.cdt_map.nf_order;
 	uint64_t cf_dupkey = bc.cdt_map.cf_dupkey;
+	uint64_t cf_corrupt = bc.cdt_list.cf_corrupt + bc.cdt_map.cf_corrupt;
 
 	g_checks++;
 
 	if (need_fix != want.need_fix || nf_order != want.nf_order ||
-			cf_dupkey != want.cf_dupkey) {
+			cf_dupkey != want.cf_dupkey || cf_corrupt != want.cf_corrupt) {
 		g_failures++;
-		fprintf(stderr, "FAIL %s: need_fix %d order %lu dupkey %lu, want %d %lu %lu\n",
-				name, need_fix, (unsigned long)nf_order,
-				(unsigned long)cf_dupkey, want.need_fix,
-				(unsigned long)want.nf_order, (unsigned long)want.cf_dupkey);
+		fprintf(stderr, "FAIL %s: need_fix %d order %lu dupkey %lu corrupt %lu, "
+				"want %d %lu %lu %lu\n", name, need_fix, (unsigned long)nf_order,
+				(unsigned long)cf_dupkey, (unsigned long)cf_corrupt,
+				want.need_fix, (unsigned long)want.nf_order,
+				(unsigned long)want.cf_dupkey, (unsigned long)want.cf_corrupt);
 	}
 
 	free(buf);
@@ -160,6 +165,347 @@ test_order_violation_position(void)
 }
 
 
+// Map headers claiming 2^31 pairs or more, and list headers claiming as many
+// elements, over a few real elements. Doubling a map count wrapped, so 2^31
+// became 0 and 2^31 + 1 became 2, and adding a list count of 2^32 - 1 wrapped
+// the running count. Either way the checks walked the wrong number of
+// elements. Each is corrupt: at the top level, nested, and where the ordered
+// paths reach it through msgpack_cmp().
+static void
+test_header_count_wrap(void)
+{
+	static const uint32_t counts[] = { 0x80000000, 0x80000001, 0xffffffff };
+
+	for (uint32_t i = 0; i < sizeof(counts) / sizeof(counts[0]); i++) {
+		uint8_t c0 = (uint8_t)(counts[i] >> 24);
+		uint8_t c1 = (uint8_t)(counts[i] >> 16);
+		uint8_t c2 = (uint8_t)(counts[i] >> 8);
+		uint8_t c3 = (uint8_t)counts[i];
+		char name[80];
+
+		const uint8_t map[] = { 0xdf, c0, c1, c2, c3, 0x01, 0x01, 0x02, 0x02 };
+
+		snprintf(name, sizeof(name), "map with %u pairs claimed", counts[i]);
+		check(name, map, sizeof(map), (expected){ .cf_corrupt = 1 });
+
+		// The first pair marks the map key-ordered.
+		const uint8_t kmap[] = {
+			0xdf, c0, c1, c2, c3, 0xc7, 0x00, 0x01, 0xc0, 0x01, 0x01, 0x02, 0x02
+		};
+
+		snprintf(name, sizeof(name), "k-ordered map with %u pairs claimed",
+				counts[i]);
+		check(name, kmap, sizeof(kmap), (expected){ .cf_corrupt = 1 });
+
+		const uint8_t in_list[] = { 0x92, 0xdf, c0, c1, c2, c3, 0x01, 0x01 };
+
+		snprintf(name, sizeof(name), "list holding a map with %u pairs claimed",
+				counts[i]);
+		check(name, in_list, sizeof(in_list), (expected){ .cf_corrupt = 1 });
+
+		const uint8_t list_in_list[] = { 0x92, 0xdd, c0, c1, c2, c3, 0x01, 0x01 };
+
+		snprintf(name, sizeof(name), "list holding a list of %u claimed",
+				counts[i]);
+		check(name, list_in_list, sizeof(list_in_list),
+				(expected){ .cf_corrupt = 1 });
+
+		// The caller's count: the first element is a container.
+		const uint8_t list[] = { 0xdd, c0, c1, c2, c3, 0x92, 0x01, 0x01 };
+
+		snprintf(name, sizeof(name), "list of %u claimed, holding a list",
+				counts[i]);
+		check(name, list, sizeof(list), (expected){ .cf_corrupt = 1 });
+
+		// The ordered paths size the elements after the first in msgpack_cmp().
+		const uint8_t in_olist[] = {
+			0x93, 0xc7, 0x00, 0x01, 0x80, 0xdf, c0, c1, c2, c3, 0x01, 0x01
+		};
+
+		snprintf(name, sizeof(name),
+				"ordered list holding a map with %u pairs claimed", counts[i]);
+		check(name, in_olist, sizeof(in_olist), (expected){ .cf_corrupt = 1 });
+
+		const uint8_t in_list_in_olist[] = {
+			0x93, 0xc7, 0x00, 0x01, 0x01, 0x91, 0xdf, c0, c1, c2, c3, 0x01
+		};
+
+		snprintf(name, sizeof(name),
+				"ordered list holding [map with %u pairs claimed]", counts[i]);
+		check(name, in_list_in_olist, sizeof(in_list_in_olist),
+				(expected){ .cf_corrupt = 1 });
+
+		const uint8_t key_in_kmap[] = {
+			0x83, 0xc7, 0x00, 0x01, 0xc0, 0x01, 0x01, 0xdf, c0, c1, c2, c3, 0x01
+		};
+
+		snprintf(name, sizeof(name),
+				"k-ordered map keyed by a map with %u pairs claimed", counts[i]);
+		check(name, key_in_kmap, sizeof(key_in_kmap),
+				(expected){ .cf_corrupt = 1 });
+	}
+
+	// With a duplicate key, the wrapped count ended at once in the duplicate
+	// key check instead of running through it: 2^31 + 2 pairs doubled to 4
+	// elements, and on the key-ordered path the 2^31 + 1 pairs left after the
+	// equal keys at i = 1 doubled to 2.
+	static const uint8_t map_dup[] = {
+		0xdf, 0x80, 0x00, 0x00, 0x02, 0x01, 0x01, 0x01, 0x02
+	};
+	static const uint8_t kmap_dup[] = {
+		0xdf, 0x80, 0x00, 0x00, 0x04, 0xc7, 0x00, 0x01, 0xc0, 0x01, 0x01, 0x01,
+		0x02, 0x03, 0x03
+	};
+
+	check("map with 2^31 + 2 pairs claimed, duplicate key", map_dup,
+			sizeof(map_dup), (expected){ .cf_corrupt = 1 });
+	check("k-ordered map with 2^31 + 4 pairs claimed, equal keys", kmap_dup,
+			sizeof(kmap_dup), (expected){ .cf_corrupt = 1 });
+
+	// msgpack_cmp() adds a list's count to the elements still to come, so
+	// with a sibling pending, 2^32 - 1 wrapped the sum to 0 and the rest of
+	// the element went unsized: [[5, 1], [<list of 2^32 - 1>, 1]].
+	static const uint8_t olist_sibling[] = {
+		0x93, 0xc7, 0x00, 0x01, 0x92, 0x05, 0x01, 0x92, 0xdd, 0xff, 0xff, 0xff,
+		0xff, 0x01
+	};
+	static const uint8_t kmap_sibling[] = {
+		0x83, 0xc7, 0x00, 0x01, 0xc0, 0x92, 0x05, 0x01, 0x01, 0x92, 0xdd, 0xff,
+		0xff, 0xff, 0xff, 0x01, 0x01
+	};
+
+	check("ordered list, list of 2^32 - 1 claimed beside a sibling",
+			olist_sibling, sizeof(olist_sibling), (expected){ .cf_corrupt = 1 });
+	check("k-ordered map, list of 2^32 - 1 claimed beside a sibling",
+			kmap_sibling, sizeof(kmap_sibling), (expected){ .cf_corrupt = 1 });
+
+	// map16 headers have no check of their own. 32769 nested ones claim
+	// 2^32 + 32769 elements in all, which wrapped the running count to 32769,
+	// and the list sized clean. Only the running count check sees it.
+	uint32_t chain_sz = 1 + 32769 * 3;
+	uint8_t *chain = malloc(chain_sz);
+
+	chain[0] = 0x91;
+
+	for (uint32_t i = 0; i < 32768; i++) {
+		memcpy(chain + 1 + 3 * i, "\xde\xff\xff", 3);
+	}
+
+	memcpy(chain + 1 + 3 * 32768, "\xde\xc0\x00", 3);
+	check("list holding 32769 nested map16 headers", chain, chain_sz,
+			(expected){ .cf_corrupt = 1 });
+	free(chain);
+}
+
+
+// Counts the bytes hold exactly, one byte per element, are valid.
+static void
+test_count_exact_fit(void)
+{
+	static const uint8_t list32[] = {
+		0x92, 0x01, 0xdd, 0x00, 0x00, 0x00, 0x02, 0x01, 0x02
+	};
+	static const uint8_t map32[] = {
+		0x92, 0x01, 0xdf, 0x00, 0x00, 0x00, 0x01, 0x01, 0x02
+	};
+	static const uint8_t map[] = { 0x82, 0x01, 0x01, 0x02, 0x02 };
+
+	check("[1, list32 [1, 2]]", list32, sizeof(list32), (expected){ 0 });
+	check("[1, map32 {1: 2}]", map32, sizeof(map32), (expected){ 0 });
+	check("{1: 1, 2: 2}", map, sizeof(map), (expected){ 0 });
+}
+
+
+// A compare that fails partway through an element: msgpack_cmp() must not go
+// on to size the rest from the NULL position the failed parse leaves. The
+// first two end in a map claiming 2^31 pairs, inside a later element of an
+// ordered list and in a later key of a key-ordered map. The last two, a later
+// element or key cut short, crashed asvalidation 2.4.0.
+static void
+test_failed_compare(void)
+{
+	static const uint8_t olist[] = {
+		0x93, 0xc7, 0x00, 0x01, 0x93, 0x01, 0x80, 0x01, 0x93, 0x01, 0x81, 0xc7,
+		0x00, 0x01, 0xdf, 0x80, 0x00, 0x00, 0x00, 0x01
+	};
+	static const uint8_t kmap[] = {
+		0x83, 0xc7, 0x00, 0x01, 0xc0, 0x93, 0x01, 0x80, 0x01, 0x01, 0x93, 0x01,
+		0x81, 0xc7, 0x00, 0x01, 0xdf, 0x80, 0x00, 0x00, 0x00, 0x01, 0x01
+	};
+
+	static const uint8_t olist_short[] = {
+		0x93, 0xc7, 0x00, 0x01, 0x93, 0x01, 0x01, 0x01, 0x93, 0x01, 0xd9, 0x05,
+		0x61
+	};
+	static const uint8_t kmap_short[] = {
+		0x83, 0xc7, 0x00, 0x01, 0xc0, 0x93, 0x01, 0x01, 0x01, 0x01, 0x93, 0x01,
+		0xcd, 0x01
+	};
+
+	check("ordered list, failed compare", olist, sizeof(olist),
+			(expected){ .cf_corrupt = 1 });
+	check("k-ordered map, failed compare", kmap, sizeof(kmap),
+			(expected){ .cf_corrupt = 1 });
+	check("ordered list, element cut short", olist_short, sizeof(olist_short),
+			(expected){ .cf_corrupt = 1 });
+	check("k-ordered map, key cut short", kmap_short, sizeof(kmap_short),
+			(expected){ .cf_corrupt = 1 });
+
+	// An empty key that ends the bin, with no value after it: the compare
+	// must not read a type byte past the end.
+	static const uint8_t kmap_empty_key[] = {
+		0x83, 0xc7, 0x00, 0x01, 0xc0, 0x01, 0x01, 0xa0
+	};
+	static const uint8_t kmap_empty_bin8_key[] = {
+		0x83, 0xc7, 0x00, 0x01, 0xc0, 0x01, 0x01, 0xc4, 0x00
+	};
+
+	check("k-ordered map, empty key cut short", kmap_empty_key,
+			sizeof(kmap_empty_key), (expected){ .cf_corrupt = 1 });
+	check("k-ordered map, empty bin 8 key cut short", kmap_empty_bin8_key,
+			sizeof(kmap_empty_bin8_key), (expected){ .cf_corrupt = 1 });
+}
+
+
+// A map of 14 integer keys, 0 to 13, then keys a and b, values 0 to 2: enough
+// keys for the duplicate check to sort them.
+static void
+check_sorted_pair(const char *name, const uint8_t *a, uint32_t a_sz,
+		const uint8_t *b, uint32_t b_sz, expected want)
+{
+	uint8_t map[3 + 14 * 2 + 64];
+	uint32_t sz = 0;
+
+	map[sz++] = 0xde;
+	map[sz++] = 0x00;
+	map[sz++] = 0x10;
+
+	for (uint8_t k = 0; k < 14; k++) {
+		map[sz++] = k;
+		map[sz++] = 0x00;
+	}
+
+	memcpy(map + sz, a, a_sz);
+	sz += a_sz;
+	map[sz++] = 0x01;
+	memcpy(map + sz, b, b_sz);
+	sz += b_sz;
+	map[sz++] = 0x02;
+
+	check(name, map, sz, want);
+}
+
+
+// The sorted duplicate key check finds equal keys in any encoding, keeps
+// different ones apart, and leaves lists, whose order NaN makes cyclic, to the
+// pairwise check.
+static void
+test_sorted_dup_keys(void)
+{
+	static const uint8_t neg1_fix[] = { 0xff };
+	static const uint8_t neg1_64[] = {
+		0xd3, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+	};
+	static const uint8_t ab_str[] = { 0xa3, 0x03, 0x61, 0x62 };
+	static const uint8_t ab_bin8[] = { 0xc4, 0x03, 0x03, 0x61, 0x62 };
+	static const uint8_t big_uint[] = {
+		0xcf, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01
+	};
+	static const uint8_t big_int[] = {
+		0xd3, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01
+	};
+	static const uint8_t empty_str[] = { 0xa0 };
+	static const uint8_t empty_bin[] = { 0xc4, 0x00 };
+
+	check_sorted_pair("16 keys, -1 as fixint and int64", neg1_fix,
+			sizeof(neg1_fix), neg1_64, sizeof(neg1_64),
+			(expected){ .cf_dupkey = 1 });
+	check_sorted_pair("16 keys, \"ab\" as fixstr and bin 8", ab_str,
+			sizeof(ab_str), ab_bin8, sizeof(ab_bin8),
+			(expected){ .cf_dupkey = 1 });
+	check_sorted_pair("16 keys, 2^63 + 1 and -2^63 + 1", big_uint,
+			sizeof(big_uint), big_int, sizeof(big_int), (expected){ 0 });
+	check_sorted_pair("16 keys, empty string and empty blob", empty_str,
+			sizeof(empty_str), empty_bin, sizeof(empty_bin),
+			(expected){ .cf_dupkey = 1 });
+
+	// Values longer than a byte, holding bytes that read as keys.
+	uint8_t ab_values[3 + 16 * 5];
+	uint32_t sz = 0;
+
+	ab_values[sz++] = 0xde;
+	ab_values[sz++] = 0x00;
+	ab_values[sz++] = 0x10;
+
+	for (uint8_t k = 0; k < 16; k++) {
+		ab_values[sz++] = k;
+		memcpy(ab_values + sz, ab_str, sizeof(ab_str));
+		sz += (uint32_t)sizeof(ab_str);
+	}
+
+	check("{0: \"ab\", 1: \"ab\", ..., 15: \"ab\"}", ab_values, sz,
+			(expected){ 0 });
+
+	// 13 integer keys, then [1.0, "m"], [2.0, "a"], [NaN, "m"]. NaN makes the
+	// list order cyclic, so only the pairwise check finds [1.0, "m"] equal
+	// to [NaN, "m"].
+	static const uint8_t nan_list_keys[] = {
+		0xde, 0x00, 0x10,
+		0x00, 0x00, 0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x04, 0x00, 0x05, 0x00,
+		0x06, 0x00, 0x07, 0x00, 0x08, 0x00, 0x09, 0x00, 0x0a, 0x00, 0x0b, 0x00,
+		0x0c, 0x00,
+		0x92, 0xcb, 0x3f, 0xf0, 0, 0, 0, 0, 0, 0, 0xa2, 0x03, 0x6d, 0x00,
+		0x92, 0xcb, 0x40, 0x00, 0, 0, 0, 0, 0, 0, 0xa2, 0x03, 0x61, 0x00,
+		0x92, 0xcb, 0x7f, 0xf8, 0, 0, 0, 0, 0, 0, 0xa2, 0x03, 0x6d, 0x00
+	};
+
+	check("16 keys, [1.0, \"m\"] equal to [NaN, \"m\"]", nan_list_keys,
+			sizeof(nan_list_keys), (expected){ .cf_dupkey = 1 });
+
+	// The sort runs: 20,000 distinct keys take milliseconds sorted, and
+	// 2 * 10^8 comparisons, tens of seconds, pair by pair. The results are
+	// the same either way, so only the time tells them apart.
+	enum { N_KEYS = 20000 };
+	uint32_t big_sz = 5 + N_KEYS * 6;
+	uint8_t *big = malloc(big_sz);
+	uint8_t *p = big;
+
+	*p++ = 0xdf;
+	*p++ = 0x00;
+	*p++ = 0x00;
+	*p++ = (uint8_t)(N_KEYS >> 8);
+	*p++ = (uint8_t)N_KEYS;
+
+	for (uint32_t k = 0; k < N_KEYS; k++) {
+		*p++ = 0xce;
+		*p++ = (uint8_t)(k >> 24);
+		*p++ = (uint8_t)(k >> 16);
+		*p++ = (uint8_t)(k >> 8);
+		*p++ = (uint8_t)k;
+		*p++ = 0x00;
+	}
+
+	struct timespec t0;
+	struct timespec t1;
+
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	check("20000 distinct keys", big, big_sz, (expected){ 0 });
+	clock_gettime(CLOCK_MONOTONIC, &t1);
+	free(big);
+
+	double secs = (double)(t1.tv_sec - t0.tv_sec) +
+			(double)(t1.tv_nsec - t0.tv_nsec) / 1e9;
+
+	g_checks++;
+
+	if (secs > 1.0) {
+		g_failures++;
+		fprintf(stderr, "FAIL 20000 distinct keys took %.2f s; the sort "
+				"didn't run\n", secs);
+	}
+}
+
+
 //==========================================================
 // Main.
 //
@@ -169,6 +515,10 @@ main(void)
 {
 	test_integers_near_start();
 	test_order_violation_position();
+	test_header_count_wrap();
+	test_count_exact_fit();
+	test_failed_compare();
+	test_sorted_dup_keys();
 
 	printf("test_cdt_check: %u checks, %u failures\n", g_checks, g_failures);
 
