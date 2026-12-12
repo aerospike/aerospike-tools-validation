@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <cdt_check.h>
 
@@ -352,6 +353,145 @@ test_failed_compare(void)
 }
 
 
+// A map of 14 integer keys, 0 to 13, then keys a and b, values 0 to 2: enough
+// keys for the duplicate check to sort them.
+static void
+check_sorted_pair(const char *name, const uint8_t *a, uint32_t a_sz,
+		const uint8_t *b, uint32_t b_sz, expected want)
+{
+	uint8_t map[3 + 14 * 2 + 64];
+	uint32_t sz = 0;
+
+	map[sz++] = 0xde;
+	map[sz++] = 0x00;
+	map[sz++] = 0x10;
+
+	for (uint8_t k = 0; k < 14; k++) {
+		map[sz++] = k;
+		map[sz++] = 0x00;
+	}
+
+	memcpy(map + sz, a, a_sz);
+	sz += a_sz;
+	map[sz++] = 0x01;
+	memcpy(map + sz, b, b_sz);
+	sz += b_sz;
+	map[sz++] = 0x02;
+
+	check(name, map, sz, want);
+}
+
+
+// The sorted duplicate key check finds equal keys in any encoding, keeps
+// different ones apart, and leaves lists, whose order NaN makes cyclic, to the
+// pairwise check.
+static void
+test_sorted_dup_keys(void)
+{
+	static const uint8_t neg1_fix[] = { 0xff };
+	static const uint8_t neg1_64[] = {
+		0xd3, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+	};
+	static const uint8_t ab_str[] = { 0xa3, 0x03, 0x61, 0x62 };
+	static const uint8_t ab_bin8[] = { 0xc4, 0x03, 0x03, 0x61, 0x62 };
+	static const uint8_t big_uint[] = {
+		0xcf, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01
+	};
+	static const uint8_t big_int[] = {
+		0xd3, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01
+	};
+	static const uint8_t empty_str[] = { 0xa0 };
+	static const uint8_t empty_bin[] = { 0xc4, 0x00 };
+
+	check_sorted_pair("16 keys, -1 as fixint and int64", neg1_fix,
+			sizeof(neg1_fix), neg1_64, sizeof(neg1_64),
+			(expected){ .cf_dupkey = 1 });
+	check_sorted_pair("16 keys, \"ab\" as fixstr and bin 8", ab_str,
+			sizeof(ab_str), ab_bin8, sizeof(ab_bin8),
+			(expected){ .cf_dupkey = 1 });
+	check_sorted_pair("16 keys, 2^63 + 1 and -2^63 + 1", big_uint,
+			sizeof(big_uint), big_int, sizeof(big_int), (expected){ 0 });
+	check_sorted_pair("16 keys, empty string and empty blob", empty_str,
+			sizeof(empty_str), empty_bin, sizeof(empty_bin),
+			(expected){ .cf_dupkey = 1 });
+
+	// Values longer than a byte, holding bytes that read as keys.
+	uint8_t ab_values[3 + 16 * 5];
+	uint32_t sz = 0;
+
+	ab_values[sz++] = 0xde;
+	ab_values[sz++] = 0x00;
+	ab_values[sz++] = 0x10;
+
+	for (uint8_t k = 0; k < 16; k++) {
+		ab_values[sz++] = k;
+		memcpy(ab_values + sz, ab_str, sizeof(ab_str));
+		sz += (uint32_t)sizeof(ab_str);
+	}
+
+	check("{0: \"ab\", 1: \"ab\", ..., 15: \"ab\"}", ab_values, sz,
+			(expected){ 0 });
+
+	// 13 integer keys, then [1.0, "m"], [2.0, "a"], [NaN, "m"]. NaN makes the
+	// list order cyclic, so only the pairwise check finds [1.0, "m"] equal
+	// to [NaN, "m"].
+	static const uint8_t nan_list_keys[] = {
+		0xde, 0x00, 0x10,
+		0x00, 0x00, 0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x04, 0x00, 0x05, 0x00,
+		0x06, 0x00, 0x07, 0x00, 0x08, 0x00, 0x09, 0x00, 0x0a, 0x00, 0x0b, 0x00,
+		0x0c, 0x00,
+		0x92, 0xcb, 0x3f, 0xf0, 0, 0, 0, 0, 0, 0, 0xa2, 0x03, 0x6d, 0x00,
+		0x92, 0xcb, 0x40, 0x00, 0, 0, 0, 0, 0, 0, 0xa2, 0x03, 0x61, 0x00,
+		0x92, 0xcb, 0x7f, 0xf8, 0, 0, 0, 0, 0, 0, 0xa2, 0x03, 0x6d, 0x00
+	};
+
+	check("16 keys, [1.0, \"m\"] equal to [NaN, \"m\"]", nan_list_keys,
+			sizeof(nan_list_keys), (expected){ .cf_dupkey = 1 });
+
+	// The sort runs: 20,000 distinct keys take milliseconds sorted, and
+	// 2 * 10^8 comparisons, tens of seconds, pair by pair. The results are
+	// the same either way, so only the time tells them apart.
+	enum { N_KEYS = 20000 };
+	uint32_t big_sz = 5 + N_KEYS * 6;
+	uint8_t *big = malloc(big_sz);
+	uint8_t *p = big;
+
+	*p++ = 0xdf;
+	*p++ = 0x00;
+	*p++ = 0x00;
+	*p++ = (uint8_t)(N_KEYS >> 8);
+	*p++ = (uint8_t)N_KEYS;
+
+	for (uint32_t k = 0; k < N_KEYS; k++) {
+		*p++ = 0xce;
+		*p++ = (uint8_t)(k >> 24);
+		*p++ = (uint8_t)(k >> 16);
+		*p++ = (uint8_t)(k >> 8);
+		*p++ = (uint8_t)k;
+		*p++ = 0x00;
+	}
+
+	struct timespec t0;
+	struct timespec t1;
+
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	check("20000 distinct keys", big, big_sz, (expected){ 0 });
+	clock_gettime(CLOCK_MONOTONIC, &t1);
+	free(big);
+
+	double secs = (double)(t1.tv_sec - t0.tv_sec) +
+			(double)(t1.tv_nsec - t0.tv_nsec) / 1e9;
+
+	g_checks++;
+
+	if (secs > 1.0) {
+		g_failures++;
+		fprintf(stderr, "FAIL 20000 distinct keys took %.2f s; the sort "
+				"didn't run\n", secs);
+	}
+}
+
+
 //==========================================================
 // Main.
 //
@@ -364,6 +504,7 @@ main(void)
 	test_header_count_wrap();
 	test_count_exact_fit();
 	test_failed_compare();
+	test_sorted_dup_keys();
 
 	printf("test_cdt_check: %u checks, %u failures\n", g_checks, g_failures);
 
