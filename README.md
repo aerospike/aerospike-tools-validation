@@ -61,7 +61,6 @@ A minimal set of options to run this tool.
 |--fail-on-vector | Exit with code 4 if any bin is a malformed vector or a list or map holds vector bytes. With `--vector-fix`, only those left unfixed count. Exit code 3 from `--fail-on-cdt-depth` takes precedence.|
 | -n | Namespace |
 | -o | Output File Name |
-| -d | Output Directory |
 | `-o` or `--options` or `--help` or `-Z` or `--usage` | Get a comprehensive list of options for tool |
 
 ## Descriptions of possible corruption reasons
@@ -159,13 +158,12 @@ Default number of partitions to scan: 0 to 4095: all partitions.
 
 | Option | Default | Description|
 |--------|---------|------------|
-| `-d PATH` or `--directory PATH` | - | Directory to store the `.asb` validation files in. If the directory does not exist, it will be created before use. **Mandatory, unless `--output-file` is given.** |
-| `-o PATH` or `--output-file PATH` | - | The single file to write to. `-` means `stdout`. **Mandatory, unless `--directory` is given.** |
-| -q `DESIRED-PREFIX`<br /><br />or<br /><br />`--output-file-prefix DESIRED-PREFIX` |  | Must be used with the `--directory` option. A desired prefix for all output files. |
-| `-F LIMIT` or `--file-limit LIMIT` | 250 MiB | File size limit (in MiB) for `--directory`. If a `.asb` validation file crosses this size threshold, `asvalidation` will switch to a new file. |
-| `-r` or `--remove-files` | - | Clear directory or remove output file. By default, `asvalidation` refuses to write to a non-empty directory or to overwrite an existing validation file. This option clears the given `--directory` or removes an existing `--output-file`. |
-| `--remove-artifacts` | - | Clear directory or remove output file, like `--remove-files`, without running a validation. |
-| `-N BANDWIDTH` or `--nice BANDWIDTH` | - | Throttles `asvalidation`'s write operations to the validation file(s) to not exceed the given bandwidth in MiB/s. Effectively also throttles the scan on the server side as `asvalidation` refuses to accept more data than it can write. |
+| `-o PATH` or `--output-file PATH` | - | The file to write to. `-` means `stdout`. **Mandatory.** |
+| `-r` or `--remove-files` | - | Remove an existing output file. By default, `asvalidation` refuses to overwrite one. |
+
+`-d`/`--directory`, `-F`/`--file-limit` and `-N`/`--nice` were removed in
+asvalidation 3.0, and passing one exits with code 1. Write the output to one
+file with `-o`, and limit the scan with `--records-per-second`.
 
 ### TLS options
 
@@ -270,8 +268,7 @@ Default configuration files are read from the following files in the given order
 
 Records with bins nested too deep are written to the output file like any other
 problem record. They cannot be restored into an 8.2 cluster as they are. If many
-records are affected, the output can approach the size of the namespace; use
-`--directory` with `--file-limit` to split it.
+records are affected, the output can approach the size of the namespace.
 
 With `--machine`, the end of the run also writes
 `CDT_DEPTH:<limit>:<deepest>:<rejected by server>:<only via empty lists/maps>`.

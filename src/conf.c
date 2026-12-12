@@ -467,27 +467,12 @@ config_backup(toml_table_t *conftab, backup_config *c, const char *instance,
 				free(s);
 			}
 
-		} else if (! strcasecmp("directory", name)) {
-			status = config_str(curtab, name, (void*)&c->directory);
-
 		} else if (! strcasecmp("output-file", name)) {
 			status = config_str(curtab, name, (void*)&c->output_file);
 
-		} else if (! strcasecmp("file-limit", name)) {
-
-			status = config_int(curtab, name, (void*)&i_val);
-			if (i_val > 0) {
-				c->file_limit = (uint64_t)i_val * 1024 * 1024;
-			} else {
-				status = false;
-			}
-			
 		} else if (! strcasecmp("records-per-second", name)) {
 
 			status = config_int(curtab, name, (void*)&c->policy->records_per_second);
-
-		} else if (! strcasecmp("no-bins", name)) {
-			status = config_bool(curtab, name, (void*)&c->scan->no_bins);
 
 		} else if (! strcasecmp("compact", name)) {
 			status = config_bool(curtab, name, (void*)&c->compact);
@@ -510,14 +495,24 @@ config_backup(toml_table_t *conftab, backup_config *c, const char *instance,
 		} else if (! strcasecmp("machine", name)) {
 			status = config_str(curtab, name, (void*)&c->machine);
 
-		} else if (! strcasecmp("bandwidth", name)) {
+		} else if (! strcasecmp("directory", name) ||
+				! strcasecmp("file-limit", name)) {
+			snprintf(errbuf, ERR_BUF_SIZE, "`%s` in `%s` section was removed in "
+					"asvalidation 3.0. Write the output to one file with "
+					"`output-file`.", name, asbackup);
+			return false;
 
-			status = config_int(curtab, name, (void*)&i_val);
-			if (i_val > 0) {
-				c->bandwidth = (uint64_t)i_val * 1024 * 1024;
-			} else {
-				status = false;
-			}
+		} else if (! strcasecmp("bandwidth", name)) {
+			snprintf(errbuf, ERR_BUF_SIZE, "`%s` in `%s` section was removed in "
+					"asvalidation 3.0. Limit the scan with `records-per-second`.",
+					name, asbackup);
+			return false;
+
+		} else if (! strcasecmp("no-bins", name)) {
+			snprintf(errbuf, ERR_BUF_SIZE, "`%s` in `%s` section was removed in "
+					"asvalidation 3.0: a scan without bins checks nothing.", name,
+					asbackup);
+			return false;
 
 		} else {
 			fprintf(stderr, "Unknown parameter `%s` in `%s` section\n", name,
