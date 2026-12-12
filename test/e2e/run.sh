@@ -9,7 +9,15 @@
 # as CE 8.2.0 on the same data, checks again, and rewrites every record to
 # confirm that 8.2.0 rejects exactly the records reported as rejected by the
 # server. Server 8.2.1+ also rejects the records too deep only through empty
-# lists/maps (SERVER-1776), so the rewrite checks assume 8.2.0.
+# lists/maps (SERVER-1776), so the rewrite checks assume 8.2.0. Last, it
+# restarts as 8.2.1 on the same data and checks again.
+#
+# Before that, CE 5.7 and 7.2 each load the same data and run the same checks:
+# asvalidation supports 5.7 and later, and 7.0 changed the storage format, so
+# their data can't move to the later servers. 5.7 crashes (SIGSEGV) storing a
+# list nested 200,000 levels deep, so it gets only the lists/maps nested around
+# the limit. No CE image of 8.2.1 is published yet; the Enterprise image runs a
+# single node with its evaluation feature key.
 #
 # Needs docker, plus bin/asvalidation and bin/test/gen_cdt (make e2e builds both
 # and runs this script).
@@ -23,18 +31,38 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$repo"
 
+image_57=aerospike/aerospike-server@sha256:8029585b8125f5806f184cc1ab17d421f54976d48c7c66d0250e96a8a346e12c # 5.7.0.32, amd64 only
+image_72=aerospike/aerospike-server@sha256:9791a87e85d3d165d938e7961994bf3d28d9dea576eebbc4c60aaf6cac8192af # 7.2.0.23
 image_81=aerospike/aerospike-server@sha256:bccce52129fecb2c33d073cc9f699737e81ebbdb5fbf3b639a32c3b2b301bb1b # 8.1.2.5
 image_82=aerospike/aerospike-server@sha256:84999457c37800f711b195f562504710f7150d02134bb0c741563168a8105365 # 8.2.0.0
+image_821=aerospike/aerospike-server-enterprise@sha256:62ff78b0d89f1a479ddec88361d053c4947ca735566ec98fbd9b682aa4c5eb9d # 8.2.1.0
 work=out/e2e
 mkdir -p "$work"
 
 # shellcheck source=test/e2e/lib.sh
 . test/e2e/lib.sh
 
+# test/e2e/aerospike.conf, plus the memory size servers before 7.0 need.
+conf_57=$repo/$work/aerospike-5.7.conf
+awk '{ print } /^namespace test \{/ { print "\tmemory-size 1G" }' \
+	test/e2e/aerospike.conf >"$conf_57"
+
+# start image [platform] [conf]
 start() {
-	pull_image "$1"
-	start_server "$1" "$repo/test/e2e/aerospike.conf"
+	local image=$1 platform=${2:-} conf=${3:-$repo/test/e2e/aerospike.conf}
+
+	pull_image "$image" "$platform"
+	start_server "$image" "$conf" "$platform"
 	echo "server $(docker exec "$name" asinfo -v build) up"
+}
+
+# load [mixed-only]
+load() {
+	run bin/test/gen_cdt load -h "$host" -n test -d mixed -r 3000
+
+	if [ -z "${1:-}" ]; then
+		run bin/test/gen_cdt load -h "$host" -n test -d deep -r 4 --key-offset 1000000
+	fi
 }
 
 # Prints "deepest over strict_only flagged" from the stored bytes.
@@ -88,10 +116,23 @@ check_small_stack() {
 	[ "$rc" = 3 ] || fail "exit code $rc with a 1 MiB stack, expected 3"
 }
 
+for server in 5.7 7.2; do
+	new_volume
+
+	if [ "$server" = 5.7 ]; then
+		start "$image_57" linux/amd64 "$conf_57"
+		load mixed-only
+	else
+		start "$image_72"
+		load
+	fi
+	check_validation "$server" ""
+	check_validation "$server" "--cdt-check-depth-only"
+done
+
 new_volume
 start "$image_81"
-run bin/test/gen_cdt load -h "$host" -n test -d mixed -r 3000
-run bin/test/gen_cdt load -h "$host" -n test -d deep -r 4 --key-offset 1000000
+load
 
 for server in 8.1 8.2; do
 	if [ "$server" = 8.2 ]; then
@@ -115,6 +156,10 @@ echo "$rewrite" | grep -qE "^(ok|strict_only) accepted [0-9]+ rejected 0$" ||
 [ "$(echo "$rewrite" | grep -cE "^(ok|strict_only) accepted [0-9]+ rejected 0$")" = 2 ] ||
 	fail "8.2.0 rejected records it should accept"
 echo "$rewrite" | grep -qx "other_errors 0" || fail "unexpected rewrite errors"
+
+start "$image_821"
+check_validation 8.2.1 ""
+check_validation 8.2.1 "--cdt-check-depth-only"
 
 if [ "$failures" -ne 0 ]; then
 	echo "e2e: $failures failure(s)"
