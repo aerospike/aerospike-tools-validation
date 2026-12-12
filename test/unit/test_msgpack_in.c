@@ -1,0 +1,149 @@
+/*
+ * Copyright 2026 Aerospike, Inc.
+ *
+ * Portions may be licensed to Aerospike, Inc. under one or more contributor
+ * license agreements.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not
+ * use this file except in compliance with the License. You may obtain a copy of
+ * the License at http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+ * WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ * License for the specific language governing permissions and limitations under
+ * the License.
+ */
+
+// Tests of the msgpack parser in msgpack_in.c. Each sample is copied into a
+// heap buffer of exactly its size, so AddressSanitizer stops on any read past
+// its end.
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <msgpack_in.h>
+
+//==========================================================
+// Typedefs & constants.
+//
+
+typedef struct encoding_s {
+	const char *name;
+	uint8_t bytes[5];
+	uint32_t sz;
+} encoding;
+
+// Every encoding of an empty string or blob.
+static const encoding EMPTY[] = {
+	{ "fixstr", { 0xa0 }, 1 },
+	{ "str 8", { 0xd9, 0x00 }, 2 },
+	{ "str 16", { 0xda, 0x00, 0x00 }, 3 },
+	{ "str 32", { 0xdb, 0x00, 0x00, 0x00, 0x00 }, 5 },
+	{ "bin 8", { 0xc4, 0x00 }, 2 },
+	{ "bin 16", { 0xc5, 0x00, 0x00 }, 3 },
+	{ "bin 32", { 0xc6, 0x00, 0x00, 0x00, 0x00 }, 5 }
+};
+
+#define N_EMPTY (sizeof(EMPTY) / sizeof(EMPTY[0]))
+
+static uint32_t g_checks;
+static uint32_t g_failures;
+
+
+//==========================================================
+// Helpers.
+//
+
+static void
+expect(bool ok, const char *what, const char *name)
+{
+	g_checks++;
+
+	if (! ok) {
+		g_failures++;
+		fprintf(stderr, "FAIL %s: %s\n", name, what);
+	}
+}
+
+static uint8_t *
+heap_copy(const uint8_t *bytes, uint32_t sz)
+{
+	uint8_t *buf = malloc(sz);
+
+	memcpy(buf, bytes, sz);
+
+	return buf;
+}
+
+// Peeks, sizes and compares the value that ends the buffer, at offset off.
+static void
+check_at_end(const char *name, const uint8_t *bytes, uint32_t sz, uint32_t off)
+{
+	uint8_t *buf0 = heap_copy(bytes, sz);
+	uint8_t *buf1 = heap_copy(bytes, sz);
+
+	msgpack_in mp = { .buf = buf0, .buf_sz = sz, .offset = off };
+
+	expect(msgpack_peek_type(&mp) == MSGPACK_TYPE_BYTES, "peek type", name);
+	expect(msgpack_sz(&mp) == sz - off, "size", name);
+
+	msgpack_in mp0 = { .buf = buf0, .buf_sz = sz };
+	msgpack_in mp1 = { .buf = buf1, .buf_sz = sz };
+
+	expect(msgpack_cmp(&mp0, &mp1) == MSGPACK_CMP_EQUAL, "compare", name);
+
+	free(buf0);
+	free(buf1);
+}
+
+
+//==========================================================
+// Tests.
+//
+
+// The parser took a string's or blob's type from the byte after its header
+// before checking the length. For an empty one that ends the buffer, the byte
+// is past the end.
+static void
+test_empty_bytes_at_end(void)
+{
+	for (uint32_t i = 0; i < N_EMPTY; i++) {
+		const encoding *e = &EMPTY[i];
+		char name[64];
+
+		// Alone, as the duplicate key check compares a map key.
+		snprintf(name, sizeof(name), "empty %s alone", e->name);
+		check_at_end(name, e->bytes, e->sz, 0);
+
+		// The last element of a list: [1, ""].
+		uint8_t list[2 + sizeof(e->bytes)] = { 0x92, 0x01 };
+
+		memcpy(list + 2, e->bytes, e->sz);
+		snprintf(name, sizeof(name), "empty %s ending a list", e->name);
+		check_at_end(name, list, 2 + e->sz, 2);
+
+		// The last value of a map: {1: ""}.
+		uint8_t map[2 + sizeof(e->bytes)] = { 0x81, 0x01 };
+
+		memcpy(map + 2, e->bytes, e->sz);
+		snprintf(name, sizeof(name), "empty %s ending a map", e->name);
+		check_at_end(name, map, 2 + e->sz, 2);
+	}
+}
+
+
+//==========================================================
+// Main.
+//
+
+int
+main(void)
+{
+	test_empty_bytes_at_end();
+
+	printf("test_msgpack_in: %u checks, %u failures\n", g_checks, g_failures);
+
+	return g_failures == 0 ? 0 : 1;
+}

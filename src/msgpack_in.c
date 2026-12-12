@@ -74,7 +74,7 @@ typedef struct {
 // Forward declarations.
 //
 
-static inline msgpack_type bytes_internal_to_type(uint8_t type, uint32_t len);
+static inline msgpack_type bytes_internal_to_type(const uint8_t *data, uint32_t len);
 
 static inline const uint8_t *msgpack_sz_table(const uint8_t *buf, const uint8_t * const end, uint32_t *count, bool *has_nonstorage);
 static inline const uint8_t *msgpack_sz_internal(const uint8_t *buf, const uint8_t * const end, uint32_t count, bool *has_nonstorage);
@@ -564,14 +564,14 @@ msgpack_peek_type(const msgpack_in *mp)
 
 	case 0xc4:
 	case 0xd9: // string/raw bytes with 8 bit header
-		return bytes_internal_to_type(*(buf + 1), *buf);
+		return bytes_internal_to_type(buf + 1, *buf);
 	case 0xc5:
 	case 0xda: // string/raw bytes with 16 bit header
-		return bytes_internal_to_type(*(buf + 2),
+		return bytes_internal_to_type(buf + 2,
 				cf_swap_from_be16(*(uint16_t *)buf));
 	case 0xc6:
 	case 0xdb: // string/raw bytes with 32 bit header
-		return bytes_internal_to_type(*(buf + 4),
+		return bytes_internal_to_type(buf + 4,
 				cf_swap_from_be32(*(uint32_t *)buf));
 	case 0xdc: // list with 16 bit header
 	case 0xdd: // list with 32 bit header
@@ -627,7 +627,7 @@ msgpack_peek_type(const msgpack_in *mp)
 	}
 
 	if ((b & 0xe0) == 0xa0) { // raw bytes with 8 bit combined header
-		return bytes_internal_to_type(*buf, (b & 0x1f));
+		return bytes_internal_to_type(buf, (b & 0x1f));
 	}
 
 	if ((b & 0xf0) == 0x80) { // map with 8 bit combined header
@@ -1091,12 +1091,16 @@ msgpack_compactify(uint8_t *buf, uint32_t buf_sz, bool *was_modified)
 // Local helpers.
 //
 
+// Reads the type byte only when there is one: an empty string or blob has none,
+// and can end the buffer.
 static inline msgpack_type
-bytes_internal_to_type(uint8_t type, uint32_t len)
+bytes_internal_to_type(const uint8_t *data, uint32_t len)
 {
 	if (len == 0) {
 		return MSGPACK_TYPE_BYTES;
 	}
+
+	uint8_t type = *data;
 
 	if (type == AS_BYTES_STRING) {
 		return MSGPACK_TYPE_STRING;
@@ -1472,7 +1476,7 @@ msgpack_cmp_parse(parse_meta *meta)
 		meta->len = *meta->buf;
 		meta->buf += 1 + meta->len;
 		CMP_PARSE_BUF_CHECK(meta, 0);
-		meta->type = bytes_internal_to_type(*meta->data, meta->len);
+		meta->type = bytes_internal_to_type(meta->data, meta->len);
 		return;
 
 	case 0xc5:
@@ -1482,7 +1486,7 @@ msgpack_cmp_parse(parse_meta *meta)
 		meta->len = cf_swap_from_be16(*(uint16_t *)meta->buf);
 		meta->buf += 2 + meta->len;
 		CMP_PARSE_BUF_CHECK(meta, 0);
-		meta->type = bytes_internal_to_type(*meta->data, meta->len);
+		meta->type = bytes_internal_to_type(meta->data, meta->len);
 		return;
 
 	case 0xc6:
@@ -1492,7 +1496,7 @@ msgpack_cmp_parse(parse_meta *meta)
 		meta->len = cf_swap_from_be32(*(uint32_t *)meta->buf);
 		meta->buf += 4 + meta->len;
 		CMP_PARSE_BUF_CHECK(meta, 0);
-		meta->type = bytes_internal_to_type(*meta->data, meta->len);
+		meta->type = bytes_internal_to_type(meta->data, meta->len);
 		return;
 
 	case 0xdc: { // list with 16 bit header
@@ -1648,7 +1652,7 @@ msgpack_cmp_parse(parse_meta *meta)
 		meta->len = b & 0x1f;
 		meta->buf += meta->len;
 		CMP_PARSE_BUF_CHECK(meta, 0);
-		meta->type = bytes_internal_to_type(*meta->data, meta->len);
+		meta->type = bytes_internal_to_type(meta->data, meta->len);
 		return;
 	}
 
