@@ -431,6 +431,14 @@ cdt_list_need_fix(const uint8_t *buf, uint32_t sz, cdt_fix *cf, cdt_stats *st)
 	for (uint32_t i = 1; i < ele_count - 1; i++) {
 		msgpack_cmp_type cmp = msgpack_cmp(&mp_prev, &mp);
 
+		// The elements after the first are parsed only here, so a failed
+		// compare is the first sign of corrupt data, as a failed msgpack_sz()
+		// is on the map path.
+		if (cmp == MSGPACK_CMP_ERROR) {
+			cdt_check_set_cannotfix(&mp, cf, st);
+			return false;
+		}
+
 		if (cmp != MSGPACK_CMP_LESS && cmp != MSGPACK_CMP_EQUAL) {
 			if (mp.has_nonstorage || (ele_count - i - 2 != 0 &&
 					(msgpack_sz_rep(&mp, ele_count - i - 2) == 0 ||
