@@ -29,9 +29,6 @@
 #include <shared.h>
 #include <vector_check.h>
 
-#define DEFAULT_FILE_LIMIT 250                      ///< By default, start a new backup file when
-                                                    ///  the current backup file crosses this size
-                                                    ///  in MiB.
 #define DEFAULT_PARALLEL 10                         ///< By default, backup up to this many nodes in
                                                     ///  parallel.
 #define MAX_PARALLEL 100                            ///< Allow up to this many nodes to be backed up
@@ -102,28 +99,19 @@ typedef struct {
 	aerospike* as;                      ///< The Aerospike client to be used for the node scans.
 	as_policy_scan* policy;             ///< The scan policy to be used for the node scans.
 	as_scan* scan;                      ///< The scan configuration to be used for the node scans.
-	char* directory;                    ///< The backup directory. `NULL`, when backing up to a
-	                                    ///  single file.
-	char* output_file;                  ///< The backup file. `NULL`, when backing up to a
-	                                    ///  directory.
+	char* output_file;                  ///< The output file, or "-" for stdout.
 	bool compact;                       ///< Disables base-64 encoding for BLOB bin values.
 	int32_t parallel;                   ///< The maximal number of cluster nodes scanned in
 	                                    ///  parallel.
 	char* machine;                      ///< The path for the machine-readable output.
-	uint64_t bandwidth;                 ///< The B/s cap for throttling.
-	uint64_t file_limit;                ///< Start a new backup file when the current backup file
-	                                    ///  crosses this size.
 	backup_encoder* encoder;            ///< The file format encoder to be used for writing data to
 	                                    ///  a backup file.
 	uint64_t rec_count_estimate;        ///< The number of objects to be backed up. This can change
 	                                    ///  during the backup, so it's just treated as an estimate.
 	uint64_t rec_count_total;        ///< The total number of records backed up so far.
 	uint64_t rec_count_checked;      ///< The total number of records checked so far.
-	uint64_t byte_count_total;       ///< The total number of bytes written to the backup file(s)
+	uint64_t byte_count_total;       ///< The total number of bytes written to the output file
 	                                    ///  so far.
-	volatile uint64_t byte_count_limit; ///< The current limit for byte_count_total for throttling.
-	                                    ///  This is periodically increased by the counter thread to
-	                                    ///  raise the limit according to the bandwidth limit.
 	char* auth_mode;					///< Authentication mode
 
 	char* partition_str;
@@ -159,11 +147,9 @@ typedef struct {
 typedef struct {
 	backup_config* conf;                ///< The global backup configuration and stats.
 	char node_name[AS_NODE_NAME_SIZE];  ///< The node ID of the cluster node to be backed up.
-	FILE* shared_fd;                    ///< When backing up to a single file, the file descriptor
-	                                    ///  of that file.
-	uint64_t bytes;                     ///< When backing up to a single file, the number of bytes
-	                                    ///  that were written when open_file() created that file
-	                                    ///  (version header, meta data).
+	FILE* shared_fd;                    ///< The output file, shared by all threads.
+	uint64_t bytes;                     ///< The number of bytes that were written when open_file()
+	                                    ///  created the output file (version header, meta data).
 
 	as_partition_filter filter; // partition ranges/digest to be backed up
 	bool use_partition_filter;
@@ -177,24 +163,11 @@ typedef struct {
 	char node_name[AS_NODE_NAME_SIZE];  ///< The node ID of the currently processed cluster node.
 	backup_config *conf;                ///< The global backup configuration and stats. Copied from
 	                                    ///  backup_thread_args.conf.
-	FILE* shared_fd;                    ///< When backing up to a single file, the file descriptor
-	                                    ///  of that file. Copied from backup_thread_args.shared_fd.
-	FILE* fd;                           ///< The file descriptor of the current backup file for the
-	                                    ///  currently processed cluster node.
-	void* fd_buf;                       ///< When backing up to a directory, the I/O buffer
-	                                    ///  associated with the current backup file descriptor.
-	uint32_t file_count;                ///< When backing up to a directory, counts the number of
-	                                    ///  backup files created for the currently processed
-	                                    ///  cluster node.
-	uint64_t rec_count_file;            ///< When backing up to a directory, counts the number of
-	                                    ///  records in the current backup file for the currently
-	                                    ///  processed cluster node.
-	uint64_t byte_count_file;           ///< When backing up to a directory, tracks the size of the
-	                                    ///  current backup file for the currently processed cluster
-	                                    ///  node.
+	FILE* fd;                           ///< The output file. Copied from
+	                                    ///  backup_thread_args.shared_fd.
 	uint64_t rec_count_node;            ///< Counts the number of records read from the currently
 	                                    ///  processed cluster node.
-	uint64_t byte_count_node;           ///< Counts the number of bytes written to all backup files
+	uint64_t byte_count_node;           ///< Counts the number of bytes written to the output file
 	                                    ///  for the currently processed cluster node.
 	uint32_t cdt_deepest;               ///< Deepest list/map level seen in this node's scan.
 	bool failed;                        ///< The scan callback stopped the scan early. The

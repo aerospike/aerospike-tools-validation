@@ -39,11 +39,6 @@ extern char *aerospike_client_version;  ///< The C client's version string.
 
 static volatile bool stop = false;  ///< Makes background threads exit.
 
-static pthread_cond_t bandwidth_cond = PTHREAD_COND_INITIALIZER;    ///< Used by the counter thread
-                                                                    ///  to signal newly available
-                                                                    ///  bandwidth to the backup
-                                                                    ///  threads.
-
 
 //==========================================================
 // Forward Declarations.
@@ -54,34 +49,6 @@ static void config_default(backup_config* conf);
 static bool parse_partition_range(char* str, as_partition_filter* range);
 static bool parse_digest(const char* str, as_partition_filter* filter);
 static bool parse_partition_list(char* partition_str, as_vector* filters_v);
-
-///
-/// Ensures that there is enough disk space available. Outputs a warning, if there isn't.
-///
-/// @param dir         A file or directory path on the disk to be checked.
-/// @param disk_space  The number of bytes required on the disk.
-///
-static void
-disk_space_check(const char *dir, uint64_t disk_space)
-{
-	struct statvfs buf;
-
-	if (verbose) {
-		ver("Checking disk space on %s for %" PRIu64 " byte(s)", dir, disk_space);
-	}
-
-	if (statvfs(dir, &buf) < 0) {
-		err_code("Error while getting file system info for %s", dir);
-		return;
-	}
-
-	size_t available = buf.f_bavail * buf.f_bsize;
-
-	if (available < disk_space) {
-		err("Running out of disk space, less than %" PRIu64 " bytes available (%zu)", disk_space,
-				available);
-	}
-}
 
 ///
 /// Closes a backup file and frees the associated I/O buffer.
@@ -142,25 +109,24 @@ close_file(FILE **fd, void **fd_buf)
 }
 
 ///
-/// Initializes a backup file.
+/// Initializes the output file.
 ///
-///   - Creates the backup file.
+///   - Creates the output file.
 ///   - Allocates an I/O buffer for it.
-///   - Writes the version header and meta data (e.g., the namespace) to the backup file.
+///   - Writes the version header and meta data (e.g., the namespace) to the output file.
 ///
-/// @param bytes       The number of bytes written to the new backup file (version header, meta
+/// @param bytes       The number of bytes written to the new output file (version header, meta
 ///                    data).
-/// @param file_path   The path of the backup file to be created.
-/// @param ns          The namespace that is being backed up.
-/// @param disk_space  An estimate of the required disk space for the backup file.
-/// @param fd          The file descriptor of the created backup file.
+/// @param file_path   The path of the output file to be created, or "-" for stdout.
+/// @param ns          The namespace that is being validated.
+/// @param fd          The file descriptor of the created output file.
 /// @param fd_buf      The I/O buffer allocated for the file descriptor.
 ///
 /// @result            `true`, if successful.
 ///
 static bool
-open_file(uint64_t *bytes, const char *file_path, const char *ns,
-		uint64_t disk_space, FILE **fd, void **fd_buf)
+open_file(uint64_t *bytes, const char *file_path, const char *ns, FILE **fd,
+		void **fd_buf)
 {
 	if (verbose) {
 		ver("Opening output file %s", file_path);
@@ -185,11 +151,6 @@ open_file(uint64_t *bytes, const char *file_path, const char *ns,
 				return false;
 			}
 		}
-
-		char *tmp_path = safe_strdup(file_path);
-		char *dir_path = dirname(tmp_path);
-		disk_space_check(dir_path, disk_space);
-		cf_free(tmp_path);
 
 		if ((*fd = fopen(file_path, "w")) == NULL) {
 			err_code("Error while creating output file %s", file_path);
@@ -218,78 +179,6 @@ open_file(uint64_t *bytes, const char *file_path, const char *ns,
 		return false;
 	}
 
-	return true;
-}
-
-///
-/// Wrapper around close_file(). Used when backing up to a directory.
-///
-/// @param pnc  The per-node context of the backup thread that's closing the backup file.
-///
-/// @result     `true`, if successful.
-///
-static bool
-close_dir_file(per_node_context *pnc)
-{
-	if (!close_file(&pnc->fd, &pnc->fd_buf)) {
-		return false;
-	}
-
-	if (verbose) {
-		ver("File size is %" PRIu64, pnc->byte_count_file);
-	}
-
-	return true;
-}
-
-///
-/// Wrapper around open_file(). Used when backing up to a directory.
-///
-///   - Generates a backup file name.
-///   - Estimates the disk space required for all remaining backup files based on the average
-///     record size seen so far.
-///   - Invokes open_file().
-///
-/// @param pnc  The per-node context of the backup thread that's creating the backup file.
-///
-/// @result     `true`, if successful.
-///
-static bool
-open_dir_file(per_node_context *pnc)
-{
-	char file_path[PATH_MAX];
-
-	if ((size_t)snprintf(file_path, sizeof file_path, "%s/%s_%05d.asb", pnc->conf->directory,
-			pnc->node_name, pnc->file_count) >= sizeof file_path) {
-		err("Output file path too long");
-		return false;
-	}
-
-	uint64_t rec_count_estimate = pnc->conf->rec_count_estimate;
-	uint64_t rec_count_total = atomic_load(&pnc->conf->rec_count_total);
-	uint64_t byte_count_total = atomic_load(&pnc->conf->byte_count_total);
-	uint64_t rec_remain = rec_count_total > rec_count_estimate ? 0 :
-			rec_count_estimate - rec_count_total;
-	uint64_t rec_size = rec_count_total == 0 ? 0 : byte_count_total / rec_count_total;
-
-	if (verbose) {
-		ver("%" PRIu64 " remaining record(s), %" PRIu64 " B/rec average size", rec_remain,
-				rec_size);
-	}
-
-	uint64_t bytes = 0;
-
-	if (!open_file(&bytes, file_path, pnc->conf->scan->ns,
-			rec_remain * rec_size, &pnc->fd, &pnc->fd_buf)) {
-		return false;
-	}
-
-	pnc->rec_count_file = 0;
-	++pnc->file_count;
-
-	pnc->byte_count_file = bytes;
-	pnc->byte_count_node += bytes;
-	atomic_add(&pnc->conf->byte_count_total, (int64_t)bytes);
 	return true;
 }
 
@@ -341,60 +230,25 @@ scan_record(per_node_context *pnc, const as_val *val)
 		return true;
 	}
 
-	// backing up to a directory: switch backup files when reaching the file size limit
-	if (pnc->conf->directory != NULL &&
-			pnc->byte_count_file >= pnc->conf->file_limit) {
-		if (verbose) {
-			ver("Crossed %" PRIu64 " bytes, switching output file", pnc->conf->file_limit);
-		}
-
-		if (!close_dir_file(pnc)) {
-			err("Error while closing old output file");
-			return false;
-		}
-
-		if (!open_dir_file(pnc)) {
-			err("Error while opening new output file");
-			return false;
-		}
-	}
-
-	// backing up to a single backup file: allow one thread at a time to write
-	if (pnc->conf->output_file != NULL) {
-		safe_lock();
-	}
+	// The threads share the output file: one at a time writes.
+	safe_lock();
 
 	uint64_t bytes = 0;
 	bool ok = pnc->conf->encoder->put_record(&bytes, pnc->fd,
 			pnc->conf->compact, rec);
 
-	if (pnc->conf->output_file != NULL) {
-		safe_unlock();
-	}
+	safe_unlock();
 
 	if (!ok) {
 		err("Error while storing record in output file");
 		return false;
 	}
 
-	++pnc->rec_count_file;
 	++pnc->rec_count_node;
 	atomic_incr(&pnc->conf->rec_count_total);
 
-	pnc->byte_count_file += bytes;
 	pnc->byte_count_node += bytes;
 	atomic_add(&pnc->conf->byte_count_total, (int64_t)bytes);
-
-	if (pnc->conf->bandwidth > 0) {
-		safe_lock();
-
-		while (atomic_load(&pnc->conf->byte_count_total) >=
-				pnc->conf->byte_count_limit && ! stop) {
-			safe_wait(&bandwidth_cond);
-		}
-
-		safe_unlock();
-	}
 
 	return true;
 }
@@ -434,10 +288,8 @@ scan_callback(const as_val *val, void *cont)
 /// Main backup worker thread function.
 ///
 ///   - Pops the backup_thread_args for a cluster node off the job queue.
-///   - Initializes a per_node_context for that cluster node.
-///   - If backing up to a single file: uses the provided shared file descriptor,
+///   - Initializes a per_node_context for that cluster node, with the shared output file,
 ///     backup_thread_args.shared_fd.
-///   - If backing up to a directory: creates a new backup file by invoking open_dir_file().
 ///   - Initiates a node scan with scan_callback() as the callback and the initialized
 ///     per_node_context as user-specified context.
 ///
@@ -487,30 +339,12 @@ backup_thread_func(void *cont)
 		per_node_context pnc;
 		memcpy(pnc.node_name, args.node_name, AS_NODE_NAME_SIZE);
 		pnc.conf = args.conf;
-		pnc.shared_fd = args.shared_fd;
-		pnc.fd = NULL;
-		pnc.fd_buf = NULL;
-		pnc.rec_count_file = pnc.byte_count_file = 0;
-		pnc.file_count = 0;
+		pnc.fd = args.shared_fd;
 		pnc.rec_count_node = pnc.byte_count_node = 0;
 		pnc.cdt_deepest = 0;
 		pnc.failed = false;
 
 		inf("Starting validation for node %s", pnc.node_name);
-
-		// backing up to a single backup file: use the provided shared file descriptor for
-		// the current job
-		if (pnc.conf->output_file != NULL) {
-			if (verbose) {
-				ver("Using shared file descriptor");
-			}
-
-			pnc.fd = pnc.shared_fd;
-		// backing up to a directory: create the first backup file for the current job
-		} else if (pnc.conf->directory != NULL && !open_dir_file(&pnc)) {
-			err("Error while opening first output file");
-			break;
-		}
 
 		as_error ae;
 		as_status status;
@@ -535,12 +369,12 @@ backup_thread_func(void *cont)
 						ae.code, ae.message, ae.file, ae.line);
 			}
 
-			goto close_file;
+			goto job_done;
 		}
 
 		// The callback logged why it stopped the scan.
 		if (pnc.failed) {
-			goto close_file;
+			goto job_done;
 		}
 
 		inf("Completed validation for node %s, records: %" PRIu64 ", size: %" PRIu64 " "
@@ -548,20 +382,7 @@ backup_thread_func(void *cont)
 				pnc.byte_count_node,
 				pnc.rec_count_node == 0 ? 0 : pnc.byte_count_node / pnc.rec_count_node);
 
-	close_file:
-		// backing up to a single backup file: do nothing
-		if (pnc.conf->output_file != NULL) {
-			if (verbose) {
-				ver("Not closing shared file descriptor");
-			}
-
-			pnc.fd = NULL;
-		// backing up to a directory: close the last backup file for the current job
-		} else if (pnc.conf->directory != NULL && !close_dir_file(&pnc)) {
-			err("Error while closing output file");
-			break;
-		}
-
+	job_done:
 		// The callback stopped the scan on an error or an interrupt, which
 		// ends the run.
 		if (pnc.failed) {
@@ -594,7 +415,6 @@ backup_thread_func(void *cont)
 /// Main counter thread function.
 ///
 ///   - Outputs human-readable and machine-readable progress information.
-///   - If throttling is active: increases the I/O quota every second.
 ///
 /// @param cont  The arguments for the thread, passed as a counter_thread_args.
 ///
@@ -658,15 +478,6 @@ counter_thread_func(void *cont)
 		}
 
 		safe_lock();
-
-		if (conf->bandwidth > 0) {
-			if (ms > 0) {
-				conf->byte_count_limit += conf->bandwidth * 1000 / ms;
-			}
-
-			safe_signal(&bandwidth_cond);
-		}
-
 		bool tmp_stop = stop;
 		safe_unlock();
 
@@ -823,85 +634,6 @@ clean_output_file(const char *file_path, bool clear)
 		return false;
 	}
 
-	return true;
-}
-
-///
-/// Prepares the given directory for a backup.
-///
-///   - Creates the directory, if it doesn't exist.
-///   - If the directory already contains backup files, removes them or reports an error.
-///
-/// @param dir_path  The path of the directory.
-/// @param clear     What to do, if the directory already contains backup files. `true` to remove
-///                  them, `false` to report back an error.
-///
-/// @result          'true', if successful.
-///
-static bool
-clean_directory(const char *dir_path, bool clear)
-{
-	if (verbose) {
-		ver("Preparing output directory %s", dir_path);
-	}
-
-	DIR *dir = opendir(dir_path);
-
-	if (dir == NULL) {
-		if (errno != ENOENT) {
-			err_code("Error while opening directory %s", dir_path);
-			return false;
-		}
-
-		inf("Directory %s does not exist, creating", dir_path);
-
-		if (mkdir(dir_path, S_IRWXU | S_IRWXG | S_IROTH | S_IXOTH) < 0) {
-			err_code("Error while creating directory %s", dir_path);
-			return false;
-		}
-
-		dir = opendir(dir_path);
-
-		if (dir == NULL) {
-			err_code("Error while opening directory %s", dir_path);
-			return false;
-		}
-	}
-
-	struct dirent *entry;
-
-	while ((entry = readdir(dir)) != NULL) {
-		if (strcmp(entry->d_name + strlen(entry->d_name) - 4, ".asb") == 0) {
-			if (!clear) {
-				err("Directory %s seems to contain an existing output; "
-						"use -r to clear directory", dir_path);
-				closedir(dir);
-				return false;
-			}
-
-			char file_path[PATH_MAX];
-
-			if ((size_t)snprintf(file_path, sizeof file_path, "%s/%s", dir_path,
-					entry->d_name) >= sizeof file_path) {
-				err("File path too long (%s, %s)", dir_path, entry->d_name);
-				closedir(dir);
-				return false;
-			}
-
-			if (remove(file_path) < 0) {
-				err_code("Error while removing existing output file %s", file_path);
-				closedir(dir);
-				return false;
-			}
-		}
-	}
-
-	if (closedir(dir) < 0) {
-		err_code("Error while closing directory handle for %s", dir_path);
-		return false;
-	}
-
-	inf("Directory %s prepared for output", dir_path);
 	return true;
 }
 
@@ -1665,16 +1397,8 @@ usage(const char *name)
 	fprintf(stderr, "                      The namespace to be validated. Required.\n");
 	fprintf(stderr, "  -s, --set <set>\n");
 	fprintf(stderr, "                      The set to be validated. Default: all sets.\n");
-	fprintf(stderr, "  -d, --directory <directory>\n");
-	fprintf(stderr, "                      The directory that holds the output files. Required, \n");
-	fprintf(stderr, "                      unless -o.\n");
 	fprintf(stderr, "  -o, --output-file <file>\n");
-	fprintf(stderr, "                      Write to a single output file. Use - for stdout.\n");
-	fprintf(stderr, "                      Required, unless -d.\n");
-	fprintf(stderr, "  -F, --file-limit\n");
-	fprintf(stderr, "                      Rotate output files, when their size crosses the given\n");
-	fprintf(stderr, "                      value (in MiB) Only used when backing up to a directory.\n");
-	fprintf(stderr, "                      Default: 250.\n");
+	fprintf(stderr, "                      The output file. Use - for stdout. Required.\n");
 	fprintf(stderr, "  -L, --records-per-second <rps>\n");
 	fprintf(stderr, "                      Limit returned records per second (rps) rate for each server.\n");
 	fprintf(stderr, "                      Do not apply rps limit if records-per-second is zero.\n");
@@ -1708,8 +1432,6 @@ usage(const char *name)
 	fprintf(stderr, "  -m, --machine <path>\n");
 	fprintf(stderr, "                      Output machine-readable status updates to the given path, \n");
 	fprintf(stderr,"                       typically a FIFO.\n");
-	fprintf(stderr, "  -N, --nice <bandwidth>\n");
-	fprintf(stderr, "                      The limit for write storage bandwidth in MiB/s.\n");
 
 	fprintf(stderr, "\n\n");
 	fprintf(stderr, "Default configuration files are read from the following files in the given order:\n");
@@ -1784,22 +1506,22 @@ main(int32_t argc, char **argv)
 		{ "tls-keyfile-password", optional_argument, NULL, TLS_OPT_KEY_FILE_PASSWORD },
 		{ "tls-certfile", required_argument, NULL, TLS_OPT_CERT_FILE },
 
-		// asbackup section in config file
+		// asvalidation section in config file
 		{ "compact", no_argument, NULL, 'C' },
 		{ "parallel", required_argument, NULL, 'w' },
 		{ "bin-list", required_argument, NULL, 'B' },
 		{ "services-alternate", no_argument, NULL, 'S' },
 		{ "namespace", required_argument, NULL, 'n' },
 		{ "set", required_argument, NULL, 's' },
-		{ "directory", required_argument, NULL, 'd' },
+		{ "directory", required_argument, NULL, 'd' },   // removed; says what to use
 		{ "output-file", required_argument, NULL, 'o' },
-		{ "file-limit", required_argument, NULL, 'F' },
+		{ "file-limit", required_argument, NULL, 'F' },  // removed; says what to use
 		{ "remove-files", no_argument, NULL, 'r' },
 		{ "partition-list", required_argument, NULL, 'X' },
 		{ "node-list", required_argument, NULL, 'l' },
 		{ "records-per-second", required_argument, NULL, 'L' },
 		{ "machine", required_argument, NULL, 'm' },
-		{ "nice", required_argument, NULL, 'N' },
+		{ "nice", required_argument, NULL, 'N' },        // removed; says what to use
 		{ NULL, 0, NULL, 0 }
 	};
 
@@ -1826,7 +1548,7 @@ main(int32_t argc, char **argv)
 
 	int32_t opt;
 	uint64_t tmp;
-	const char *optstring = "-h:Sp:A:U:P::n:s:d:o:F:rvxCB:w:l:m:eN:RIVZL:X:";
+	const char *optstring = "-h:Sp:A:U:P::n:s:d:o:F:rvCB:w:l:m:N:VZL:X:";
 
 	// option string should start with '-' to avoid argv permutation
 	// we need same argv sequence in third check to support space separated optional argument value
@@ -1876,19 +1598,19 @@ main(int32_t argc, char **argv)
 	if (read_conf_files) {
 		if (read_only_conf_file) {
 			if (! config_from_file(&conf, instance, config_fname, 0)) {
-				return false;
+				goto cleanup1;
 			}
 		}
 		else {
 			if (! config_from_files(&conf, instance, config_fname)) {
-				return false;
+				goto cleanup1;
 			}
 		}
 	}
 	else {
 		if (read_only_conf_file) {
 			fprintf(stderr, "--no-config-file and only-config-file are mutually exclusive option. Please enable only one.\n");
-			return false;
+			goto cleanup1;
 		}
 	}
 
@@ -1946,20 +1668,14 @@ main(int32_t argc, char **argv)
 			break;
 
 		case 'd':
-			conf.directory = optarg;
-			break;
+		case 'F':
+			err("%s was removed in asvalidation 3.0. Write the output to one "
+					"file with -o, or to stdout with -o -.",
+					opt == 'd' ? "--directory (-d)" : "--file-limit (-F)");
+			goto cleanup1;
 
 		case 'o':
 			conf.output_file = optarg;
-			break;
-
-		case 'F':
-			if (! better_atoi(optarg, &tmp) || tmp < 1) {
-				err("Invalid file limit value %s", optarg);
-				goto cleanup1;
-			}
-
-			conf.file_limit = tmp * 1024 * 1024;
 			break;
 
 		case 'r':
@@ -2010,13 +1726,9 @@ main(int32_t argc, char **argv)
 			break;
 
 		case 'N':
-			if (! better_atoi(optarg, &tmp) || tmp < 1) {
-				err("Invalid bandwidth value %s", optarg);
-				goto cleanup1;
-			}
-
-			conf.bandwidth = tmp * 1024 * 1024;
-			break;
+			err("--nice (-N) was removed in asvalidation 3.0. Limit the scan "
+					"with --records-per-second (-L).");
+			goto cleanup1;
 
 		case 'S':
 			conf.use_services_alternate = true;
@@ -2146,17 +1858,8 @@ main(int32_t argc, char **argv)
 		goto cleanup1;
 	}
 
-	int32_t out_count = 0;
-	out_count += conf.directory != NULL ? 1 : 0;
-	out_count += conf.output_file != NULL ? 1 : 0;
-
-	if (out_count > 1) {
-		err("Invalid options: --directory and --output-file are mutually exclusive.");
-		goto cleanup1;
-	}
-
-	if (out_count == 0) {
-		err("Please specify a directory (-d), an output file (-o).");
+	if (conf.output_file == NULL) {
+		err("Please specify an output file (-o), or - for stdout.");
 		goto cleanup1;
 	}
 
@@ -2233,10 +1936,7 @@ main(int32_t argc, char **argv)
 	inf("Starting validation of %s (namespace: %s, set: %s, bins: %s) to %s",
 			conf.host, scan.ns, scan.set[0] == 0 ? "[all]" : scan.set,
 			conf.bin_list == NULL ? "[all]" : conf.bin_list,
-			conf.output_file != NULL ?
-					strcmp(conf.output_file, "-") == 0 ?
-							"[stdout]" : conf.output_file :
-							conf.directory != NULL ? conf.directory : "[none]");
+			strcmp(conf.output_file, "-") == 0 ? "[stdout]" : conf.output_file);
 
 	if (conf.bin_list != NULL && !init_scan_bins(conf.bin_list, &scan)) {
 		err("Error while setting scan bin list");
@@ -2324,7 +2024,6 @@ main(int32_t argc, char **argv)
 	atomic_store(&conf.rec_count_total, 0);
 	atomic_store(&conf.byte_count_total, 0);
 	atomic_store(&conf.rec_count_checked, 0);
-	conf.byte_count_limit = conf.bandwidth;
 	uint64_t rec_count_estimate;
 
 	if (!get_object_count(&as, scan.ns, scan.set, node_names, n_node_names,
@@ -2337,13 +2036,7 @@ main(int32_t argc, char **argv)
 
 	inf("Namespace contains %" PRIu64 " record(s)", conf.rec_count_estimate);
 
-	if (conf.directory != NULL && !clean_directory(conf.directory,
-			conf.remove_files)) {
-		goto cleanup5;
-	}
-
-	if (conf.output_file != NULL && !clean_output_file(conf.output_file,
-			conf.remove_files)) {
+	if (! clean_output_file(conf.output_file, conf.remove_files)) {
 		goto cleanup5;
 	}
 
@@ -2380,11 +2073,9 @@ main(int32_t argc, char **argv)
 
 	void *fd_buf = NULL;
 
-	// backing up to a single backup file: open the file now and store the file descriptor in
-	// backup_args.shared_fd; it'll be shared by all backup threads
-	if (conf.output_file != NULL && !open_file(&backup_args.bytes,
-			conf.output_file, conf.scan->ns, 0, &backup_args.shared_fd,
-			&fd_buf)) {
+	// Open the output file now; all validation threads share it.
+	if (! open_file(&backup_args.bytes, conf.output_file, conf.scan->ns,
+			&backup_args.shared_fd, &fd_buf)) {
 		err("Error while opening shared output file");
 		goto cleanup7;
 	}
@@ -2493,8 +2184,7 @@ cleanup9:
 	}
 
 cleanup8:
-	if (conf.output_file != NULL && !close_file(&backup_args.shared_fd,
-			&fd_buf)) {
+	if (! close_file(&backup_args.shared_fd, &fd_buf)) {
 		err("Error while closing shared output file");
 		res = EXIT_FAILURE;
 	}
@@ -2598,13 +2288,10 @@ config_default(backup_config *conf)
 	conf->node_list = NULL;
 	conf->partition_str = NULL;
 	memset(&conf->filters_v, 0, sizeof(as_vector));
-	conf->directory = NULL;
 	conf->output_file = NULL;
 	conf->compact = false;
 	conf->parallel = DEFAULT_PARALLEL;
 	conf->machine = NULL;
-	conf->bandwidth = 0;
-	conf->file_limit = DEFAULT_FILE_LIMIT * 1024 * 1024;
 
 	conf->check_map_keys = true;
 	conf->cdt_depth_only = false;
