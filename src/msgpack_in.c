@@ -1188,7 +1188,8 @@ msgpack_sz_table(const uint8_t *buf, const uint8_t * const end, uint32_t *count,
 
 		buf += 4;
 
-		// As for lists, and doubling a count of 2^31 or more would wrap.
+		// Each pair takes at least 2 bytes. A larger count is corrupt, and
+		// doubling a count of 2^31 or more would wrap.
 		if (n > (uint32_t)(end - buf) / 2) {
 			return NULL;
 		}
@@ -1279,12 +1280,18 @@ msgpack_sz_internal(const uint8_t *buf, const uint8_t * const end,
 		uint32_t count, bool *has_nonstorage)
 {
 	for (uint32_t i = 0; i < count; i++) {
+		// Each element still to come takes at least a byte. Checking that
+		// before each element bounds the caller's count too, and keeps nested
+		// containers from adding up past 2^32. A failed compare can pass a
+		// NULL start.
+		if (buf == NULL || buf > end || count - i > (uint32_t)(end - buf)) {
+			cf_warning(AS_PARTICLE, "msgpack_sz_internal: invalid at i %u count %u", i, count);
+			return NULL;
+		}
+
 		buf = msgpack_sz_table(buf, end, &count, has_nonstorage);
 
-		// Each element still to come takes at least a byte. Checking that as
-		// counts are added keeps count from wrapping, however many containers
-		// claim more elements than the bytes left.
-		if (buf == NULL || buf > end || count - i - 1 > (uint32_t)(end - buf)) {
+		if (buf == NULL || buf > end) {
 			cf_warning(AS_PARTICLE, "msgpack_sz_internal: invalid at i %u count %u", i, count);
 			return NULL;
 		}
@@ -1532,6 +1539,13 @@ msgpack_cmp_parse(parse_meta *meta)
 		CMP_PARSE_BUF_CHECK(meta, 4);
 		meta->len = cf_swap_from_be32(*(uint32_t *)meta->buf);
 		meta->buf += 4;
+
+		// The sizer's bounds: each element takes at least a byte.
+		if (meta->len > (uint32_t)(meta->end - meta->buf)) {
+			meta->buf = NULL;
+			return;
+		}
+
 		meta->type = MSGPACK_TYPE_LIST;
 		cmp_parse_container(meta, 1);
 		return;
@@ -1543,13 +1557,25 @@ msgpack_cmp_parse(parse_meta *meta)
 		meta->type = MSGPACK_TYPE_MAP;
 		cmp_parse_container(meta, 2);
 		return;
-	case 0xdf: // map with 32 bit header
+	case 0xdf: { // map with 32 bit header
 		CMP_PARSE_BUF_CHECK(meta, 4);
-		meta->len = 2 * cf_swap_from_be32(*(uint32_t *)meta->buf);
+
+		uint32_t n = cf_swap_from_be32(*(uint32_t *)meta->buf);
+
 		meta->buf += 4;
+
+		// Each pair takes at least 2 bytes. A larger count is corrupt, and
+		// doubling a count of 2^31 or more would wrap.
+		if (n > (uint32_t)(meta->end - meta->buf) / 2) {
+			meta->buf = NULL;
+			return;
+		}
+
+		meta->len = 2 * n;
 		meta->type = MSGPACK_TYPE_MAP;
 		cmp_parse_container(meta, 2);
 		return;
+	}
 
 	case 0xd4: // fixext 1
 		meta->len = 1;
