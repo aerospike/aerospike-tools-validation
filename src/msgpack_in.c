@@ -1091,8 +1091,8 @@ msgpack_compactify(uint8_t *buf, uint32_t buf_sz, bool *was_modified)
 // Local helpers.
 //
 
-// Reads the type byte only when there is one: an empty string or blob has none,
-// and can end the buffer.
+// Callers pass a pointer, and this reads the type byte only when len isn't 0.
+// An empty string or blob has no type byte and can end the buffer.
 static inline msgpack_type
 bytes_internal_to_type(const uint8_t *data, uint32_t len)
 {

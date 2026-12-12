@@ -48,6 +48,19 @@ static const encoding EMPTY[] = {
 
 #define N_EMPTY (sizeof(EMPTY) / sizeof(EMPTY[0]))
 
+// The header of a 2-byte string or blob in every encoding.
+static const encoding LEN_2[] = {
+	{ "fixstr", { 0xa2 }, 1 },
+	{ "str 8", { 0xd9, 0x02 }, 2 },
+	{ "str 16", { 0xda, 0x00, 0x02 }, 3 },
+	{ "str 32", { 0xdb, 0x00, 0x00, 0x00, 0x02 }, 5 },
+	{ "bin 8", { 0xc4, 0x02 }, 2 },
+	{ "bin 16", { 0xc5, 0x00, 0x02 }, 3 },
+	{ "bin 32", { 0xc6, 0x00, 0x00, 0x00, 0x02 }, 5 }
+};
+
+#define N_LEN_2 (sizeof(LEN_2) / sizeof(LEN_2[0]))
+
 static uint32_t g_checks;
 static uint32_t g_failures;
 
@@ -77,7 +90,8 @@ heap_copy(const uint8_t *bytes, uint32_t sz)
 	return buf;
 }
 
-// Peeks, sizes and compares the value that ends the buffer, at offset off.
+// Peeks at and sizes the value at offset off, which ends the buffer, then
+// compares the whole buffer with an identical copy.
 static void
 check_at_end(const char *name, const uint8_t *bytes, uint32_t sz, uint32_t off)
 {
@@ -113,7 +127,8 @@ test_empty_bytes_at_end(void)
 		const encoding *e = &EMPTY[i];
 		char name[64];
 
-		// Alone, as the duplicate key check compares a map key.
+		// Alone, as the order check compares the last key of a key-ordered map
+		// cut short before its value.
 		snprintf(name, sizeof(name), "empty %s alone", e->name);
 		check_at_end(name, e->bytes, e->sz, 0);
 
@@ -134,6 +149,65 @@ test_empty_bytes_at_end(void)
 }
 
 
+// A non-empty string or blob takes its type from its first data byte, in every
+// header form: 3 is a string, 23 is GeoJSON and anything else is bytes. Each
+// value must equal the same value in every other form. Comparing with a fixed
+// value would pass with the wrong type, because the types sort as string <
+// bytes < GeoJSON, the same order as their type bytes.
+static void
+test_type_byte(void)
+{
+	static const struct {
+		uint8_t type;
+		msgpack_type want;
+	} TYPES[] = {
+		{ 3, MSGPACK_TYPE_STRING },
+		{ 4, MSGPACK_TYPE_BYTES },
+		{ 23, MSGPACK_TYPE_GEOJSON }
+	};
+
+	for (uint32_t t = 0; t < sizeof(TYPES) / sizeof(TYPES[0]); t++) {
+		uint8_t *bufs[N_LEN_2];
+		uint32_t szs[N_LEN_2];
+		char name[64];
+
+		for (uint32_t i = 0; i < N_LEN_2; i++) {
+			const encoding *e = &LEN_2[i];
+			uint8_t value[sizeof(e->bytes) + 2];
+
+			memcpy(value, e->bytes, e->sz);
+			value[e->sz] = TYPES[t].type;
+			value[e->sz + 1] = 'a';
+			szs[i] = e->sz + 2;
+			bufs[i] = heap_copy(value, szs[i]);
+
+			msgpack_in mp = { .buf = bufs[i], .buf_sz = szs[i] };
+
+			snprintf(name, sizeof(name), "%s with type byte %u", e->name,
+					(unsigned)TYPES[t].type);
+			expect(msgpack_peek_type(&mp) == TYPES[t].want, "peek type", name);
+			expect(msgpack_sz(&mp) == szs[i], "size", name);
+		}
+
+		for (uint32_t i = 0; i < N_LEN_2; i++) {
+			for (uint32_t j = 0; j < N_LEN_2; j++) {
+				msgpack_in mp0 = { .buf = bufs[i], .buf_sz = szs[i] };
+				msgpack_in mp1 = { .buf = bufs[j], .buf_sz = szs[j] };
+
+				snprintf(name, sizeof(name), "%s and %s with type byte %u",
+						LEN_2[i].name, LEN_2[j].name, (unsigned)TYPES[t].type);
+				expect(msgpack_cmp(&mp0, &mp1) == MSGPACK_CMP_EQUAL, "compare",
+						name);
+			}
+		}
+
+		for (uint32_t i = 0; i < N_LEN_2; i++) {
+			free(bufs[i]);
+		}
+	}
+}
+
+
 //==========================================================
 // Main.
 //
@@ -142,6 +216,7 @@ int
 main(void)
 {
 	test_empty_bytes_at_end();
+	test_type_byte();
 
 	printf("test_msgpack_in: %u checks, %u failures\n", g_checks, g_failures);
 
