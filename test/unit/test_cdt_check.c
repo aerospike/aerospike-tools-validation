@@ -316,9 +316,10 @@ test_count_exact_fit(void)
 
 
 // A compare that fails partway through an element: msgpack_cmp() must not go
-// on to size the rest from the NULL position the failed parse leaves. Each
-// ends in a map claiming 2^31 pairs, inside a later element of an ordered list
-// and in a later key of a key-ordered map.
+// on to size the rest from the NULL position the failed parse leaves. The
+// first two end in a map claiming 2^31 pairs, inside a later element of an
+// ordered list and in a later key of a key-ordered map. The last two, a later
+// element or key cut short, crashed asvalidation 2.4.0.
 static void
 test_failed_compare(void)
 {
@@ -331,9 +332,22 @@ test_failed_compare(void)
 		0x81, 0xc7, 0x00, 0x01, 0xdf, 0x80, 0x00, 0x00, 0x00, 0x01, 0x01
 	};
 
+	static const uint8_t olist_short[] = {
+		0x93, 0xc7, 0x00, 0x01, 0x93, 0x01, 0x01, 0x01, 0x93, 0x01, 0xd9, 0x05,
+		0x61
+	};
+	static const uint8_t kmap_short[] = {
+		0x83, 0xc7, 0x00, 0x01, 0xc0, 0x93, 0x01, 0x01, 0x01, 0x01, 0x93, 0x01,
+		0xcd, 0x01
+	};
+
 	check("ordered list, failed compare", olist, sizeof(olist),
 			(expected){ .cf_corrupt = 1 });
 	check("k-ordered map, failed compare", kmap, sizeof(kmap),
+			(expected){ .cf_corrupt = 1 });
+	check("ordered list, element cut short", olist_short, sizeof(olist_short),
+			(expected){ .cf_corrupt = 1 });
+	check("k-ordered map, key cut short", kmap_short, sizeof(kmap_short),
 			(expected){ .cf_corrupt = 1 });
 }
 
