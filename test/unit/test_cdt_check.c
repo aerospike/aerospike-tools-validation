@@ -33,6 +33,7 @@ typedef struct expected_s {
 	bool need_fix;
 	uint64_t nf_order;
 	uint64_t cf_dupkey;
+	uint64_t cf_corrupt;
 } expected;
 
 static uint32_t g_checks;
@@ -58,16 +59,18 @@ check(const char *name, const uint8_t *bytes, uint32_t sz, expected want)
 	bool need_fix = cdt_need_fix(buf, sz, &cf, &bc);
 	uint64_t nf_order = bc.cdt_list.nf_order + bc.cdt_map.nf_order;
 	uint64_t cf_dupkey = bc.cdt_map.cf_dupkey;
+	uint64_t cf_corrupt = bc.cdt_list.cf_corrupt + bc.cdt_map.cf_corrupt;
 
 	g_checks++;
 
 	if (need_fix != want.need_fix || nf_order != want.nf_order ||
-			cf_dupkey != want.cf_dupkey) {
+			cf_dupkey != want.cf_dupkey || cf_corrupt != want.cf_corrupt) {
 		g_failures++;
-		fprintf(stderr, "FAIL %s: need_fix %d order %lu dupkey %lu, want %d %lu %lu\n",
-				name, need_fix, (unsigned long)nf_order,
-				(unsigned long)cf_dupkey, want.need_fix,
-				(unsigned long)want.nf_order, (unsigned long)want.cf_dupkey);
+		fprintf(stderr, "FAIL %s: need_fix %d order %lu dupkey %lu corrupt %lu, "
+				"want %d %lu %lu %lu\n", name, need_fix, (unsigned long)nf_order,
+				(unsigned long)cf_dupkey, (unsigned long)cf_corrupt,
+				want.need_fix, (unsigned long)want.nf_order,
+				(unsigned long)want.cf_dupkey, (unsigned long)want.cf_corrupt);
 	}
 
 	free(buf);
@@ -160,6 +163,51 @@ test_order_violation_position(void)
 }
 
 
+// Map headers claiming 2^31 pairs or more, over a few real elements. Doubling
+// the count wrapped: 2^31 became 0 and 2^31 + 1 became 2, so the checks walked
+// the wrong number of elements. Each is corrupt, at the top level or nested.
+static void
+test_header_count_wrap(void)
+{
+	static const uint32_t counts[] = { 0x80000000, 0x80000001, 0xffffffff };
+
+	for (uint32_t i = 0; i < sizeof(counts) / sizeof(counts[0]); i++) {
+		uint8_t c0 = (uint8_t)(counts[i] >> 24);
+		uint8_t c1 = (uint8_t)(counts[i] >> 16);
+		uint8_t c2 = (uint8_t)(counts[i] >> 8);
+		uint8_t c3 = (uint8_t)counts[i];
+		char name[64];
+
+		const uint8_t map[] = { 0xdf, c0, c1, c2, c3, 0x01, 0x01, 0x02, 0x02 };
+
+		snprintf(name, sizeof(name), "map with %u pairs claimed", counts[i]);
+		check(name, map, sizeof(map), (expected){ .cf_corrupt = 1 });
+
+		// The first pair marks the map key-ordered.
+		const uint8_t kmap[] = {
+			0xdf, c0, c1, c2, c3, 0xc7, 0x00, 0x01, 0xc0, 0x01, 0x01, 0x02, 0x02
+		};
+
+		snprintf(name, sizeof(name), "k-ordered map with %u pairs claimed",
+				counts[i]);
+		check(name, kmap, sizeof(kmap), (expected){ .cf_corrupt = 1 });
+
+		const uint8_t in_list[] = { 0x92, 0xdf, c0, c1, c2, c3, 0x01, 0x01 };
+
+		snprintf(name, sizeof(name), "list holding a map with %u pairs claimed",
+				counts[i]);
+		check(name, in_list, sizeof(in_list), (expected){ .cf_corrupt = 1 });
+
+		const uint8_t list_in_list[] = { 0x92, 0xdd, c0, c1, c2, c3, 0x01, 0x01 };
+
+		snprintf(name, sizeof(name), "list holding a list of %u claimed",
+				counts[i]);
+		check(name, list_in_list, sizeof(list_in_list),
+				(expected){ .cf_corrupt = 1 });
+	}
+}
+
+
 //==========================================================
 // Main.
 //
@@ -169,6 +217,7 @@ main(void)
 {
 	test_integers_near_start();
 	test_order_violation_position();
+	test_header_count_wrap();
 
 	printf("test_cdt_check: %u checks, %u failures\n", g_checks, g_failures);
 

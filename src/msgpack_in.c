@@ -1163,17 +1163,39 @@ msgpack_sz_table(const uint8_t *buf, const uint8_t * const end, uint32_t *count,
 		return buf + 2;
 	case 0xdd: { // list with 32 bit header
 		SZ_PARSE_BUF_CHECK(buf, end, 4);
-		*count += cf_swap_from_be32(*(uint32_t *)buf);
-		return buf + 4;
+
+		uint32_t n = cf_swap_from_be32(*(uint32_t *)buf);
+
+		buf += 4;
+
+		// Each element takes at least a byte. A larger count is corrupt, and
+		// adding it could wrap count.
+		if (n > (uint32_t)(end - buf)) {
+			return NULL;
+		}
+
+		*count += n;
+		return buf;
 	}
 	case 0xde: // map with 16 bit header
 		SZ_PARSE_BUF_CHECK(buf, end, 2);
 		*count += 2 * cf_swap_from_be16(*(uint16_t *)buf);
 		return buf + 2;
-	case 0xdf: // map with 32 bit header
+	case 0xdf: { // map with 32 bit header
 		SZ_PARSE_BUF_CHECK(buf, end, 4);
-		*count += 2 * cf_swap_from_be32(*(uint32_t *)buf);
-		return buf + 4;
+
+		uint32_t n = cf_swap_from_be32(*(uint32_t *)buf);
+
+		buf += 4;
+
+		// As for lists, and doubling a count of 2^31 or more would wrap.
+		if (n > (uint32_t)(end - buf) / 2) {
+			return NULL;
+		}
+
+		*count += 2 * n;
+		return buf;
+	}
 
 	case 0xd4: // fixext 1
 		SZ_PARSE_BUF_CHECK(buf, end, 1);
@@ -1259,7 +1281,10 @@ msgpack_sz_internal(const uint8_t *buf, const uint8_t * const end,
 	for (uint32_t i = 0; i < count; i++) {
 		buf = msgpack_sz_table(buf, end, &count, has_nonstorage);
 
-		if (buf > end || buf == NULL) {
+		// Each element still to come takes at least a byte. Checking that as
+		// counts are added keeps count from wrapping, however many containers
+		// claim more elements than the bytes left.
+		if (buf == NULL || buf > end || count - i - 1 > (uint32_t)(end - buf)) {
 			cf_warning(AS_PARTICLE, "msgpack_sz_internal: invalid at i %u count %u", i, count);
 			return NULL;
 		}

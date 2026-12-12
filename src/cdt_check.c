@@ -111,7 +111,10 @@ cdt_map_need_fix(const uint8_t *buf, uint32_t sz, cdt_fix *cf, cdt_stats *st)
 
 	uint32_t ele_count;
 
-	if (! msgpack_get_map_ele_count(&mp, &ele_count)) {
+	// Each pair takes at least 2 bytes. A larger count is corrupt, and the
+	// doubled counts below would wrap at 2^31 pairs.
+	if (! msgpack_get_map_ele_count(&mp, &ele_count) ||
+			ele_count > (sz - mp.offset) / 2) {
 		cf->need_log = true;
 		atomic_incr(&st->cannot_fix);
 		atomic_incr(&st->cf_corrupt);
