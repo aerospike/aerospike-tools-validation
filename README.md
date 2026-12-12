@@ -2,8 +2,8 @@
 
 This tool scans all records in a namespace and validates bins with Collection Data
 Type (CDT) values (List and Map bins), optionally attempting to repair any damage detected.
-Records with unrecoverable CDT errors are written to output if an output file is
-specified. Records without CDTs or detected errors are ignored.
+Records with unrecoverable CDT errors are written to the output file (`-o`, required).
+Records without CDTs or detected errors are ignored.
 
 It also finds list and map bins nested deeper than Aerospike Database 8.2
 accepts (64 levels), and data that Aerospike Database 8.2.1 refuses as a
@@ -61,7 +61,7 @@ A minimal set of options to run this tool.
 |--fail-on-vector | Exit with code 4 if any bin is a malformed vector or a list or map holds vector bytes. With `--vector-fix`, only those left unfixed count. Exit code 3 from `--fail-on-cdt-depth` takes precedence.|
 | -n | Namespace |
 | -o | Output File Name |
-| `-o` or `--options` or `--help` or `-Z` or `--usage` | Get a comprehensive list of options for tool |
+| `-Z` or `--usage` | Get a comprehensive list of options for tool |
 
 ## Descriptions of possible corruption reasons
 |Reason|Description|Disposition|
@@ -162,8 +162,12 @@ Default number of partitions to scan: 0 to 4095: all partitions.
 | `-r` or `--remove-files` | - | Remove an existing output file. By default, `asvalidation` refuses to overwrite one. |
 
 `-d`/`--directory`, `-F`/`--file-limit` and `-N`/`--nice` were removed in
-asvalidation 3.0, and passing one exits with code 1. Write the output to one
-file with `-o`, and limit the scan with `--records-per-second`.
+asvalidation 3.0, and so were the `directory`, `file-limit`, `bandwidth` and
+`no-bins` keys of the `asvalidation` config section. Passing one of these
+options, or reading a config file that sets one of these keys, exits with
+code 1. Write the output to one file with `-o`. To limit the load, use
+`--records-per-second`. It limits each server, so scans that run in parallel
+add up.
 
 ### TLS options
 
@@ -190,7 +194,7 @@ file with `-o`, and limit the scan with `--records-per-second`.
 |--------|---------|------------|
 | `-v` or `--verbose` | disabled | Output considerably more information about the running validation. |
 | `-m` or `--machine PATH` | - | Output machine-readable status updates to the given path, typically a FIFO. |
-| `-L` or `--records-per-second RPS` | 0 | Available only for Aerospike Database 4.7 and later.<br /><br />Limit total returned records per second (RPS). If `RPS` is zero (the default), a records-per-second limit is not applied. |
+| `-L` or `--records-per-second RPS` | 0 | Available only for Aerospike Database 4.7 and later.<br /><br />Limit the records per second (RPS) that each server returns. If `RPS` is zero (the default), a records-per-second limit is not applied. |
 | -V or --version | - | Print ASVALIDATION version information. |
 | -C or --compact | disabled | Do not apply base-64 encoding to BLOBs; results in smaller output files. |
 

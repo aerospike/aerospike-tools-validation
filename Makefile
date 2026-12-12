@@ -188,8 +188,8 @@ $(DIR_OBJ)/%.o: $(DIR_SRC)/%.c | $(DIR_OBJ)
 
 $(DIR_OBJ)/backup.o: CFLAGS += -DTOOL_VERSION=\"$(VERSION)\"
 
-test: $(TESTS)
-	@for t in $(TESTS) $(DIR_TEST)/test_version.sh $(DIR_TEST)/test_makefile.sh; do $$t || exit 1; done
+test: all $(TESTS)
+	@for t in $(TESTS) $(DIR_TEST)/test_version.sh $(DIR_TEST)/test_makefile.sh $(DIR_TEST)/test_options.sh; do $$t || exit 1; done
 
 $(DIR_TEST_BIN):
 	mkdir -p $(DIR_TEST_BIN)

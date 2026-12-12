@@ -148,8 +148,6 @@ typedef struct {
 	backup_config* conf;                ///< The global backup configuration and stats.
 	char node_name[AS_NODE_NAME_SIZE];  ///< The node ID of the cluster node to be backed up.
 	FILE* shared_fd;                    ///< The output file, shared by all threads.
-	uint64_t bytes;                     ///< The number of bytes that were written when open_file()
-	                                    ///  created the output file (version header, meta data).
 
 	as_partition_filter filter; // partition ranges/digest to be backed up
 	bool use_partition_filter;

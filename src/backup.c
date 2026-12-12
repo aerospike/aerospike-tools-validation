@@ -51,9 +51,9 @@ static bool parse_digest(const char* str, as_partition_filter* filter);
 static bool parse_partition_list(char* partition_str, as_vector* filters_v);
 
 ///
-/// Closes a backup file and frees the associated I/O buffer.
+/// Closes the output file and frees the associated I/O buffer.
 ///
-/// @param fd      The file descriptor of the backup file to be closed.
+/// @param fd      The file descriptor of the output file.
 /// @param fd_buf  The I/O buffer that was allocated for the file descriptor.
 ///
 static bool
@@ -115,8 +115,6 @@ close_file(FILE **fd, void **fd_buf)
 ///   - Allocates an I/O buffer for it.
 ///   - Writes the version header and meta data (e.g., the namespace) to the output file.
 ///
-/// @param bytes       The number of bytes written to the new output file (version header, meta
-///                    data).
 /// @param file_path   The path of the output file to be created, or "-" for stdout.
 /// @param ns          The namespace that is being validated.
 /// @param fd          The file descriptor of the created output file.
@@ -125,8 +123,7 @@ close_file(FILE **fd, void **fd_buf)
 /// @result            `true`, if successful.
 ///
 static bool
-open_file(uint64_t *bytes, const char *file_path, const char *ns, FILE **fd,
-		void **fd_buf)
+open_file(const char *file_path, const char *ns, FILE **fd, void **fd_buf)
 {
 	if (verbose) {
 		ver("Opening output file %s", file_path);
@@ -167,13 +164,15 @@ open_file(uint64_t *bytes, const char *file_path, const char *ns, FILE **fd,
 	*fd_buf = safe_malloc(IO_BUF_SIZE);
 	setbuffer(*fd, *fd_buf, IO_BUF_SIZE);
 
-	if (fprintf_bytes(bytes, *fd, "Validation Version " VERSION_1_1 "\n") < 0) {
+	uint64_t bytes = 0;
+
+	if (fprintf_bytes(&bytes, *fd, "Validation Version " VERSION_1_1 "\n") < 0) {
 		err_code("Error while writing header to output file %s", file_path);
 		close_file(fd, fd_buf);
 		return false;
 	}
 
-	if (fprintf_bytes(bytes, *fd, META_PREFIX META_NAMESPACE " %s\n", escape(ns)) < 0) {
+	if (fprintf_bytes(&bytes, *fd, META_PREFIX META_NAMESPACE " %s\n", escape(ns)) < 0) {
 		err_code("Error while writing meta data to output file %s", file_path);
 		close_file(fd, fd_buf);
 		return false;
@@ -230,7 +229,7 @@ scan_record(per_node_context *pnc, const as_val *val)
 		return true;
 	}
 
-	// The threads share the output file: one at a time writes.
+	// The threads share the output file, so they write one at a time.
 	safe_lock();
 
 	uint64_t bytes = 0;
@@ -248,7 +247,7 @@ scan_record(per_node_context *pnc, const as_val *val)
 	atomic_incr(&pnc->conf->rec_count_total);
 
 	pnc->byte_count_node += bytes;
-	atomic_add(&pnc->conf->byte_count_total, (int64_t)bytes);
+	atomic_add(&pnc->conf->byte_count_total, bytes);
 
 	return true;
 }
@@ -368,23 +367,10 @@ backup_thread_func(void *cont)
 				err("Error while running node scan for %s - code %d: %s at %s:%d", pnc.node_name,
 						ae.code, ae.message, ae.file, ae.line);
 			}
-
-			goto job_done;
 		}
 
-		// The callback logged why it stopped the scan.
-		if (pnc.failed) {
-			goto job_done;
-		}
-
-		inf("Completed validation for node %s, records: %" PRIu64 ", size: %" PRIu64 " "
-				"(~%" PRIu64 " B/rec)", pnc.node_name, pnc.rec_count_node,
-				pnc.byte_count_node,
-				pnc.rec_count_node == 0 ? 0 : pnc.byte_count_node / pnc.rec_count_node);
-
-	job_done:
 		// The callback stopped the scan on an error or an interrupt, which
-		// ends the run.
+		// ends the run. It logged why.
 		if (pnc.failed) {
 			break;
 		}
@@ -393,7 +379,13 @@ backup_thread_func(void *cont)
 		// the other nodes are still checked.
 		if (status != AEROSPIKE_OK) {
 			scan_failed = true;
+			continue;
 		}
+
+		inf("Completed validation for node %s, records: %" PRIu64 ", size: %" PRIu64 " "
+				"(~%" PRIu64 " B/rec)", pnc.node_name, pnc.rec_count_node,
+				pnc.byte_count_node,
+				pnc.rec_count_node == 0 ? 0 : pnc.byte_count_node / pnc.rec_count_node);
 	}
 
 	if (! finished) {
@@ -477,11 +469,7 @@ counter_thread_func(void *cont)
 			}
 		}
 
-		safe_lock();
-		bool tmp_stop = stop;
-		safe_unlock();
-
-		if (tmp_stop) {
+		if (stop) {
 			break;
 		}
 	}
@@ -594,9 +582,9 @@ counter_thread_func(void *cont)
 }
 
 ///
-/// Tests whether the given backup file exists.
+/// Tests whether the given output file exists.
 ///
-/// @param file_path  The path of the backup file.
+/// @param file_path  The path of the output file.
 /// @param clear      What to do, if the file already exists. `true` to remove it, `false` to report
 ///                   back an error.
 ///
@@ -1269,11 +1257,10 @@ usage(const char *name)
 	fprintf(stderr, "------------------------------------------------------------------------------");
 	fprintf(stderr, "\n");
 	fprintf(stderr, " -V, --version        Print ASVALIDATION version information.\n");
-	fprintf(stderr, " -O, --options        Print command-line options message.\n");
 	fprintf(stderr, " -Z, --usage          Display this message.\n\n");
 	fprintf(stderr, " -v, --verbose        Enable verbose output. Default: disabled\n");
 	fprintf(stderr, " -r, --remove-files\n");
-	fprintf(stderr, "                      Remove existing output file (-o) or files (-d).\n");
+	fprintf(stderr, "                      Remove an existing output file.\n");
 	fprintf(stderr, "                      NOT allowed in configuration file\n");
 
 	fprintf(stderr, " --cdt-fix-ordered-list-unique\n");
@@ -1513,15 +1500,19 @@ main(int32_t argc, char **argv)
 		{ "services-alternate", no_argument, NULL, 'S' },
 		{ "namespace", required_argument, NULL, 'n' },
 		{ "set", required_argument, NULL, 's' },
-		{ "directory", required_argument, NULL, 'd' },   // removed; says what to use
 		{ "output-file", required_argument, NULL, 'o' },
-		{ "file-limit", required_argument, NULL, 'F' },  // removed; says what to use
 		{ "remove-files", no_argument, NULL, 'r' },
 		{ "partition-list", required_argument, NULL, 'X' },
 		{ "node-list", required_argument, NULL, 'l' },
 		{ "records-per-second", required_argument, NULL, 'L' },
 		{ "machine", required_argument, NULL, 'm' },
-		{ "nice", required_argument, NULL, 'N' },        // removed; says what to use
+
+		// Removed in 3.0. Their handlers exit with an error that names the
+		// replacement. The argument is optional, so that the error shows
+		// without one too.
+		{ "directory", optional_argument, NULL, 'd' },
+		{ "file-limit", optional_argument, NULL, 'F' },
+		{ "nice", optional_argument, NULL, 'N' },
 		{ NULL, 0, NULL, 0 }
 	};
 
@@ -1548,7 +1539,7 @@ main(int32_t argc, char **argv)
 
 	int32_t opt;
 	uint64_t tmp;
-	const char *optstring = "-h:Sp:A:U:P::n:s:d:o:F:rvCB:w:l:m:N:VZL:X:";
+	const char *optstring = "-h:Sp:A:U:P::n:s:d::o:F::rvCB:w:l:m:N::VZL:X:";
 
 	// option string should start with '-' to avoid argv permutation
 	// we need same argv sequence in third check to support space separated optional argument value
@@ -1863,6 +1854,15 @@ main(int32_t argc, char **argv)
 		goto cleanup1;
 	}
 
+	struct stat out_st;
+
+	if (strcmp(conf.output_file, "-") != 0 &&
+			stat(conf.output_file, &out_st) == 0 && S_ISDIR(out_st.st_mode)) {
+		err("%s is a directory. -o takes a file path, such as %s/out.asb.",
+				conf.output_file, conf.output_file);
+		goto cleanup1;
+	}
+
 	if (conf.cdt_depth_only && conf.cdt_fix) {
 		err("Invalid options: --cdt-check-depth-only is mutually exclusive with "
 				"--cdt-fix-ordered-list-unique.");
@@ -2063,7 +2063,6 @@ main(int32_t argc, char **argv)
 	backup_thread_args backup_args;
 	backup_args.conf = &conf;
 	backup_args.shared_fd = NULL;
-	backup_args.bytes = 0;
 	cf_queue *job_queue = cf_queue_create(sizeof (backup_thread_args), true);
 
 	if (job_queue == NULL) {
@@ -2074,8 +2073,8 @@ main(int32_t argc, char **argv)
 	void *fd_buf = NULL;
 
 	// Open the output file now; all validation threads share it.
-	if (! open_file(&backup_args.bytes, conf.output_file, conf.scan->ns,
-			&backup_args.shared_fd, &fd_buf)) {
+	if (! open_file(conf.output_file, conf.scan->ns, &backup_args.shared_fd,
+			&fd_buf)) {
 		err("Error while opening shared output file");
 		goto cleanup7;
 	}

@@ -56,6 +56,10 @@
 //
 char *DEFAULTPASSWORD = "SomeDefaultRandomPassword";
 
+// A config file set a key that asvalidation 3.0 removed. That stops the run
+// even from an include directory, which skips files with other errors.
+static bool removed_key = false;
+
 //=========================================================
 // Forward Declarations.
 //
@@ -108,8 +112,12 @@ config_from_file(void *c, const char *instance, const char *fname, int level)
 	toml_free(conftab);
 
 	if (! status) {
-		fprintf(stderr, "Parse error `%s` in file [%d:%s]\n", errbuf, level,
-				fname);
+		if (errbuf[0] != '\0') {
+			fprintf(stderr, "Error in config file [%d:%s]: %s\n", level, fname,
+					errbuf);
+		} else {
+			fprintf(stderr, "Error in config file [%d:%s]\n", level, fname);
+		}
 	}
 	return status;
 }
@@ -285,13 +293,13 @@ config_backup_cluster(toml_table_t *conftab, backup_config *c, const char *insta
 			status = config_str(curtab, name, (void*)&c->tls.cert_blacklist);
 
 		} else {
-			snprintf(errbuf, ERR_BUF_SIZE, "Unknown parameter `%s` in `%s` section.\n", name,
+			snprintf(errbuf, ERR_BUF_SIZE, "Unknown parameter `%s` in `%s` section.", name,
 					cluster);
 			return false;
 		}
 
 		if (! status) {
-			snprintf(errbuf, ERR_BUF_SIZE, "Invalid parameter value for `%s` in `%s` section.\n",
+			snprintf(errbuf, ERR_BUF_SIZE, "Invalid parameter value for `%s` in `%s` section.",
 					name, cluster);
 			return false;
 		}
@@ -325,12 +333,22 @@ config_from_dir(void *c, const char *instance, char *dirname, int level)
 
 		if (S_ISDIR(statbuf.st_mode)) {
 			if (! config_from_dir(c, instance, path, level)) {
+				if (removed_key) {
+					closedir(dp);
+					return false;
+				}
+
 				// ignore file loading error inside include directory
 				fprintf(stderr, "Skipped .....\n");
 			}
 
 		} else if (S_ISREG(statbuf.st_mode)) {
 			if (! config_from_file(c, instance, path, level)) {
+				if (removed_key) {
+					closedir(dp);
+					return false;
+				}
+
 				// ignore file loading error inside include directory
 				fprintf(stderr, "Skipped .....\n");
 			}
@@ -421,7 +439,7 @@ static bool
 config_backup(toml_table_t *conftab, backup_config *c, const char *instance,
 		char errbuf[])
 {
-	// Defaults to "asbackup" section in case present.
+	// Defaults to the "asvalidation" section.
 	toml_table_t *curtab = toml_table_in(conftab, "asvalidation");
 
 	char asbackup[256] = {"asvalidation"};
@@ -500,28 +518,31 @@ config_backup(toml_table_t *conftab, backup_config *c, const char *instance,
 			snprintf(errbuf, ERR_BUF_SIZE, "`%s` in `%s` section was removed in "
 					"asvalidation 3.0. Write the output to one file with "
 					"`output-file`.", name, asbackup);
+			removed_key = true;
 			return false;
 
 		} else if (! strcasecmp("bandwidth", name)) {
 			snprintf(errbuf, ERR_BUF_SIZE, "`%s` in `%s` section was removed in "
 					"asvalidation 3.0. Limit the scan with `records-per-second`.",
 					name, asbackup);
+			removed_key = true;
 			return false;
 
 		} else if (! strcasecmp("no-bins", name)) {
 			snprintf(errbuf, ERR_BUF_SIZE, "`%s` in `%s` section was removed in "
-					"asvalidation 3.0: a scan without bins checks nothing.", name,
-					asbackup);
+					"asvalidation 3.0, because a scan without bins checks nothing.",
+					name, asbackup);
+			removed_key = true;
 			return false;
 
 		} else {
-			fprintf(stderr, "Unknown parameter `%s` in `%s` section\n", name,
-					asbackup);
+			snprintf(errbuf, ERR_BUF_SIZE, "Unknown parameter `%s` in `%s` section.",
+					name, asbackup);
 			return false;
 		}
 
 		if (! status) {
-			snprintf(errbuf, ERR_BUF_SIZE, "Invalid parameter value for `%s` in `%s` section\n",
+			snprintf(errbuf, ERR_BUF_SIZE, "Invalid parameter value for `%s` in `%s` section.",
 					name, asbackup);
 			return false;
 		}
