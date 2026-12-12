@@ -325,8 +325,8 @@ config_from_dir(void *c, const char *instance, char *dirname, int level)
 			continue;
 		}
 
-		char path[strlen(dirname) + 1 + strlen(entry->d_name)];
-		sprintf(path, "%s/%s", dirname, entry->d_name);
+		char path[strlen(dirname) + 1 + strlen(entry->d_name) + 1];
+		snprintf(path, sizeof(path), "%s/%s", dirname, entry->d_name);
 
 		struct stat statbuf;
 		lstat(path, &statbuf);
