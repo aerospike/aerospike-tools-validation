@@ -2,7 +2,7 @@ name: Tests
 
 on:
   push:
-    branches: [ master, release-3.0.0 ]
+    branches: [ master, "release-*" ]
   pull_request:
 
 permissions:
