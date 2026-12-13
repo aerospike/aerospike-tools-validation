@@ -65,8 +65,9 @@ jobs:
         working-directory: main
 
   e2e:
-    name: e2e (server 5.7, 7.2, 8.0, 8.1, 8.2.0 and 8.2.1)
+    name: e2e (server 5.7, 7.0, 7.2, 8.0, 8.1, 8.2.0 and 8.2.1)
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1

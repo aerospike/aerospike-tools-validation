@@ -335,9 +335,11 @@ To run the unit tests (no server needed):
 
     make test
 
-To run the end-to-end tests, which start Aerospike CE 8.1 and 8.2.0 containers
-for the depth checks, and CE 8.2.0, 8.1, 8.0 and 5.7 containers for the vector
-checks (needs Docker and python3):
+To run the end-to-end tests (needs Docker and python3), which start Aerospike
+5.7, 7.2, 8.0, 8.1, 8.2.0 and 8.2.1 containers for the depth checks, and the same
+plus 7.0 for the vector checks. 8.2.1 runs from the Enterprise image, since no
+CE image of 8.2.1 is published yet, as a single node on its bundled evaluation
+feature key. The other servers run from the CE images.
 
     make e2e
 
