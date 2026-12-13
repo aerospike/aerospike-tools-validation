@@ -115,7 +115,7 @@ You should probably run asvalidation first in validation mode to see the kinds o
 | Option | Default | Description|
 |--------|---------|------------|
 | `-n NAMESPACE` or `--namespace NAMESPACE` | - | Namespace to validate. **Mandatory.** |
-| `-s SET` or `--set SET` | All sets | The set to validate. |
+| `-s SETS` or `--set SETS` | All sets | The sets to validate, as a comma-separated list. |
 | `-B  BIN1,BIN2,...` or `--bin-list BIN1,BIN2,...` | All bins | The bins to validate. |
 | `--max-records N` | All records | Check at most about `N` records in all, to sample the data before a full run. The cap is divided among the scans, then among the nodes, so a run can check fewer. Works with `-X`, `-l` and the fix options; a fix run fixes only the records it checks. |
 
@@ -275,7 +275,7 @@ Language blob bins: Java 1, C# 0, Python 0, Ruby 0, PHP 0, Erlang 0
 
 * While the scan runs, the bar shows the records checked, the percent of the
   records expected, the rate, and the time left. The records expected come from
-  the servers' object counts: the namespace's, or the set's with `-s`, the
+  the servers' object counts: the namespace's, or the listed sets' with `-s`, the
   listed nodes' with `-l`, the share of the partitions with `-X`, and at most
   `--max-records`.
 * Records with findings are the report's lines. The CDT counts are per bin,

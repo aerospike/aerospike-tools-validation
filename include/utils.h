@@ -58,9 +58,9 @@ typedef struct {
 /// The callback context passed to get_info() when parsing the set object count.
 ///
 typedef struct {
-	const char *ns;     ///< The namespace in which we are interested.
-	const char *set;    ///< The set in which we are interested.
-	uint64_t count;     ///< The object count;
+	const char *ns;          ///< The namespace in which we are interested.
+	const as_vector *sets;   ///< The sets in which we are interested.
+	uint64_t count;          ///< The object count;
 } set_count_context;
 
 ///
@@ -107,6 +107,10 @@ extern bool format_date_time(int64_t nanos, char *buffer, size_t size);
 extern char *trim_string(char *str);
 extern void split_string(char *str, char split, bool trim, as_vector *vec);
 extern bool parse_rack_ids(const char *str, as_config *as_conf);
+extern bool parse_set_list(const char *str, as_vector *sets);
+extern bool set_list_has(const as_vector *sets, const char *set);
+extern void format_set_list(const as_vector *sets, char *buf, size_t size);
+extern struct as_exp *set_filter_exp(const as_vector *sets);
 extern void set_default_tls_name(as_config *as_conf, const char *tls_name);
 extern void format_eta(int32_t seconds, char *buffer, size_t size);
 extern void get_node_names(as_cluster *clust, node_spec *node_specs, uint32_t n_node_specs,

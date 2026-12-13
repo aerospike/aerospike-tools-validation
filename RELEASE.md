@@ -24,3 +24,4 @@ See [UPGRADING.md](https://github.com/aerospike/aerospike-tools-validation/blob/
 * [TOOLS-4744] - (ASVALIDATION) A list or map bin holding a corrupt extension-type element or key could crash the scan. A list or map bin whose header is cut short is now reported as Corrupted; it was skipped.
 * [TOOLS-4741] - (ASVALIDATION) A list or map whose header claims more elements than its bytes can hold is now reported as Corrupted. A map count of 2^31 or more wrapped, and the map was checked against the wrong number of elements.
 * [TOOLS-4742] - (ASVALIDATION) Don't read one byte past the end of a list or map bin that ends in an empty string or blob.
+* [TOOLS-4743] - (ASVALIDATION) `-s` and the `set` config key take a comma-separated list of sets, as the documentation says. 2.4.0 looked for one set named by the whole list. A set name longer than 63 characters is now refused; it was cut short.

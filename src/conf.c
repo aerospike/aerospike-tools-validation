@@ -484,11 +484,10 @@ config_backup(toml_table_t *conftab, backup_config *c, const char *instance,
 			}
 
 		} else if (! strcasecmp("set", name)) {
-
 			status = config_str(curtab, name, (void*)&s);
 			if (status) {
-				as_strncpy(c->scan->set, s, AS_SET_MAX_SIZE);
-				free(s);
+				cf_free(c->set_list);
+				c->set_list = s;
 			}
 
 		} else if (! strcasecmp("output-file", name)) {

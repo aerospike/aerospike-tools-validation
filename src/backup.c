@@ -22,6 +22,8 @@
 #include <stdbool.h>
 #include <sys/ioctl.h>
 
+#include <aerospike/as_exp.h>
+
 #include <backup.h>
 #include <conf.h>
 #include <report.h>
@@ -1057,7 +1059,7 @@ set_count_callback(void *context_, const char *key_, const char *value_)
 		}
 
 		if ((strcmp(key, "set_name") == 0 || strcmp(key, "set") == 0) &&
-				strcmp(value, context->set) != 0) {
+				! set_list_has(context->sets, value)) {
 			match = false;
 		}
 
@@ -1090,7 +1092,7 @@ cleanup0:
 ///
 /// @param as            The Aerospike client instance.
 /// @param namespace     The namespace that we are interested in.
-/// @param set           The set that we are interested in.
+/// @param sets          The sets that we are interested in, or none for all.
 /// @param node_names    The array of node IDs of the cluster nodes to be queried.
 /// @param n_node_names  The number of elements in the node ID array.
 /// @param obj_count     The number of objects.
@@ -1098,7 +1100,7 @@ cleanup0:
 /// @result              `true`, if successful.
 ///
 static bool
-get_object_count(aerospike *as, const char *namespace, const char *set,
+get_object_count(aerospike *as, const char *namespace, const as_vector *sets,
 		char (*node_names)[][AS_NODE_NAME_SIZE], uint32_t n_node_names,
 		uint64_t *obj_count)
 {
@@ -1135,10 +1137,10 @@ get_object_count(aerospike *as, const char *namespace, const char *set,
 
 		uint64_t count;
 
-		if (set[0] == 0) {
+		if (sets->size == 0) {
 			count =  ns_context.count;
 		} else {
-			set_count_context set_context = { namespace, set, 0 };
+			set_count_context set_context = { namespace, sets, 0 };
 
 			if (! get_info(as, "sets", (*node_names)[i], &set_context,
 					set_count_callback, false)) {
@@ -1402,8 +1404,8 @@ usage(const char *name)
 	fprintf(stderr, "[asvalidation]\n");
 	fprintf(stderr, "  -n, --namespace <namespace>\n");
 	fprintf(stderr, "                      The namespace to be validated. Required.\n");
-	fprintf(stderr, "  -s, --set <set>\n");
-	fprintf(stderr, "                      The set to be validated. Default: all sets.\n");
+	fprintf(stderr, "  -s, --set <set 1>[,<set 2>[,...]]\n");
+	fprintf(stderr, "                      The sets to be validated. Default: all sets.\n");
 	fprintf(stderr, "  -o, --output-file <file>\n");
 	fprintf(stderr, "                      The findings report: one JSON line for each record\n");
 	fprintf(stderr, "                      with a finding. Use - for stdout. Required.\n");
@@ -1693,7 +1695,8 @@ main(int32_t argc, char **argv)
 			break;
 
 		case 's':
-			as_strncpy(scan.set, optarg, AS_SET_MAX_SIZE);
+			cf_free(conf.set_list);
+			conf.set_list = safe_strdup(optarg);
 			break;
 
 		case 'd':
@@ -1918,6 +1921,20 @@ main(int32_t argc, char **argv)
 		goto cleanup1;
 	}
 
+	if (conf.set_list != NULL && ! parse_set_list(conf.set_list, &conf.sets_v)) {
+		goto cleanup1;
+	}
+
+	// One set is a set scan. More are a namespace scan, with a filter that
+	// passes only their records.
+	if (conf.sets_v.size == 1) {
+		as_strncpy(scan.set, as_vector_get(&conf.sets_v, 0), AS_SET_MAX_SIZE);
+	}
+	else if (conf.sets_v.size > 1) {
+		conf.set_filter = set_filter_exp(&conf.sets_v);
+		policy.base.filter_exp = conf.set_filter;
+	}
+
 	if (conf.output_file == NULL) {
 		err("Please specify an output file (-o), or - for stdout.");
 		goto cleanup1;
@@ -2033,10 +2050,12 @@ main(int32_t argc, char **argv)
 
 	// The banner, the one plain line before the status lines.
 	char banner[1024];
+	char sets_str[512];
 
+	format_set_list(&conf.sets_v, sets_str, sizeof(sets_str));
 	snprintf(banner, sizeof(banner),
 			"validation of %s (namespace: %s, set: %s, bins: %s) to %s",
-			conf.host, scan.ns, scan.set[0] == 0 ? "[all]" : scan.set,
+			conf.host, scan.ns, sets_str,
 			conf.bin_list == NULL ? "[all]" : conf.bin_list,
 			strcmp(conf.output_file, "-") == 0 ? "[stdout]" : conf.output_file);
 	log_raw(banner);
@@ -2135,7 +2154,7 @@ main(int32_t argc, char **argv)
 	atomic_store(&conf.rec_count_checked, 0);
 	uint64_t rec_count_estimate;
 
-	if (!get_object_count(&as, scan.ns, scan.set, node_names, n_node_names,
+	if (!get_object_count(&as, scan.ns, &conf.sets_v, node_names, n_node_names,
 			&rec_count_estimate)) {
 		err("Error while counting cluster objects");
 		goto cleanup5;
@@ -2443,6 +2462,13 @@ cleanup1:
 		cf_free(conf.bin_list);
 	}
 
+	cf_free(conf.set_list);
+	as_vector_destroy(&conf.sets_v);
+
+	if (conf.set_filter != NULL) {
+		as_exp_destroy(conf.set_filter);
+	}
+
 	if (conf.tls.cafile != NULL) {
 		cf_free(conf.tls.cafile);
 	}
@@ -2496,6 +2522,9 @@ config_default(backup_config *conf)
 	conf->remove_files = false;
 	conf->bin_list = NULL;
 	conf->node_list = NULL;
+	conf->set_list = NULL;
+	as_vector_init(&conf->sets_v, AS_SET_MAX_SIZE, 4);
+	conf->set_filter = NULL;
 	conf->tls_name = NULL;
 	conf->prefer_racks = NULL;
 	conf->partition_str = NULL;

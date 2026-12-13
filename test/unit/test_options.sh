@@ -110,6 +110,37 @@ if [ -s "$work/stdout" ] || [ "$(head -1 "$work/stderr")" != \
 	failures=$((failures + 1))
 fi
 
+# banner_set want: the last run's banner names the sets want.
+banner_set() {
+	checks=$((checks + 1))
+
+	if ! head -1 "$work/stderr" | grep -q "^validation of .*, set: $1, bins: "; then
+		echo "  FAIL: the banner doesn't name the sets $1:"
+		head -1 "$work/stderr" | sed 's/^/    /'
+		failures=$((failures + 1))
+	fi
+}
+
+# -s takes a comma-separated list of sets, from the command line or a config
+# file, and refuses an empty or too long name before it connects.
+expect 1 'Error while connecting to 127.0.0.1:1' "${cli[@]}" -s ' a , b,a'
+banner_set 'a,b'
+
+write_conf "$conf" '[asvalidation]\nset = "c, d"\n'
+expect 1 'Error while connecting to 127.0.0.1:1' --only-config-file "$conf" \
+	"${base[@]}" -o "$out"
+banner_set 'c,d'
+expect 1 'Error while connecting to 127.0.0.1:1' --only-config-file "$conf" \
+	"${base[@]}" -o "$out" -s e
+banner_set 'e'
+
+expect 1 "Empty set name in set list 'a,,b'" "${cli[@]}" -s a,,b
+not_started
+
+long=$(printf 'x%.0s' $(seq 1 64))
+expect 1 "Set name $long is longer than 63 characters" "${cli[@]}" -s "a,$long"
+not_started
+
 # --fail-on-invalid-keys needs the map key check.
 for opt in --no-cdt-check-map-keys --vector-check-only; do
 	expect 1 "fail-on-invalid-keys needs the map key check" "${cli[@]}" \
