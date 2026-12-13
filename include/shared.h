@@ -80,40 +80,10 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 
-#define VERSION_1_1 "1.1"               ///< Indicates a new-style backup file.
-
-#define MAX_META_LINE 1000              ///< The maximal length of a meta data line in a backup
-                                        ///  file.
-#define META_PREFIX "# "                ///< Every meta data line starts with this prefix.
-#define META_FIRST_FILE "first-file"    ///< The meta data tag that marks the backup file that was
-                                        ///  written first FIXME: Remove
-#define META_NAMESPACE "namespace"      ///< The meta data tag that specifies the namespace from
-                                        ///  which this backup file was created.
-
-#define RECORD_BIN_PREFIX "- "          ///< Every record bin line starts with this prefix.
-
 #define DEFAULT_HOST "127.0.0.1"        ///< The default host to connect to.
 #define DEFAULT_PORT 3000               ///< The default port to connect to.
 
 #define TIMEOUT 10000                   ///< The timeout for all operations (in ms).
-
-///
-/// The data type of a path expression.
-///
-typedef enum {
-	PATH_TYPE_INVALID,  ///< Invalid.
-	PATH_TYPE_STRING,   ///< The path results in a string.
-	PATH_TYPE_NUMERIC,  ///< The path results in an integer.
-	PATH_TYPE_GEOJSON   ///< The path results in a geojson value.
-} path_type;
-
-///
-/// Represents a path expression and its data type.
-///
-typedef struct {
-	char *path;     ///< The path expression.
-	path_type type; ///< The data type.
-} path_param;
 
 ///
 /// Identifies the TLS client command line options.
@@ -152,6 +122,7 @@ typedef enum {
 #define VECTOR_FIX_OPT 3006
 #define VECTOR_ONLY_OPT 3007
 #define VECTOR_FAIL_OPT 3008
+#define INCLUDE_BIN_DATA_OPT 3009
 
 typedef struct {
 	void *conf;                                 ///< The global configuration and stats.

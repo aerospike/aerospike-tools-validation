@@ -31,7 +31,6 @@
 #include "toml.h"
 
 #include <backup.h>
-#include <enc_text.h>
 #include <utils.h>
 #include <conf.h>
 
@@ -492,8 +491,8 @@ config_backup(toml_table_t *conftab, backup_config *c, const char *instance,
 
 			status = config_int(curtab, name, (void*)&c->policy->records_per_second);
 
-		} else if (! strcasecmp("compact", name)) {
-			status = config_bool(curtab, name, (void*)&c->compact);
+		} else if (! strcasecmp("include-bin-data", name)) {
+			status = config_bool(curtab, name, (void*)&c->include_bin_data);
 
 		} else if (! strcasecmp("bin_list", name)) {
 			status = config_str(curtab, name, (void*)&c->bin_list);
@@ -524,6 +523,13 @@ config_backup(toml_table_t *conftab, backup_config *c, const char *instance,
 		} else if (! strcasecmp("bandwidth", name)) {
 			snprintf(errbuf, ERR_BUF_SIZE, "`%s` in `%s` section was removed in "
 					"asvalidation 3.0. Limit the scan with `records-per-second`.",
+					name, asbackup);
+			removed_key = true;
+			return false;
+
+		} else if (! strcasecmp("compact", name)) {
+			snprintf(errbuf, ERR_BUF_SIZE, "`%s` in `%s` section was removed in "
+					"asvalidation 3.0, because the report holds no bin values.",
 					name, asbackup);
 			removed_key = true;
 			return false;

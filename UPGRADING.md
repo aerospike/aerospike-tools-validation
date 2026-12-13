@@ -33,7 +33,7 @@ XDR source ships to an 8.2 cluster, and before moving applications to C client
 upgrade, since the writes above can still store bins that are too deep. A
 depth-only pass is the fastest:
 
-    asvalidation -n NAMESPACE -o deep.asb --cdt-check-depth-only --fail-on-cdt-depth
+    asvalidation -n NAMESPACE -o deep.ndjson --cdt-check-depth-only --fail-on-cdt-depth
 
 asvalidation versions before 2.3.0 can crash on deeply nested data while
 checking map keys; with those, add `--no-cdt-check-map-keys`. Version 2.3.0 and
@@ -83,7 +83,7 @@ Recommended procedure:
 1. Run asvalidation on every namespace before the upgrade to 8.2.1. A
    vector-only pass is the fastest:
 
-       asvalidation -n NAMESPACE -o vectors.asb --vector-check-only --fail-on-vector
+       asvalidation -n NAMESPACE -o vectors.ndjson --vector-check-only --fail-on-vector
 
    It also reports lists and maps nested too deep, since checking them stops
    at the depth limit; add `--fail-on-cdt-depth` to fail on those too.

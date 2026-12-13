@@ -48,23 +48,6 @@
 #define atomic_load(_target) __atomic_load_n(_target, __ATOMIC_RELAXED)
 #define atomic_store(_target, _value) __atomic_store_n(_target, _value, __ATOMIC_RELAXED)
 
-///
-/// The interface exposed by the backup file format encoder.
-///
-typedef struct {
-	///
-	/// Writes a record to the backup file.
-	///
-	/// @param bytes    The number of bytes written to the backup file.
-	/// @param fd       The file descriptor of the backup file.
-	/// @param compact  If true, don't use base-64 encoding on BLOB bin values.
-	/// @param rec      The record to be written.
-	///
-	/// @result         `true`, if successful.
-	///
-	bool (*put_record)(uint64_t* bytes, FILE* fd, bool compact, const as_record* rec);
-} backup_encoder;
-
 typedef struct cdt_stats_s {
 	uint64_t count;
 	uint64_t fixed;
@@ -100,18 +83,15 @@ typedef struct {
 	as_policy_scan* policy;             ///< The scan policy to be used for the node scans.
 	as_scan* scan;                      ///< The scan configuration to be used for the node scans.
 	char* output_file;                  ///< The output file, or "-" for stdout.
-	bool compact;                       ///< Disables base-64 encoding for BLOB bin values.
+	bool include_bin_data;              ///< Adds each reported bin's bytes to the report.
 	int32_t parallel;                   ///< The maximal number of cluster nodes scanned in
 	                                    ///  parallel.
 	char* machine;                      ///< The path for the machine-readable output.
-	backup_encoder* encoder;            ///< The file format encoder to be used for writing data to
-	                                    ///  a backup file.
 	uint64_t rec_count_estimate;        ///< The number of objects to be backed up. This can change
 	                                    ///  during the backup, so it's just treated as an estimate.
-	uint64_t rec_count_total;        ///< The total number of records backed up so far.
+	uint64_t rec_count_total;        ///< The number of report lines written so far.
 	uint64_t rec_count_checked;      ///< The total number of records checked so far.
-	uint64_t byte_count_total;       ///< The total number of bytes written to the output file
-	                                    ///  so far.
+	uint64_t byte_count_total;       ///< The number of bytes written to the report so far.
 	char* auth_mode;					///< Authentication mode
 
 	char* partition_str;

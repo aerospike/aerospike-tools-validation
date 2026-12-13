@@ -37,6 +37,18 @@
 //
 
 static void
+cdt_stats_add(cdt_stats *total, const cdt_stats *st)
+{
+	atomic_add(&total->need_fix, st->need_fix);
+	atomic_add(&total->nf_order, st->nf_order);
+	atomic_add(&total->nf_padding, st->nf_padding);
+	atomic_add(&total->cannot_fix, st->cannot_fix);
+	atomic_add(&total->cf_dupkey, st->cf_dupkey);
+	atomic_add(&total->cf_nonstorage, st->cf_nonstorage);
+	atomic_add(&total->cf_corrupt, st->cf_corrupt);
+}
+
+static void
 cdt_check_set_cannotfix(const msgpack_in *mp, cdt_fix *cf, cdt_stats *stat)
 {
 	cf->need_log = true;
@@ -488,14 +500,23 @@ cdt_list_need_fix(const uint8_t *buf, uint32_t sz, cdt_fix *cf, cdt_stats *st)
 bool
 cdt_need_fix(const uint8_t *buf, uint32_t sz, cdt_fix *cf, backup_config *bc)
 {
+	bool need_fix;
+	cdt_stats *total;
+
 	switch (msgpack_buf_peek_list_map(buf, sz)) {
 	case MSGPACK_TYPE_LIST:
-		return cdt_list_need_fix(buf, sz, cf, &bc->cdt_list);
-	case MSGPACK_TYPE_MAP:
-		return cdt_map_need_fix(buf, sz, cf, &bc->cdt_map);
-	default:
+		need_fix = cdt_list_need_fix(buf, sz, cf, &cf->st);
+		total = &bc->cdt_list;
 		break;
+	case MSGPACK_TYPE_MAP:
+		need_fix = cdt_map_need_fix(buf, sz, cf, &cf->st);
+		total = &bc->cdt_map;
+		break;
+	default:
+		return false;
 	}
 
-	return false;
+	cdt_stats_add(total, &cf->st);
+
+	return need_fix;
 }

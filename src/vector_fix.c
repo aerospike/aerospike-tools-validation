@@ -194,6 +194,13 @@ apply_value(const fix_value *v)
 	}
 }
 
+static void
+set_error(vector_finding *f, as_status status, const char *message)
+{
+	f->status = status;
+	snprintf(f->error, sizeof(f->error), "%s", message);
+}
+
 // Writes the n values of 'set' in one operation with a generation check. On
 // success, changes the scanned record to match, including its generation. A
 // refusal is logged with the record's digest and the bins.
@@ -232,7 +239,13 @@ write_set(aerospike *as, as_record *rec, fix_value *const *set, uint32_t n,
 			apply_value(set[i]);
 		}
 	}
-	else if (refused_values(status)) {
+	else {
+		for (uint32_t i = 0; i < n; i++) {
+			set_error(set[i]->f, status, error->message);
+		}
+	}
+
+	if (refused_values(status)) {
 		char names[BIN_NAMES_SZ];
 
 		bin_names(set, n, names, sizeof(names));
@@ -312,11 +325,16 @@ done:
 		return true;
 	}
 
-	// An earlier write may have gone through.
+	// An earlier write may have gone through. The others end with this
+	// write's error, whether or not they were in it.
 	bool partly = false;
 
 	for (uint32_t i = 0; i < n_vals; i++) {
 		partly = partly || vals[i].f->written;
+
+		if (! vals[i].f->written) {
+			set_error(vals[i].f, status, error.message);
+		}
 	}
 
 	if (status == AEROSPIKE_ERR_RECORD_GENERATION ||

@@ -82,12 +82,6 @@ expected() {
 		awk '{ print $14, $6, $8, $4 }'
 }
 
-asb_digests() {
-	{ grep "^+ d " "$1" || true; } | cut -c5- |
-		python3 -c 'import base64, sys; [print(base64.b64decode(l).hex()) for l in sys.stdin]' |
-		sort -u
-}
-
 check_validation() {
 	local label=$1 mode=$2
 	local exp deepest over strict flagged rc=0
@@ -96,7 +90,7 @@ check_validation() {
 	read -r deepest over strict flagged <<<"$exp"
 	sort -u "$work/expected.digests" >"$work/expected.sorted"
 
-	run bin/asvalidation -h "$host" -n test -o "$work/out.asb" -r \
+	run bin/asvalidation -h "$host" -n test -o "$work/report.ndjson" -r \
 		-m "$work/machine" --fail-on-cdt-depth $mode >"$work/log" 2>&1 || rc=$?
 
 	local got
@@ -106,7 +100,8 @@ check_validation() {
 	[ "$rc" = 3 ] || { tail -5 "$work/log"; fail "exit code $rc, expected 3"; }
 	[ "$got" = "CDT_DEPTH:64:$deepest:$over:$strict" ] || fail "depth summary"
 
-	asb_digests "$work/out.asb" >"$work/got.sorted"
+	python3 test/e2e/check_report.py "$work/report.ndjson" --digests |
+		sort -u >"$work/got.sorted" || fail "report"
 
 	local missing extra
 	missing=$(comm -13 "$work/got.sorted" "$work/expected.sorted" | wc -l | tr -d ' ')
@@ -114,13 +109,22 @@ check_validation() {
 
 	echo "  records: $(wc -l <"$work/got.sorted" | tr -d ' ') written, $flagged expected, $missing missing, $extra extra"
 	[ "$missing" = 0 ] && [ "$extra" = 0 ] || fail "flagged records differ"
+
+	# Each depth label has the summary's count.
+	local labels n_over n_strict
+	labels=$(python3 test/e2e/check_report.py "$work/report.ndjson" --labels)
+	n_over=$(echo "$labels" | sed -n 's/ Rejected by server 8.2+$//p')
+	n_strict=$(echo "$labels" | sed -n 's/ Only via empty lists\/maps$//p')
+	echo "  report: ${n_over:-0} Rejected by server 8.2+, ${n_strict:-0} Only via empty lists/maps"
+	[ "${n_over:-0}" = "$over" ] && [ "${n_strict:-0}" = "$strict" ] ||
+		fail "report label counts differ from the summary"
 	rm -f "$work/machine"
 }
 
 check_small_stack() {
 	local rc=0
 
-	run sh -c "ulimit -s 1024 && bin/asvalidation -h $host -n test -o $work/out.asb -r \
+	run sh -c "ulimit -s 1024 && bin/asvalidation -h $host -n test -o $work/report.ndjson -r \
 		--fail-on-cdt-depth >$work/log 2>&1" || rc=$?
 
 	echo "$1 with a 1 MiB stack: exit $rc"
