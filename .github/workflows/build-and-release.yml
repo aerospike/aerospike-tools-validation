@@ -358,11 +358,14 @@ jobs:
     needs:
       - get-version
       - organize-built-artifacts
-    uses: aerospike/shared-workflows/.github/workflows/reusable_sign-artifacts.yaml@v3.7.0
+    # From v5.0.0 the workflow checks out its own commit, so it takes no
+    # gh-workflows-ref. It also passes the packages on unsigned, rather than
+    # failing, when the GPG key is missing: organize-signed-artifacts verifies
+    # every signature before anything is published.
+    uses: aerospike/shared-workflows/.github/workflows/reusable_sign-artifacts.yaml@v5.2.0
     with:
       gh-artifact-name: signed-artifacts-${{ needs.get-version.outputs.VERSION }}
       gh-unsigned-artifacts: unsigned-artifacts-${{ needs.get-version.outputs.VERSION }}
-      gh-workflows-ref: "v3.7.0"
     secrets:
       gpg-private-key: ${{ secrets.GPG_SECRET_KEY }}
       gpg-public-key: ${{ secrets.GPG_PUBLIC_KEY }}
@@ -496,6 +499,40 @@ jobs:
           echo "Deploy artifacts: ${count} file(s)"
           ls -la deploy-artifacts/
           [[ ${count} -gt 0 ]] || { echo "ERROR: no deploy artifacts found" >&2; exit 1; }
+
+      # sign-artifacts passes packages on unsigned when the GPG key is
+      # missing, so check here, before anything is attested or published:
+      # every .deb and .rpm needs a detached .asc that verifies with our key.
+      - name: Verify package signatures
+        env:
+          GPG_PUBLIC_KEY: ${{ secrets.GPG_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          GNUPGHOME=$(mktemp -d)
+          export GNUPGHOME
+          [[ -n ${GPG_PUBLIC_KEY} ]] || { echo "::error::GPG_PUBLIC_KEY is empty" >&2; exit 1; }
+          # setup-gpg accepts the key ASCII-armored or base64-encoded.
+          if grep -q 'BEGIN PGP PUBLIC KEY BLOCK' <<< "${GPG_PUBLIC_KEY}"; then
+            gpg --batch --quiet --import <<< "${GPG_PUBLIC_KEY}"
+          else
+            base64 -d <<< "${GPG_PUBLIC_KEY}" | gpg --batch --quiet --import
+          fi
+          shopt -s nullglob
+          n=0
+          bad=0
+          for f in deploy-artifacts/*.deb deploy-artifacts/*.rpm; do
+            n=$((n + 1))
+            if [[ ! -f "${f}.asc" ]]; then
+              echo "::error::$(basename "${f}") has no .asc signature"
+              bad=$((bad + 1))
+            elif ! gpg --batch --verify "${f}.asc" "${f}" 2>/dev/null; then
+              echo "::error::$(basename "${f}").asc doesn't verify with GPG_PUBLIC_KEY"
+              bad=$((bad + 1))
+            fi
+          done
+          [[ ${n} -gt 0 ]] || { echo "::error::no .deb or .rpm to verify" >&2; exit 1; }
+          [[ ${bad} -eq 0 ]] || { echo "::error::${bad} of ${n} package(s) not signed" >&2; exit 1; }
+          echo "Verified the signatures of ${n} package(s)"
 
       - name: Upload deploy artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -682,9 +719,10 @@ jobs:
 
   # Image build/publish/attest is delegated to shared-workflows: it builds each
   # platform on a native runner, pushes by digest, stitches one manifest list,
-  # publishes the docker build-info and attests the index. v4.1.0 because
-  # gh-context-artifacts-json -- which puts the signed .deb inside the build
-  # context -- only exists from v4.1.0.
+  # publishes the docker build-info and attests the index. At least v4.1.0,
+  # for gh-context-artifacts-json, which puts the signed .deb inside the build
+  # context. Not v5.x yet: it pulls moby/buildkit from database-docker-virtual
+  # in JFrog, which this repo's OIDC grant can't read (manifest unknown).
   docker-build:
     name: Docker build & publish
     needs: [get-version, organize-signed-artifacts, docker-verify]
