@@ -15,6 +15,8 @@
  * the License.
  */
 
+#include <aerospike/as_exp.h>
+
 #include <utils.h>
 
 #if defined __APPLE__
@@ -902,6 +904,144 @@ parse_rack_ids(const char *str, as_config *as_conf)
 	cf_free(clone);
 
 	return ok;
+}
+
+///
+/// Parses --set, a comma-separated list of set names, into sets, a vector of
+/// char[AS_SET_MAX_SIZE]. An empty list means all sets and adds none. A name
+/// listed twice is added once.
+///
+/// @result  `false` and an error logged for an empty or too long name.
+///
+bool
+parse_set_list(const char *str, as_vector *sets)
+{
+	if (str[0] == 0) {
+		return true;
+	}
+
+	char *clone = safe_strdup(str);
+	as_vector names_v;
+	bool ok = true;
+
+	as_vector_inita(&names_v, sizeof(char *), 16);
+	split_string(clone, ',', true, &names_v);
+
+	for (uint32_t i = 0; i < names_v.size; i++) {
+		const char *name = as_vector_get_ptr(&names_v, i);
+		size_t len = strlen(name);
+
+		if (len == 0) {
+			err("Empty set name in set list '%s'", str);
+			ok = false;
+			break;
+		}
+
+		if (len >= AS_SET_MAX_SIZE) {
+			err("Set name %s is longer than %d characters", name,
+					AS_SET_MAX_SIZE - 1);
+			ok = false;
+			break;
+		}
+
+		if (! set_list_has(sets, name)) {
+			char set[AS_SET_MAX_SIZE] = { 0 };
+
+			memcpy(set, name, len);
+			as_vector_append(sets, set);
+		}
+	}
+
+	as_vector_destroy(&names_v);
+	cf_free(clone);
+
+	return ok;
+}
+
+///
+/// Whether set is one of sets.
+///
+bool
+set_list_has(const as_vector *sets, const char *set)
+{
+	for (uint32_t i = 0; i < sets->size; i++) {
+		if (strcmp(as_vector_get((as_vector *)sets, i), set) == 0) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+///
+/// Writes the sets as a comma-separated list, or "[all]" for none, cut short
+/// to fit size.
+///
+void
+format_set_list(const as_vector *sets, char *buf, size_t size)
+{
+	if (sets->size == 0) {
+		snprintf(buf, size, "[all]");
+		return;
+	}
+
+	size_t off = 0;
+
+	buf[0] = 0;
+
+	for (uint32_t i = 0; i < sets->size && off < size; i++) {
+		int n = snprintf(buf + off, size - off, "%s%s", i == 0 ? "" : ",",
+				(const char *)as_vector_get((as_vector *)sets, i));
+
+		if (n < 0) {
+			break;
+		}
+
+		off += (size_t)n;
+	}
+}
+
+///
+/// A filter expression that passes the records of any of the sets: set_name()
+/// == set for one set, an "or" of those for more. Returns NULL for no sets.
+/// The caller destroys it with as_exp_destroy().
+///
+as_exp *
+set_filter_exp(const as_vector *sets)
+{
+	uint32_t n_sets = sets->size;
+
+	if (n_sets == 0) {
+		return NULL;
+	}
+
+	// 3 entries for each set_name() == set, and the "or" and its end marker.
+	uint32_t n_entries = 3 * n_sets + (n_sets > 1 ? 2 : 0);
+	as_exp_entry *table = safe_malloc(n_entries * sizeof(as_exp_entry));
+	uint32_t ix = 0;
+
+	if (n_sets > 1) {
+		table[ix++] = (as_exp_entry){ .op = _AS_EXP_CODE_OR };
+	}
+
+	for (uint32_t i = 0; i < n_sets; i++) {
+		as_exp_entry eq[] = {
+			as_exp_cmp_eq(as_exp_set_name(),
+					as_exp_str(as_vector_get((as_vector *)sets, i)))
+		};
+
+		memcpy(table + ix, eq, sizeof(eq));
+		ix += 3;
+	}
+
+	if (n_sets > 1) {
+		table[ix++] = (as_exp_entry){ .op = _AS_EXP_CODE_END_OF_VA_ARGS };
+	}
+
+	as_exp *exp = as_exp_compile(table, ix);
+
+	cf_free(table);
+	return exp;
 }
 
 ///

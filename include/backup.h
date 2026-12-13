@@ -83,6 +83,11 @@ typedef struct {
 	bool remove_files;
 	char* bin_list;
 	char* node_list;
+	char* set_list;                     ///< --set as given: comma-separated set names.
+	as_vector sets_v;                   ///< The sets to check, char[AS_SET_MAX_SIZE]
+	                                    ///  each. Empty for all sets.
+	struct as_exp* set_filter;          ///< Passes the records of sets_v, when it
+	                                    ///  has more than one set.
 
 	as_config_tls tls;
 

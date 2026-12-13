@@ -115,7 +115,7 @@ You should probably run asvalidation first in validation mode to see the kinds o
 | Option | Default | Description|
 |--------|---------|------------|
 | `-n NAMESPACE` or `--namespace NAMESPACE` | - | Namespace to validate. **Mandatory.** |
-| `-s SETS` or `--set SETS` | All sets | The set(s) to validate. May pass in a comma-separated list of sets to validate.|
+| `-s SETS` or `--set SETS` | All sets | The sets to validate, as a comma-separated list. |
 | `-B  BIN1,BIN2,...` or `--bin-list BIN1,BIN2,...` | All bins | The bins to validate. |
 | `--max-records N` | All records | Check at most about `N` records in all, to sample the data before a full run. The cap is divided among the scans, then among the nodes, so a run can check fewer. Works with `-X`, `-l` and the fix options; a fix run fixes only the records it checks. |
 
@@ -134,7 +134,7 @@ This option is mutually exclusive with `--node-list`.
 Default number of partitions to scan: 0 to 4095: all partitions.
 
 - `LIST` format: `FILTER1,FILTER2,...`
-- `FILTER` format: `BEGIN-PARTITION -PARTITION-COUNT|DIGEST`
+- `FILTER` format: `BEGIN-PARTITION[-PARTITION-COUNT]|DIGEST`
   - `BEGIN-PARTITION`: 0 to 4095.
   - Either the optional `PARTITION-COUNT`: 1 to 4096. Default: 1
   - Or the optional `DIGEST`: Base64-encoded string of desired digest to start at in specified partition.
@@ -173,10 +173,10 @@ Default number of partitions to scan: 0 to 4095: all partitions.
 | `-U USER` or `--user USER`                                         | -                | User name with read permission. **Mandatory if the server has security enabled.**                                                                                                                                                                                                                                                                                                                                                    |
 | `-P PASSWORD` or `--password`                                      | -                | Password to authenticate the given user. The first form passes the password on the command line. The second form prompts for the password.                                                                                                                                                                                                                                                                                           |
 | `-A` or `--auth`                                                   | INTERNAL         | Set authentication mode when user and password are defined. Modes are (INTERNAL, EXTERNAL, EXTERNAL_INSECURE, PKI) and the default is INTERNAL. This mode must be set EXTERNAL when using LDAP.                                                                                                                                                                                                                                      |
-| `--parallel N`                                                     | 1, or 10 with `-l` | How many scans run at once. Without `-l`, the namespace's partitions, or a single `-X` range, are split into `N` ranges, and each range is scanned from every node at once, so each node serves `N` scans. With several `-X` filters, each filter is one scan. With `-l`, the number of listed nodes scanned at once. `--records-per-second` is divided among the scans, so no server returns more than it. |
-| `-l HOST1:[TLSNAME1:]PORT1,...` or `--node-list HOST1:[TLSNAME1:]PORT1,...` | -       | Validate the given cluster nodes only. Mutually exclusive with [`--partition-list`](#partition-list). |
+| `-w N` or `--parallel N`                                           | 1, or 10 with `-l` | How many scans run at once. Without `-l`, the namespace's partitions, or a single `-X` range, are split into `N` ranges, and each range is scanned from every node at once, so each node serves `N` scans. With several `-X` filters, each filter is one scan. With `-l`, the number of listed nodes scanned at once. `--records-per-second` is divided among the scans, so no server returns more than it. |
+| `-l HOST1:[TLSNAME1:]PORT1,...` or `--node-list HOST1:[TLSNAME1:]PORT1,...` | -       | Validate the given cluster nodes only, instead of `-h` and `-p`, which it can't be combined with. Mutually exclusive with [`--partition-list`](#partition-list). |
 | `--tls-enable`                                                     | disabled         | Indicates a TLS connection should be used. |
-| `-S` or `--services-alternate`                                     | false            | Set this to `true` to connect to Aerospike node's [`alternate-access-address`](https://aerospike.com/docs/server/reference/configuration?context=all&version=7#network__alternate-access-address).                     |
+| `-S` or `--services-alternate`                                     | false            | Connect to each node's [`alternate-access-address`](https://aerospike.com/docs/server/reference/configuration?context=all&version=7#network__alternate-access-address).                     |
 | `--prefer-racks RACKID1,...`                                       | disabled         | A comma-separated list of rack IDs to read from, in order of preference: each partition is read from a node on the first listed rack that holds it, and from another node if none does. This limits cross-datacenter traffic. Cannot be combined with `-l`, which scans the nodes it names. |
 
 ### Output options
@@ -208,7 +208,7 @@ key: redirect standard error to read the status and summary as JSON lines.
 | `--tls-cipher-suite=TLS_CIPHER_SUITE` | | Set the TLS cipher selection criteria. The format is the same as OpenSSL's [Cipher List Format](https://www.openssl.org/docs/man1.1.1/man1/ciphers.html). |
 | `--tls-keyfile=TLS_KEYFILE` | | Path to the key for mutual authentication (if Aerospike cluster supports it). |
 | `--tls-keyfile-password=TLS_KEYFILE_PASSWORD` | | Password to load protected TLS-keyfile. Can be one of the following:<br/>1) Environment variable: `env:VAR`<br/>2) File: `file:PATH`<br/>3) String: `PASSWORD`<br/>User will be prompted on command line if `--tls-keyfile-password` specified and no password is given. |
-| `--tls-certfile=TLS_CERTFILE  <path>` | | Path to the chain file for mutual authentication (if Aerospike Cluster supports it). |
+| `--tls-certfile=TLS_CERTFILE` | | Path to the chain file for mutual authentication (if Aerospike Cluster supports it). |
 | `--tls-cert-blacklist <path>` | | Path to a certificate blocklist file. The file should contain one line for each blocklisted certificate. Each line starts with the certificate serial number expressed in hex. Each entry may optionally specify the issuer name of the certificate (serial numbers are only required to be unique per issuer). Example: `867EC87482B2 /C=US/ST=CA/O=Acme/OU=Engineering/CN=TestChainCA` |
 | `--tls-crl-check` | | Enable CRL checking for leaf certificate. An error occurs if a valid CRL files cannot be found in `TLS_CAPATH`. |
 | `--tls-crl-checkall` | | Enable CRL checking for entire certificate chain. An error occurs if a valid CRL files cannot be found in `TLS_CAPATH`. |
@@ -221,8 +221,9 @@ key: redirect standard error to read the status and summary as JSON lines.
 | Option | Default | Description|
 |--------|---------|------------|
 | `-v` or `--verbose` | disabled | Write diagnostic log lines to standard error, such as each scan's start and end and each refused fix. |
-| `-L` or `--records-per-second RPS` | 0 | Available only for Aerospike Database 4.7 and later.<br /><br />Limit the records per second (RPS) that each server returns, divided among the scans running at once. If `RPS` is zero (the default), a records-per-second limit is not applied. |
-| -V or --version | - | Print ASVALIDATION version information. |
+| `-L RPS` or `--records-per-second RPS` | 0 | Limit the records per second (RPS) that each server returns, divided among the scans running at once. If `RPS` is zero (the default), a records-per-second limit is not applied. |
+| `-V` or `--version` | - | Print the version information. |
+| `-Z` or `--usage` | - | Print the options. |
 
 ### Configuration File Options
 | Option | Default | Description|
@@ -274,7 +275,7 @@ Language blob bins: Java 1, C# 0, Python 0, Ruby 0, PHP 0, Erlang 0
 
 * While the scan runs, the bar shows the records checked, the percent of the
   records expected, the rate, and the time left. The records expected come from
-  the servers' object counts: the namespace's, or the set's with `-s`, the
+  the servers' object counts: the namespace's, or the listed sets' with `-s`, the
   listed nodes' with `-l`, the share of the partitions with `-X`, and at most
   `--max-records`.
 * Records with findings are the report's lines. The CDT counts are per bin,

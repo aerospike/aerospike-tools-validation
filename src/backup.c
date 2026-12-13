@@ -22,6 +22,8 @@
 #include <stdbool.h>
 #include <sys/ioctl.h>
 
+#include <aerospike/as_exp.h>
+
 #include <backup.h>
 #include <conf.h>
 #include <report.h>
@@ -1057,7 +1059,7 @@ set_count_callback(void *context_, const char *key_, const char *value_)
 		}
 
 		if ((strcmp(key, "set_name") == 0 || strcmp(key, "set") == 0) &&
-				strcmp(value, context->set) != 0) {
+				! set_list_has(context->sets, value)) {
 			match = false;
 		}
 
@@ -1090,7 +1092,7 @@ cleanup0:
 ///
 /// @param as            The Aerospike client instance.
 /// @param namespace     The namespace that we are interested in.
-/// @param set           The set that we are interested in.
+/// @param sets          The sets that we are interested in, or none for all.
 /// @param node_names    The array of node IDs of the cluster nodes to be queried.
 /// @param n_node_names  The number of elements in the node ID array.
 /// @param obj_count     The number of objects.
@@ -1098,7 +1100,7 @@ cleanup0:
 /// @result              `true`, if successful.
 ///
 static bool
-get_object_count(aerospike *as, const char *namespace, const char *set,
+get_object_count(aerospike *as, const char *namespace, const as_vector *sets,
 		char (*node_names)[][AS_NODE_NAME_SIZE], uint32_t n_node_names,
 		uint64_t *obj_count)
 {
@@ -1135,10 +1137,10 @@ get_object_count(aerospike *as, const char *namespace, const char *set,
 
 		uint64_t count;
 
-		if (set[0] == 0) {
+		if (sets->size == 0) {
 			count =  ns_context.count;
 		} else {
-			set_count_context set_context = { namespace, set, 0 };
+			set_count_context set_context = { namespace, sets, 0 };
 
 			if (! get_info(as, "sets", (*node_names)[i], &set_context,
 					set_count_callback, false)) {
@@ -1260,8 +1262,11 @@ usage(const char *name)
 	fprintf(stderr, "                      NOT allowed in configuration file\n");
 
 	fprintf(stderr, " --cdt-fix-ordered-list-unique\n");
+	fprintf(stderr, "                      Fix ordered lists stored out of order or with\n");
+	fprintf(stderr, "                      duplicates, and remove padding from lists.\n");
 	fprintf(stderr, " --no-cdt-check-map-keys\n");
-	fprintf(stderr, "                      Fix CDT ordered list records.\n");
+	fprintf(stderr, "                      Skip the check of map keys that Aerospike Database\n");
+	fprintf(stderr, "                      7.1 and later refuse.\n");
 	fprintf(stderr, " --cdt-check-depth-only\n");
 	fprintf(stderr, "                      Only check list/map nesting depth and map keys,\n");
 	fprintf(stderr, "                      plus the vector checks, skipping the order,\n");
@@ -1319,12 +1324,12 @@ usage(const char *name)
 	fprintf(stderr, "                      HOST is \"<host1>[:<tlsname1>][:<port1>],...\" \n");
 	fprintf(stderr, "                      Server seed hostnames or IP addresses. The tlsname is \n");
 	fprintf(stderr, "                      only used when connecting with a secure TLS enabled \n");
-	fprintf(stderr, "                      server. Default: localhost:3000\n");
+	fprintf(stderr, "                      server. Default: 127.0.0.1:3000\n");
 	fprintf(stderr, "                      Examples:\n");
 	fprintf(stderr, "                        host1\n");
 	fprintf(stderr, "                        host1:3000,host2:3000\n");
 	fprintf(stderr, "                        192.168.1.10:cert1:3000,192.168.1.20:cert2:3000\n");
-	fprintf(stderr, " --services-alternate\n");
+	fprintf(stderr, " -S, --services-alternate\n");
 	fprintf(stderr, "                      Use to connect to alternate access address when the \n");
 	fprintf(stderr, "                      cluster's nodes publish IP addresses through access-address \n");
 	fprintf(stderr, "                      which are not accessible over WAN and alternate IP addresses \n");
@@ -1335,16 +1340,16 @@ usage(const char *name)
 	fprintf(stderr, "                      Password used to authenticate with cluster. Default: none\n");
 	fprintf(stderr, "                      User will be prompted on command line if -P specified and no\n");
 	fprintf(stderr, "      	               password is given.\n");
-	fprintf(stdout, " --auth\n");
-	fprintf(stdout, "                      Set authentication mode when user/password is defined. Modes are\n");
-	fprintf(stdout, "                      (INTERNAL, EXTERNAL, EXTERNAL_INSECURE) and the default is INTERNAL.\n");
-	fprintf(stdout, "                      This mode must be set EXTERNAL when using LDAP\n");
+	fprintf(stderr, " -A, --auth\n");
+	fprintf(stderr, "                      Set authentication mode when user/password is defined. Modes are\n");
+	fprintf(stderr, "                      (INTERNAL, EXTERNAL, EXTERNAL_INSECURE, PKI) and the default is INTERNAL.\n");
+	fprintf(stderr, "                      This mode must be set EXTERNAL when using LDAP\n");
 	fprintf(stderr, " --tls-enable         Enable TLS on connections. By default TLS is disabled.\n");
 	// Deprecated
 	//fprintf(stderr, " --tls-encrypt-only   Disable TLS certificate verification.\n");
 	fprintf(stderr, " --tls-cafile=TLS_CAFILE\n");
 	fprintf(stderr, "                      Path to a trusted CA certificate file.\n");
-	fprintf(stderr, " --tls-capath=TLS_CAPATH.\n");
+	fprintf(stderr, " --tls-capath=TLS_CAPATH\n");
 	fprintf(stderr, "                      Path to a directory of trusted CA certificates.\n");
 	fprintf(stderr, " --tls-protocols=TLS_PROTOCOLS\n");
 	fprintf(stderr, "                      Set the TLS protocol selection criteria. This format\n"
@@ -1355,7 +1360,7 @@ usage(const char *name)
                     "                      be '-all +TLSv1'.\n");
 	fprintf(stderr, " --tls-cipher-suite=TLS_CIPHER_SUITE\n");
 	fprintf(stderr, "                     Set the TLS cipher selection criteria. The format is\n"
-                	"                     the same as Open_sSL's Cipher List Format documented\n"
+                	"                     the same as OpenSSL's Cipher List Format documented\n"
                 	"                     at https://www.openssl.org/docs/man1.0.2/apps/ciphers.\n"
                 	"                     html\n");
 	fprintf(stderr, " --tls-keyfile=TLS_KEYFILE\n");
@@ -1364,13 +1369,13 @@ usage(const char *name)
 	fprintf(stderr, " --tls-keyfile-password=TLS_KEYFILE_PASSWORD\n");
 	fprintf(stderr, "                      Password to load protected tls-keyfile.\n"
                     "                      It can be one of the following:\n"
-                    "                      1) Environment varaible: 'env:<VAR>'\n"
+                    "                      1) Environment variable: 'env:<VAR>'\n"
                     "                      2) File: 'file:<PATH>'\n"
                     "                      3) String: 'PASSWORD'\n"
                     "                      Default: none\n"
                     "                      User will be prompted on command line if --tls-keyfile-password\n"
                     "                      specified and no password is given.\n");
-	fprintf(stderr, " --tls-certfile=TLS_CERTFILE <path>\n");
+	fprintf(stderr, " --tls-certfile=TLS_CERTFILE\n");
 	fprintf(stderr, "                      Path to the chain file for mutual authentication (if\n"
                     "                      Aerospike Cluster is supporting it).\n");
 	fprintf(stderr, " --tls-cert-blacklist <path>\n");
@@ -1399,8 +1404,8 @@ usage(const char *name)
 	fprintf(stderr, "[asvalidation]\n");
 	fprintf(stderr, "  -n, --namespace <namespace>\n");
 	fprintf(stderr, "                      The namespace to be validated. Required.\n");
-	fprintf(stderr, "  -s, --set <set>\n");
-	fprintf(stderr, "                      The set to be validated. Default: all sets.\n");
+	fprintf(stderr, "  -s, --set <set 1>[,<set 2>[,...]]\n");
+	fprintf(stderr, "                      The sets to be validated. Default: all sets.\n");
 	fprintf(stderr, "  -o, --output-file <file>\n");
 	fprintf(stderr, "                      The findings report: one JSON line for each record\n");
 	fprintf(stderr, "                      with a finding. Use - for stdout. Required.\n");
@@ -1411,8 +1416,6 @@ usage(const char *name)
 	fprintf(stderr, "                      Limit returned records per second (rps) rate for each server.\n");
 	fprintf(stderr, "                      Do not apply rps limit if records-per-second is zero.\n");
 	fprintf(stderr, "                      Default: 0.\n");
-	fprintf(stderr, "  -v, --verbose\n");
-	fprintf(stderr, "                      Enable more detailed logging.\n");
 	fprintf(stderr, "  -B, --bin-list <bin 1>[,<bin 2>[,...]]\n");
 	fprintf(stderr, "                      Only include the given bins in the validation.\n");
 	fprintf(stderr, "                      Default: include all bins.\n");
@@ -1436,7 +1439,7 @@ usage(const char *name)
 	fprintf(stderr, "                      Validate the given cluster nodes only. Default: validate the \n");
 	fprintf(stderr, "                      whole cluster.\n");
 	fprintf(stderr, "  -X, --partition-list <filter[,<filter>[...]]>\n");
-	fprintf(stderr, "                      List of partitions to back up. Partition filters can be ranges, individual partitions, or \n");
+	fprintf(stderr, "                      List of partitions to validate. Partition filters can be ranges, individual partitions, or \n");
 	fprintf(stderr, "                      records after a specific digest within a single partition.\n");
 	fprintf(stderr, "                      Each filter is one scan, so --parallel can run at most as many at once\n");
 	fprintf(stderr, "                      as there are filters. Split a range into several filters for more.\n");
@@ -1692,7 +1695,8 @@ main(int32_t argc, char **argv)
 			break;
 
 		case 's':
-			as_strncpy(scan.set, optarg, AS_SET_MAX_SIZE);
+			cf_free(conf.set_list);
+			conf.set_list = safe_strdup(optarg);
 			break;
 
 		case 'd':
@@ -1917,6 +1921,20 @@ main(int32_t argc, char **argv)
 		goto cleanup1;
 	}
 
+	if (conf.set_list != NULL && ! parse_set_list(conf.set_list, &conf.sets_v)) {
+		goto cleanup1;
+	}
+
+	// One set is a set scan. More are a namespace scan, with a filter that
+	// passes only their records.
+	if (conf.sets_v.size == 1) {
+		as_strncpy(scan.set, as_vector_get(&conf.sets_v, 0), AS_SET_MAX_SIZE);
+	}
+	else if (conf.sets_v.size > 1) {
+		conf.set_filter = set_filter_exp(&conf.sets_v);
+		policy.base.filter_exp = conf.set_filter;
+	}
+
 	if (conf.output_file == NULL) {
 		err("Please specify an output file (-o), or - for stdout.");
 		goto cleanup1;
@@ -2032,10 +2050,12 @@ main(int32_t argc, char **argv)
 
 	// The banner, the one plain line before the status lines.
 	char banner[1024];
+	char sets_str[512];
 
+	format_set_list(&conf.sets_v, sets_str, sizeof(sets_str));
 	snprintf(banner, sizeof(banner),
 			"validation of %s (namespace: %s, set: %s, bins: %s) to %s",
-			conf.host, scan.ns, scan.set[0] == 0 ? "[all]" : scan.set,
+			conf.host, scan.ns, sets_str,
 			conf.bin_list == NULL ? "[all]" : conf.bin_list,
 			strcmp(conf.output_file, "-") == 0 ? "[stdout]" : conf.output_file);
 	log_raw(banner);
@@ -2070,7 +2090,7 @@ main(int32_t argc, char **argv)
 
 	if (conf.auth_mode && ! as_auth_mode_from_string(&as_conf.auth_mode,
 			conf.auth_mode)) {
-		err("Invalid authentication mode %s. Allowed values are INTERNAL / EXTERNAL / EXTERNAL_INSECURE\n",
+		err("Invalid authentication mode %s. Allowed values are INTERNAL / EXTERNAL / EXTERNAL_INSECURE / PKI",
 				conf.auth_mode);
 		goto cleanup2;
 	}
@@ -2134,7 +2154,7 @@ main(int32_t argc, char **argv)
 	atomic_store(&conf.rec_count_checked, 0);
 	uint64_t rec_count_estimate;
 
-	if (!get_object_count(&as, scan.ns, scan.set, node_names, n_node_names,
+	if (!get_object_count(&as, scan.ns, &conf.sets_v, node_names, n_node_names,
 			&rec_count_estimate)) {
 		err("Error while counting cluster objects");
 		goto cleanup5;
@@ -2442,6 +2462,13 @@ cleanup1:
 		cf_free(conf.bin_list);
 	}
 
+	cf_free(conf.set_list);
+	as_vector_destroy(&conf.sets_v);
+
+	if (conf.set_filter != NULL) {
+		as_exp_destroy(conf.set_filter);
+	}
+
 	if (conf.tls.cafile != NULL) {
 		cf_free(conf.tls.cafile);
 	}
@@ -2495,6 +2522,9 @@ config_default(backup_config *conf)
 	conf->remove_files = false;
 	conf->bin_list = NULL;
 	conf->node_list = NULL;
+	conf->set_list = NULL;
+	as_vector_init(&conf->sets_v, AS_SET_MAX_SIZE, 4);
+	conf->set_filter = NULL;
 	conf->tls_name = NULL;
 	conf->prefer_racks = NULL;
 	conf->partition_str = NULL;

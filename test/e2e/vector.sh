@@ -246,6 +246,24 @@ check_lang() {
 	python3 test/e2e/check_report.py "$work/report.ndjson" --expect "$work/lang.txt" \
 		--keys --summary "$work/log" || fail "language blobs: report"
 
+	# -s takes a list of sets: a scan of lang and vec checks the records of
+	# both, and only theirs.
+	local n_lang n_vec n_both
+	n_lang=$(field records_scanned)
+	validate -s vec
+	n_vec=$(field records_scanned)
+	validate -s lang,vec
+	n_both=$(field records_scanned)
+	echo "  -s lang,vec: exit $rc, $n_both records, lang $n_lang, vec $n_vec"
+	[ -n "$n_both" ] && [ "$n_both" = $((n_lang + n_vec)) ] ||
+		fail "-s lang,vec: $n_both records, expected $((n_lang + n_vec))"
+	head -1 "$work/log" | grep -q ", set: lang,vec, bins: " ||
+		fail "-s lang,vec: the banner doesn't name both sets"
+	python3 -c 'import json, sys
+sets = {json.loads(line).get("set") for line in open(sys.argv[1])}
+sys.exit(not sets or not sets <= {"lang", "vec"})' "$work/report.ndjson" ||
+		fail "-s lang,vec: the report has records of other sets, or none"
+
 	# The vector-only mode skips them, and the summary leaves them out.
 	validate -s lang --vector-check-only
 	[ "$lang" = "absent:absent:absent:absent" ] ||
