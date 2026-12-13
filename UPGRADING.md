@@ -98,3 +98,108 @@ Recommended procedure:
 5. Run validation again once the upgrade completes. During a rolling upgrade,
    nodes still on 8.2.0 accept writes without the check and replicate them,
    and XDR from a source older than 8.2.1 stores them as given.
+
+# Upgrading asvalidation from 2.x to 3.0
+
+asvalidation 3.0 runs the same checks and fixes as 2.4, and keeps exit codes
+0, 1, 3 and 4. What changes is its output, a few options, and how it scans.
+Scripts that read the output of 2.x need the changes below. Upgrading the
+`aerospike-asvalidation` package replaces 2.4.x, and installing 2.4.x again
+rolls it back; nothing else depends on the version you ran.
+
+## The findings report replaces the record dump
+
+In 2.x, `-o` wrote every flagged record, with all its bins, in a text format
+modeled on asbackup's ("Version 1.1"). `asrestore` couldn't read it, and it
+didn't say which bin was flagged or why. In 3.0, `-o` writes one JSON line for
+each record with a finding: its namespace, set, partition, digest, user key
+and generation, and for each affected bin its name, type, size and findings.
+In a fix run, each finding also has its fix's result. The
+[README](README.md#findings-report) describes the fields.
+
+* The report's lines are the records 2.x counted as invalid, and their
+  digests are in hex: `jq -r .digest report.ndjson`.
+* The report holds no bin values. `--include-bin-data` adds each affected
+  bin's stored bytes, base64-encoded, as read before any fix. 2.x wrote the
+  bins a vector fix changed as written.
+* `-o -` writes the report to standard output, which carries nothing else.
+  `-r` still lets `-o` overwrite a file.
+
+## The summary and `--machine`
+
+In 2.x, progress and the summary were timestamped log lines on standard
+error, with the summary as an indented tree, and `--machine` wrote
+colon-separated lines to a file. In 3.0, standard error starts with a banner
+line. On a terminal, a progress bar and summary tables follow. When standard
+error is redirected, a JSON status line follows about once a second, and one
+JSON summary line ends the run. The [README](README.md#output) describes the
+fields. To read the summary in a script:
+
+    asvalidation -n test -o report.ndjson 2> status.ndjson
+    grep '^{' status.ndjson | jq 'select(.type == "summary")'
+
+Where each 2.x value is in 3.0:
+
+| 2.x | 3.0 |
+|-----|-----|
+| `N% complete`, and `--machine`'s `PROGRESS:` | status line `percent_complete` |
+| `~T remaining`, and `REMAINING:` | status line `eta_seconds` |
+| `Found N invalid record(s) from M node(s), B byte(s) in total`, and `SUMMARY:N:B:<average>` | `records_with_findings`, `node_count`, `output_bytes` |
+| `Lists` and `Maps`, with `Unfixable`, `Need Fix`, `Fixed` and `Fix failed` | `lists` and `maps`: `total`, `unfixable`, `need_fix`, `fixed`, `fix_failed` |
+| The reasons under them, such as `Order` and `Has duplicate keys` | `lists.reasons` and `maps.reasons`, by the same labels |
+| `Rejected by server 8.2+`, `Only via empty lists/maps`, `Fix skipped`, `Deepest list/map nesting`, and `CDT_DEPTH:<limit>:<deepest>:<rejected>:<only via empty>` | `depth`: `rejected_by_server`, `only_via_empty`, `fix_skipped`, `deepest` (65 means deeper than 64) |
+| `Vector bins`, `Valid`, `Malformed` and its rules, and `VECTOR:<bins>:<valid>:<malformed>:...` | `vectors`: `bins`, `valid`, `malformed`, `reasons` |
+| `Fixed` and `Fix failed` under `Malformed`, and under `List/Map bins with vector bytes` | `vectors.fixed`, `vectors.fix_failed`, `vectors.cdt_fixed`, `vectors.cdt_fix_failed`. `VECTOR:`'s last two fields were the sums. |
+| `List/Map bins with vector bytes` | `vectors.cdt_bins` |
+| `List fixes skipped for vector findings` | `vectors.list_fixes_skipped` |
+
+The per-node progress lines and the node object counts are written only with
+`-v`. Error lines are timestamped text in both forms, so a script that reads
+standard error skips the lines that aren't JSON objects.
+
+## Removed options
+
+Each of these exits with code 1 and names its replacement, and so does a
+config file that sets one of the keys.
+
+| 2.x | Use instead |
+|-----|-------------|
+| `-d`/`--directory` and `-F`/`--file-limit`, and the `directory` and `file-limit` keys | `-o FILE`, or `-o -` and a pipe to `split` |
+| `-N`/`--nice`, and the `bandwidth` key | `-L`/`--records-per-second` |
+| `-C`/`--compact`, and the `compact` key | nothing: the report holds no bin values |
+| `-m`/`--machine`, and the `machine` key | the JSON lines on standard error |
+| the `no-bins` key | nothing: it made the scan return no bins, so the run checked nothing and reported the data as clean |
+
+`-q`/`--output-file-prefix` and `--remove-artifacts` were documented for 2.x,
+but 2.x rejected them; they're gone from the documentation.
+
+## `--parallel` and the scan
+
+2.x scanned node by node, and `--parallel` set how many nodes it scanned at
+once (10 by default), one scan each. 3.0 scans by partition, unless `-l` names
+nodes: the namespace splits into `--parallel` ranges (1 by default), and each
+range is scanned from every node at once. So `--parallel N` now means N scans
+on every node. Leave it out to put the load of 2.x on each node. With `-l`,
+`--parallel` still sets the nodes scanned at once, 10 by default.
+`--records-per-second` is divided among the scans that run at once, so no
+server returns more than it, as in 2.x.
+
+## New findings, and new options
+
+* The full check also finds language-specific blobs: bins of particle types 7
+  to 12, which old Java, C#, Python, Ruby, PHP and Erlang clients serialized,
+  and lists and maps that hold them. A namespace that 2.x reported clean can
+  have report lines for them. They don't change the exit code, and
+  `--cdt-check-depth-only` and `--vector-check-only` skip them.
+  `--language-blob-fix` rewrites them as blobs with the same bytes; run it only
+  after the applications that read them move to a client that reads them as
+  bytes (Java 7.1.0, C# 6.1.0 or Python 13.0.0 and later).
+* A list or map bin whose header is cut short, or claims more elements than its
+  bytes can hold, now counts as Corrupted. 2.x skipped the first, and could
+  miscount the second.
+* `--fail-on-invalid-keys` exits with code 5 when a map key is one that
+  Aerospike Database 7.1 and later refuse. Codes 3 and 4 take precedence.
+  Without the option, the exit codes are those of 2.x.
+* `--max-records` checks about N records, to sample the data before a full
+  run. `--prefer-racks`, `--tls-name` and `--tls-log-session-info`, which the
+  2.x documentation listed but 2.x rejected, now work.
