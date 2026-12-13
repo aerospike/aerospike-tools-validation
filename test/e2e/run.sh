@@ -91,17 +91,24 @@ check_validation() {
 	sort -u "$work/expected.digests" >"$work/expected.sorted"
 
 	run bin/asvalidation -h "$host" -n test -o "$work/report.ndjson" -r \
-		-m "$work/machine" --fail-on-cdt-depth $mode >"$work/log" 2>&1 || rc=$?
+		--fail-on-cdt-depth $mode >"$work/out" 2>"$work/log" || rc=$?
 
-	local got
-	got=$(grep "^CDT_DEPTH:" "$work/machine" 2>/dev/null | tail -1 || true)
+	# On Community Edition servers, the client logs that it can't read their
+	# racks.
+	local got lenient=
 
-	echo "$label ${mode:-(full check)}: exit $rc, $got, expected deepest $deepest over $over strict $strict"
+	[[ "$mode" != *--prefer-racks* ]] || lenient=--lenient
+	got=$(python3 test/e2e/summary.py "$work/log" $lenient depth.deepest \
+		depth.rejected_by_server depth.only_via_empty) || fail "standard error"
+
+	echo "$label ${mode:-(full check)}: exit $rc, depth $got, expected deepest $deepest over $over strict $strict"
 	[ "$rc" = 3 ] || { tail -5 "$work/log"; fail "exit code $rc, expected 3"; }
-	[ "$got" = "CDT_DEPTH:64:$deepest:$over:$strict" ] || fail "depth summary"
+	[ "$got" = "$deepest:$over:$strict" ] || fail "depth summary"
+	[ ! -s "$work/out" ] || fail "standard output isn't empty"
 
-	python3 test/e2e/check_report.py "$work/report.ndjson" --digests |
-		sort -u >"$work/got.sorted" || fail "report"
+	# The report's findings add up to the summary's counts.
+	python3 test/e2e/check_report.py "$work/report.ndjson" --digests \
+		--summary "$work/log" | sort -u >"$work/got.sorted" || fail "report"
 
 	local missing extra
 	missing=$(comm -13 "$work/got.sorted" "$work/expected.sorted" | wc -l | tr -d ' ')
@@ -109,16 +116,49 @@ check_validation() {
 
 	echo "  records: $(wc -l <"$work/got.sorted" | tr -d ' ') written, $flagged expected, $missing missing, $extra extra"
 	[ "$missing" = 0 ] && [ "$extra" = 0 ] || fail "flagged records differ"
+}
 
-	# Each depth label has the summary's count.
-	local labels n_over n_strict
-	labels=$(python3 test/e2e/check_report.py "$work/report.ndjson" --labels)
-	n_over=$(echo "$labels" | sed -n 's/ Rejected by server 8.2+$//p')
-	n_strict=$(echo "$labels" | sed -n 's/ Only via empty lists\/maps$//p')
-	echo "  report: ${n_over:-0} Rejected by server 8.2+, ${n_strict:-0} Only via empty lists/maps"
-	[ "${n_over:-0}" = "$over" ] && [ "${n_strict:-0}" = "$strict" ] ||
-		fail "report label counts differ from the summary"
-	rm -f "$work/machine"
+# With -o -, standard output holds the report and nothing else, and standard
+# error the banner, status lines and the summary: check_stdout version
+check_stdout() {
+	local rc=0 lines
+
+	run bin/asvalidation -h "$host" -n test -o - >"$work/out" 2>"$work/log" || rc=$?
+	lines=$(python3 test/e2e/summary.py "$work/log" records_with_findings) ||
+		fail "-o -: standard error"
+	echo "$1 -o -: exit $rc, $(wc -l <"$work/out" | tr -d ' ') report lines, $lines in the summary"
+	[ "$rc" = 0 ] || fail "-o -: exit code $rc, expected 0"
+	[ "$(wc -l <"$work/out" | tr -d ' ')" = "$lines" ] ||
+		fail "-o -: standard output isn't the report"
+	python3 test/e2e/check_report.py "$work/out" --summary "$work/log" ||
+		fail "-o -: report"
+}
+
+# On a terminal, standard error shows the banner, a progress bar that ends at
+# 100%, and tables with the counts the summary line has for the same data:
+# check_terminal version
+check_terminal() {
+	local json found depth lists maps
+
+	run bin/asvalidation -h "$host" -n test -o "$work/report.ndjson" -r \
+		2>"$work/log" || true
+	json=$(python3 test/e2e/summary.py "$work/log" records_with_findings \
+		depth.rejected_by_server depth.only_via_empty lists.total maps.total) ||
+		fail "terminal: standard error"
+
+	python3 test/e2e/on_tty.py $exec_prefix bin/asvalidation -h "$host" -n test \
+		-o "$work/report.ndjson" -r >"$work/tty" || true
+
+	found=$(sed -nE 's/^Found ([0-9]+) records? with findings on .*/\1/p' "$work/tty")
+	depth=$(sed -nE 's/^Nested deeper than 64 levels: ([0-9]+) rejected by server 8.2\+, ([0-9]+) only via empty lists\/maps.*/\1:\2/p' "$work/tty")
+	lists=$(awk '$1 == "Lists" { print $2 }' "$work/tty")
+	maps=$(awk '$1 == "Maps" { print $2 }' "$work/tty")
+	echo "$1 on a terminal: $found records with findings, depth $depth, $lists lists, $maps maps; summary line $json"
+	head -1 "$work/tty" | grep -q '^validation of .* to ' || fail "terminal: no banner"
+	grep -q '^Scanning \[.*\] .* (100%) .* rec/s$' "$work/tty" ||
+		fail "terminal: the bar doesn't end at 100%"
+	[ "$found:$depth:$lists:$maps" = "$json" ] ||
+		fail "terminal: the tables differ from the summary line"
 }
 
 check_small_stack() {
@@ -149,10 +189,13 @@ check_sampling() {
 	local start=$SECONDS secs
 
 	run bin/asvalidation -h "$host" -n test -o "$work/report.ndjson" -r \
-		-L 1000 --parallel 4 >"$work/log" 2>&1 || true
+		-L 1000 --parallel 4 2>"$work/log" || true
 	secs=$((SECONDS - start))
-	echo "$1 -L 1000 --parallel 4: $(sed -nE 's/.*Checked ([0-9]+) record\(s\)$/\1/p' "$work/log") checked in ${secs}s"
+	echo "$1 -L 1000 --parallel 4: $(python3 test/e2e/summary.py "$work/log" records_scanned) checked in ${secs}s"
 	[ "$secs" -ge 3 ] || fail "-L 1000 --parallel 4: took ${secs}s, so the server returned more than 1000 records a second"
+	# About once a second, so a run of 3 seconds has at least 2.
+	python3 test/e2e/summary.py "$work/log" --min-status 2 ||
+		fail "-L 1000 --parallel 4: status lines"
 
 	# -l takes the node's IP address, and replaces -h.
 	[ -n "$network" ] || all+=("--max-records 100 -l $host:3000")
@@ -163,8 +206,8 @@ check_sampling() {
 		[[ "$opts" != *" -l "* ]] || target=
 		rc=0
 		run bin/asvalidation $target -n test -o "$work/report.ndjson" -r $opts \
-			>"$work/log" 2>&1 || rc=$?
-		checked=$(sed -nE 's/.*Checked ([0-9]+) record\(s\)$/\1/p' "$work/log")
+			2>"$work/log" || rc=$?
+		checked=$(python3 test/e2e/summary.py "$work/log" records_scanned)
 		max=$(echo "$opts" | awk '{ print $2 }')
 		lines=$(wc -l <"$work/report.ndjson" | tr -d ' ')
 		echo "$1 $opts: exit $rc, ${checked:-?} checked, $lines reported"
@@ -212,6 +255,8 @@ start "$image_57" 5.7 linux/amd64 "$conf_57"
 load mixed-only
 check 5.7
 check_sampling 5.7
+check_stdout 5.7
+check_terminal 5.7
 
 new_volume
 start "$image_72" 7.2
@@ -234,6 +279,8 @@ check_rewrite 8.2.0
 upgrade "$image_821" 8.2.1
 check 8.2.1
 check_rewrite 8.2.1 rejects-strict
+check_stdout 8.2.1
+check_terminal 8.2.1
 
 if [ "$failures" -ne 0 ]; then
 	echo "e2e: $failures failure(s)"

@@ -133,5 +133,4 @@ typedef struct {
 	void *conf;                                 ///< The global configuration and stats.
 	char (*node_names)[][AS_NODE_NAME_SIZE];    ///< The cluster nodes to be backed up.
 	uint32_t n_node_names;                      ///< The number of cluster nodes to be backed up.
-	FILE *mach_fd;                              ///< The file descriptor for the machine-readable
 } counter_thread_args;

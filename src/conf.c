@@ -530,7 +530,11 @@ config_backup(toml_table_t *conftab, backup_config *c, const char *instance,
 			status = config_str(curtab, name, (void*)&c->node_list);
 
 		} else if (! strcasecmp("machine", name)) {
-			status = config_str(curtab, name, (void*)&c->machine);
+			snprintf(errbuf, ERR_BUF_SIZE, "`%s` in `%s` section was removed in "
+					"asvalidation 3.0. Redirect standard error to read the JSON "
+					"status and summary lines.", name, asbackup);
+			removed_key = true;
+			return false;
 
 		} else if (! strcasecmp("directory", name) ||
 				! strcasecmp("file-limit", name)) {

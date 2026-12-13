@@ -26,6 +26,32 @@
 static pthread_mutex_t mutex = MUTEX_INIT;                  ///< Mutex used by safe_lock()
                                                             ///  and safe_unlock().
 bool verbose = false;                                       ///< Enables verbose logging.
+bool log_tty = false;                                       ///< Standard error is a terminal.
+
+// Serializes every write to standard error, so that log lines, the progress
+// bar and the status lines don't interleave.
+static pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+// The progress bar on the terminal's last line, or "" when none is shown. A
+// log line clears it, and redraws it below.
+static char log_bar_line[512];
+
+static void
+bar_clear(void)
+{
+	if (log_bar_line[0] != 0) {
+		fputs("\r\033[K", stderr);
+	}
+}
+
+static void
+bar_draw(void)
+{
+	if (log_bar_line[0] != 0) {
+		fputs(log_bar_line, stderr);
+		fflush(stderr);
+	}
+}
 
 ///
 /// Determine the current thread's ID.
@@ -109,7 +135,51 @@ log_line(const char *tag, const char *prefix, const char *format, va_list args, 
 	}
 
 	buffer[index] = 0;
+
+	pthread_mutex_lock(&log_mutex);
+	bar_clear();
 	fprintf(stderr, "%s\n", buffer);
+	bar_draw();
+	pthread_mutex_unlock(&log_mutex);
+}
+
+void
+log_init(void)
+{
+	log_tty = isatty(STDERR_FILENO) == 1;
+}
+
+void
+log_raw(const char *line)
+{
+	pthread_mutex_lock(&log_mutex);
+	bar_clear();
+	fprintf(stderr, "%s\n", line);
+	bar_draw();
+	pthread_mutex_unlock(&log_mutex);
+}
+
+void
+log_bar(const char *bar)
+{
+	pthread_mutex_lock(&log_mutex);
+	bar_clear();
+	snprintf(log_bar_line, sizeof(log_bar_line), "%s", bar);
+	bar_draw();
+	pthread_mutex_unlock(&log_mutex);
+}
+
+void
+log_bar_end(void)
+{
+	pthread_mutex_lock(&log_mutex);
+
+	if (log_bar_line[0] != 0) {
+		fputc('\n', stderr);
+		log_bar_line[0] = 0;
+	}
+
+	pthread_mutex_unlock(&log_mutex);
 }
 
 ///
@@ -293,7 +363,9 @@ log_callback(as_log_level level, const char *func, const char *file, uint32_t li
 void
 enable_client_log(void)
 {
-	as_log_set_level(AS_LOG_LEVEL_INFO);
+	// Its informational lines would break the JSON lines on a redirected
+	// standard error. -v raises the level.
+	as_log_set_level(AS_LOG_LEVEL_WARN);
 	as_log_set_callback(log_callback);
 }
 

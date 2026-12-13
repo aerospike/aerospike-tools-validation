@@ -78,11 +78,21 @@ typedef struct {
 } node_spec;
 
 extern bool verbose;
+extern bool log_tty;
 
 extern void ver(const char *format, ...) __attribute__ ((format (printf, 1, 2)));
 extern void inf(const char *format, ...) __attribute__ ((format (printf, 1, 2)));
 extern void err(const char *format, ...) __attribute__ ((format (printf, 1, 2)));
 extern void err_code(const char *format, ...) __attribute__ ((format (printf, 1, 2)));
+// Sets log_tty from standard error.
+extern void log_init(void);
+// Writes a line as it is, without a timestamp.
+extern void log_raw(const char *line);
+// Draws the progress bar in place on the terminal's last line, replacing the
+// one drawn before. Log lines written meanwhile appear above it.
+extern void log_bar(const char *bar);
+// Ends the bar's line, so the next line starts below it.
+extern void log_bar_end(void);
 extern void hex_dump_ver(const void *data, uint32_t len);
 extern void hex_dump_inf(const void *data, uint32_t len);
 extern void hex_dump_err(const void *data, uint32_t len);
