@@ -72,6 +72,8 @@ typedef struct cdt_stats_s {
 ///
 typedef struct {
 	char* host;
+	char* tls_name;                     ///< The TLS name of each host that doesn't give one.
+	char* prefer_racks;                 ///< The racks to read from, by preference.
 	bool use_services_alternate;
 	int32_t port;
 	char* user;

@@ -151,7 +151,8 @@ endif
 TESTS := $(DIR_TEST_BIN)/test_cdt_walk $(DIR_TEST_BIN)/test_cdt_diff \
 		$(DIR_TEST_BIN)/test_cdt_check $(DIR_TEST_BIN)/test_vector_check \
 		$(DIR_TEST_BIN)/test_msgpack_in $(DIR_TEST_BIN)/test_record_check \
-		$(DIR_TEST_BIN)/test_report $(DIR_TEST_BIN)/test_scan_plan
+		$(DIR_TEST_BIN)/test_report $(DIR_TEST_BIN)/test_scan_plan \
+		$(DIR_TEST_BIN)/test_hosts
 
 E2E_CFLAGS := -std=gnu99 -g -O2 -fno-strict-aliasing -Wall -Wextra \
 		-Wconversion -Wsign-conversion -Wmissing-declarations -D_GNU_SOURCE \
@@ -238,6 +239,11 @@ $(DIR_TEST_BIN)/test_scan_plan: $(DIR_TEST)/test_scan_plan.c $(DIR_SRC)/scan_pla
 		$(DIR_INC)/scan_plan.h | $(DIR_TEST_BIN)
 	$(CC) $(TEST_CFLAGS) -I$(DIR_INC) -o $@ $(DIR_TEST)/test_scan_plan.c \
 		$(DIR_SRC)/scan_plan.c
+
+$(DIR_TEST_BIN)/test_hosts: $(DIR_TEST)/test_hosts.c $(DIR_SRC)/utils.c $(INCS) \
+		| $(DIR_TEST_BIN)
+	$(CC) $(TEST_CFLAGS) -fno-sanitize=alignment $(TEST_INCLUDES) -o $@ \
+		$(DIR_TEST)/test_hosts.c $(DIR_SRC)/utils.c $(TEST_LIBRARIES)
 
 $(DIR_TEST_BIN)/test_msgpack_in: $(DIR_TEST)/test_msgpack_in.c \
 		$(DIR_SRC)/msgpack_in.c $(INCS) | $(DIR_TEST_BIN)

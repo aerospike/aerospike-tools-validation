@@ -140,6 +140,8 @@ check_sampling() {
 		"--max-records 100 -X 0-2048" "--max-records 100 -X 0-1024,2048-1024")
 
 	check_validation "$1" "--parallel 7"
+	# The server's default rack is 0.
+	check_validation "$1" "--prefer-racks 0,1"
 
 	# -L caps each server however --parallel splits the scan: here 4 scans at
 	# 250 records per second each, so about 3000 records take 3 seconds. Each

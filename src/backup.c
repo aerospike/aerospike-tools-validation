@@ -1391,6 +1391,11 @@ usage(const char *name)
 	fprintf(stderr, " --tls-crl-checkall   Enable CRL checking for entire certificate chain. An\n"
                 	"                      error occurs if a valid CRL files cannot be found in\n"
                     "                      tls_capath.\n");
+	fprintf(stderr, " --tls-name=TLS_NAME\n");
+	fprintf(stderr, "                      The TLS name of each host that doesn't give one in\n"
+                    "                      --host.\n");
+	fprintf(stderr, " --tls-log-session-info\n");
+	fprintf(stderr, "                      Log TLS session information for each connection.\n");
 
 
 	fprintf(stderr, "[asvalidation]\n");
@@ -1421,6 +1426,10 @@ usage(const char *name)
 	fprintf(stderr, "                      every node at once, so each node serves this many\n");
 	fprintf(stderr, "                      scans. Default: 1. --records-per-second is divided\n");
 	fprintf(stderr, "                      among them.\n");
+	fprintf(stderr, "  --prefer-racks <rack id 1>[,<rack id 2>[,...]]\n");
+	fprintf(stderr, "                      Read each partition from a node on these racks,\n");
+	fprintf(stderr, "                      in this order of preference, when one holds it.\n");
+	fprintf(stderr, "                      Cannot be used with --node-list.\n");
 	fprintf(stderr, "  --max-records <n>\n");
 	fprintf(stderr, "                      Check at most about n records, divided among the\n");
 	fprintf(stderr, "                      scans, then among the nodes. Default: all records.\n");
@@ -1516,6 +1525,11 @@ main(int32_t argc, char **argv)
 		{ "tls-keyfile", required_argument, NULL, TLS_OPT_KEY_FILE },
 		{ "tls-keyfile-password", optional_argument, NULL, TLS_OPT_KEY_FILE_PASSWORD },
 		{ "tls-certfile", required_argument, NULL, TLS_OPT_CERT_FILE },
+		{ "tls-name", required_argument, NULL, TLS_OPT_NAME },
+		// The spellings the documentation uses, beside the ones above.
+		{ "tls-log-session-info", no_argument, NULL, TLS_OPT_LOG_SESSION_INFO },
+		{ "tls-crl-checkall", no_argument, NULL, TLS_OPT_CRL_CHECK_ALL },
+		{ "tls-cert-blacklist", required_argument, NULL, TLS_OPT_CERT_BLACK_LIST },
 
 		// asvalidation section in config file
 		{ "parallel", required_argument, NULL, 'w' },
@@ -1525,6 +1539,7 @@ main(int32_t argc, char **argv)
 		{ "set", required_argument, NULL, 's' },
 		{ "output-file", required_argument, NULL, 'o' },
 		{ "include-bin-data", no_argument, NULL, INCLUDE_BIN_DATA_OPT },
+		{ "prefer-racks", required_argument, NULL, PREFER_RACKS_OPT },
 		{ "max-records", required_argument, NULL, MAX_RECORDS_OPT },
 		{ "remove-files", no_argument, NULL, 'r' },
 		{ "partition-list", required_argument, NULL, 'X' },
@@ -1783,6 +1798,14 @@ main(int32_t argc, char **argv)
 			conf.tls.cert_blacklist = safe_strdup(optarg);
 			break;
 
+		case TLS_OPT_NAME:
+			conf.tls_name = safe_strdup(optarg);
+			break;
+
+		case PREFER_RACKS_OPT:
+			conf.prefer_racks = safe_strdup(optarg);
+			break;
+
 		case TLS_OPT_LOG_SESSION_INFO:
 			conf.tls.log_session_info = true;
 			break;
@@ -1935,6 +1958,16 @@ main(int32_t argc, char **argv)
 		goto cleanup1;
 	}
 
+	// Racks apply to partition scans only, and -l scans the nodes it names.
+	if (conf.node_list != NULL && conf.prefer_racks != NULL) {
+		err("prefer-racks is mutually exclusive with node-list");
+		goto cleanup1;
+	}
+
+	if (conf.prefer_racks != NULL && ! parse_rack_ids(conf.prefer_racks, NULL)) {
+		goto cleanup1;
+	}
+
 	// --parallel counts the nodes scanned at once with -l, and the partition
 	// ranges otherwise, each of which reads from every node at once.
 	if (conf.parallel == 0) {
@@ -2017,6 +2050,16 @@ main(int32_t argc, char **argv)
 	if (! as_config_add_hosts(&as_conf, conf.host, (uint16_t)conf.port)) {
 		err("Invalid conf.host(s) string %s", conf.host);
 		goto cleanup3;
+	}
+
+	if (conf.tls_name != NULL) {
+		set_default_tls_name(&as_conf, conf.tls_name);
+	}
+
+	if (conf.prefer_racks != NULL) {
+		as_conf.rack_aware = true;
+		parse_rack_ids(conf.prefer_racks, &as_conf);
+		policy.replica = AS_POLICY_REPLICA_PREFER_RACK;
 	}
 
 	if (conf.auth_mode && ! as_auth_mode_from_string(&as_conf.auth_mode,
@@ -2361,6 +2404,14 @@ cleanup1:
 		cf_free(conf.node_list);
 	}
 
+	if (conf.tls_name != NULL) {
+		cf_free(conf.tls_name);
+	}
+
+	if (conf.prefer_racks != NULL) {
+		cf_free(conf.prefer_racks);
+	}
+
 	if (conf.bin_list != NULL) {
 		cf_free(conf.bin_list);
 	}
@@ -2418,6 +2469,8 @@ config_default(backup_config *conf)
 	conf->remove_files = false;
 	conf->bin_list = NULL;
 	conf->node_list = NULL;
+	conf->tls_name = NULL;
+	conf->prefer_racks = NULL;
 	conf->partition_str = NULL;
 	memset(&conf->filters_v, 0, sizeof(as_vector));
 	conf->output_file = NULL;

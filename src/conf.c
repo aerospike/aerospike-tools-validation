@@ -291,6 +291,12 @@ config_backup_cluster(toml_table_t *conftab, backup_config *c, const char *insta
 		} else if (! strcasecmp("tls-cert-blacklist", name)) {
 			status = config_str(curtab, name, (void*)&c->tls.cert_blacklist);
 
+		} else if (! strcasecmp("tls-name", name)) {
+			status = config_str(curtab, name, (void*)&c->tls_name);
+
+		} else if (! strcasecmp("tls-log-session-info", name)) {
+			status = config_bool(curtab, name, (void*)&c->tls.log_session_info);
+
 		} else {
 			snprintf(errbuf, ERR_BUF_SIZE, "Unknown parameter `%s` in `%s` section.", name,
 					cluster);
@@ -501,6 +507,9 @@ config_backup(toml_table_t *conftab, backup_config *c, const char *instance,
 			if (status) {
 				c->max_records = (uint64_t)n;
 			}
+
+		} else if (! strcasecmp("prefer-racks", name)) {
+			status = config_str(curtab, name, (void*)&c->prefer_racks);
 
 		} else if (! strcasecmp("include-bin-data", name)) {
 			status = config_bool(curtab, name, (void*)&c->include_bin_data);
