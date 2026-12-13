@@ -19,7 +19,7 @@
 // vector check rule, and lists/maps holding bytes with subtype 16.
 //
 //   load      writes the records, and prints what asvalidation should report
-//             for them: EXPECT, RULES, FLAGGED and OUTLINE lines
+//             for them: EXPECT, RULES, FLAGGED, FINDING and DATA lines
 //   verify    checks the stored records against what was loaded (--unfixed)
 //             or what --vector-fix should leave (--fixed)
 //   gencheck  runs record_check() on records read back from the server, some
@@ -53,6 +53,7 @@
 
 #include <backup.h>
 #include <record_check.h>
+#include <report.h>
 #include <vector_check.h>
 
 #include "../unit/test_buf.h"
@@ -441,7 +442,7 @@ build(void)
 	b = add_bin(r, "i", BIN_INT, AS_BYTES_INTEGER);
 	b->ival = 7;
 
-	// The output file must hold every bin type of a flagged record.
+	// A flagged record holding other bin types: only the list is reported.
 	r = add_rec("other-bin-types");
 	add_cdt(r, "l", BIN_CDT, AS_BYTES_LIST, cdt_list_d1);
 	add_bin(r, "h", BIN_HLL, AS_BYTES_HLL);
@@ -594,16 +595,38 @@ bytes_are(as_bin *bin, as_bytes_type type, const tbuf *want)
 			memcmp(as_bytes_get(b), want->buf, want->sz) == 0;
 }
 
-// The line the output file holds for a type-16 bin: a blob, base64-encoded.
+// What the report says of a bin: a "FINDING key bin mode fixable label" line
+// for each finding, and a DATA line with the bytes as loaded, base64-encoded.
+// The mode is "keys" for the map key finding, which only a run that checks
+// map keys reports, and "-" for the others.
 static void
-print_blob_line(const tbin *b)
+print_report_lines(const char *key, const tbin *b)
 {
+	switch (b->cls) {
+	case BIN_MALFORMED:
+		printf("FINDING %s %s - 1 Malformed vector: %s\n", key, b->name,
+				vector_result_str(b->rule));
+		break;
+	case BIN_CDT_KEY:
+		// The vector fix leaves a vector key alone.
+		printf("FINDING %s %s keys 0 Invalid Keys\n", key, b->name);
+		printf("FINDING %s %s - 0 List/Map bins with vector bytes\n", key,
+				b->name);
+		break;
+	case BIN_CDT:
+		printf("FINDING %s %s - 1 List/Map bins with vector bytes\n", key,
+				b->name);
+		break;
+	default:
+		return;
+	}
+
 	uint32_t enc_sz = cf_b64_encoded_len(b->orig.sz);
 	char *enc = malloc(enc_sz + 1);
 
 	cf_b64_encode(b->orig.buf, b->orig.sz, enc);
 	enc[enc_sz] = 0;
-	printf("OUTLINE - B %s %u %s\n", b->name, enc_sz, enc);
+	printf("DATA %s %s %s\n", key, b->name, enc);
 	free(enc);
 }
 
@@ -684,12 +707,36 @@ reset_bc(backup_config *bc, bool vector_fix, bool cdt_fix)
 	bc->cdt_fix = cdt_fix;
 }
 
+// Runs record_check(). With 'rr', leaves the report there; the caller destroys
+// it while rec exists.
 static void
-run_check(aerospike *as, as_record *rec, backup_config *bc)
+run_check(aerospike *as, as_record *rec, backup_config *bc, record_report *rr)
 {
 	uint32_t deepest = 0;
+	record_report own = { 0 };
 
-	record_check(as, rec, bc, &deepest);
+	record_check(as, rec, bc, &deepest, rr != NULL ? rr : &own);
+	report_destroy(&own);
+}
+
+// Whether the report gives the named bin's finding that fix result, and for a
+// failed or skipped fix, that reason.
+static bool
+fix_is(record_report *rr, const char *bin, finding_label label, fix_result fix,
+		const char *reason)
+{
+	for (uint32_t i = 0; i < rr->n_bins; i++) {
+		if (strcmp(rr->bins[i].bin->name, bin) != 0) {
+			continue;
+		}
+
+		const finding *f = report_find(rr, rr->bins[i].bin, label);
+
+		return f != NULL && f->fix == fix &&
+				strcmp(f->reason, reason != NULL ? reason : "") == 0;
+	}
+
+	return false;
 }
 
 static uint16_t
@@ -767,10 +814,17 @@ gc_updated(aerospike *as, const char *ns, const gc_data *d)
 	put_bins(as, ns, k, &rec);
 	as_record_destroy(&rec);
 
+	record_report rr = { 0 };
+	const char *changed = "record changed since it was read";
+
 	reset_bc(&bc, true, false);
-	run_check(as, stale, &bc);
+	run_check(as, stale, &bc, &rr);
 	check(fixed_count(&bc) == 0 && bc.vector.fix_failed == n_vec &&
 			bc.vector.cdt_fix_failed == 1, "a stale read was fixed", k, NULL);
+	check((g_no_type16 || fix_is(&rr, "v", LABEL_MALFORMED_VECTOR, FIX_FAILED,
+			changed)) && fix_is(&rr, "l", LABEL_CDT_VECTOR, FIX_FAILED, changed),
+			"the report doesn't say the record changed", k, NULL);
+	report_destroy(&rr);
 	check((g_no_type16 ||
 			bytes_are(find_bin(stale, "v"), AS_BYTES_VECTOR, &d->v_size)) &&
 			bytes_are(find_bin(stale, "l"), AS_BYTES_LIST, &d->l_orig),
@@ -784,9 +838,13 @@ gc_updated(aerospike *as, const char *ns, const gc_data *d)
 			"overwrote the update", k, NULL);
 
 	reset_bc(&bc, true, false);
-	run_check(as, cur, &bc);
+	run_check(as, cur, &bc, &rr);
 	check(bc.vector.fixed == n_vec && bc.vector.cdt_fixed == 1 &&
 			failed_count(&bc) == 0, "not fixed", k, NULL);
+	check((g_no_type16 || fix_is(&rr, "v", LABEL_MALFORMED_VECTOR, FIX_FIXED,
+			NULL)) && fix_is(&rr, "l", LABEL_CDT_VECTOR, FIX_FIXED, NULL),
+			"the report doesn't say fixed", k, NULL);
+	report_destroy(&rr);
 	check(cur->gen == 3 && (g_no_type16 ||
 			bytes_are(find_bin(cur, "v"), AS_BYTES_BLOB, &d->v_non_finite)) &&
 			bytes_are(find_bin(cur, "l"), AS_BYTES_LIST, &d->l_fixed),
@@ -822,9 +880,15 @@ gc_deleted(aerospike *as, const char *ns, const gc_data *d)
 	as_record *gone = get_raw(as, ns, k, &st);
 
 	remove_key(as, ns, k);
+	record_report rr = { 0 };
+
 	reset_bc(&bc, true, false);
-	run_check(as, gone, &bc);
+	run_check(as, gone, &bc, &rr);
 	check(bc.vector.cdt_fix_failed == 1, "counted as fixed", k, NULL);
+	check(fix_is(&rr, "l", LABEL_CDT_VECTOR, FIX_FAILED,
+			"record changed since it was read"),
+			"the report doesn't say the record changed", k, NULL);
+	report_destroy(&rr);
 	as_record_destroy(gone);
 
 	gone = get_raw(as, ns, k, &st);
@@ -859,7 +923,7 @@ gc_ordered(aerospike *as, const char *ns, const gc_data *d)
 	as_record *ord = get_raw(as, ns, k, &st);
 
 	reset_bc(&bc, true, false);
-	run_check(as, ord, &bc);
+	run_check(as, ord, &bc, NULL);
 	check(bc.vector.cdt_fix_failed == 1 && bc.vector.cdt_fixed == 0 &&
 			bc.vector.fixed == n_vec && bc.vector.fix_failed == 0, "counters",
 			k, NULL);
@@ -897,7 +961,7 @@ gc_valid(aerospike *as, const char *ns, const gc_data *d)
 	as_record *valid = get_raw(as, ns, k, &st);
 
 	reset_bc(&bc, true, false);
-	run_check(as, valid, &bc);
+	run_check(as, valid, &bc, NULL);
 	check(bc.vector.bins == 1 && bc.vector.results[VECTOR_OK] == 1 &&
 			fixed_count(&bc) + failed_count(&bc) == 0, "counters", k, NULL);
 	as_record_destroy(valid);
@@ -936,10 +1000,16 @@ gc_list_fix_skipped(aerospike *as, const char *ns, const gc_data *d)
 	backup_config bc;
 	as_record *read = read_padded(as, ns, k, d, &d->clean);
 
+	record_report rr = { 0 };
+
 	reset_bc(&bc, false, true);
-	run_check(as, read, &bc);
+	run_check(as, read, &bc, &rr);
 	check(bc.cdt_fix_skipped_vector == 1 && bc.cdt_list.fixed == 0,
 			"the list fix wasn't skipped", k, NULL);
+	check(fix_is(&rr, "c", LABEL_PADDING, FIX_SKIPPED,
+			"vector findings left in the record"),
+			"the report doesn't say the list fix was skipped", k, NULL);
+	report_destroy(&rr);
 	as_record_destroy(read);
 	check(stored_gen(as, ns, k) == 1, "written", k, NULL);
 }
@@ -954,11 +1024,16 @@ gc_list_fix_after(aerospike *as, const char *ns, const gc_data *d)
 	as_status st;
 	as_record *read = read_padded(as, ns, k, d, &d->clean);
 
+	record_report rr = { 0 };
+
 	reset_bc(&bc, true, true);
-	run_check(as, read, &bc);
+	run_check(as, read, &bc, &rr);
 	check(fixed_count(&bc) == 1 && failed_count(&bc) == 0 &&
 			bc.cdt_list.fixed == 1 && bc.cdt_fix_skipped_vector == 0,
 			"counters", k, NULL);
+	check(fix_is(&rr, "c", LABEL_PADDING, FIX_FIXED, NULL),
+			"the report doesn't say the list was fixed", k, NULL);
+	report_destroy(&rr);
 	as_record_destroy(read);
 
 	as_record *after = get_raw(as, ns, k, &st);
@@ -979,10 +1054,16 @@ gc_padded_vector_list(aerospike *as, const char *ns, const gc_data *d)
 	as_status st;
 	as_record *read = read_padded(as, ns, k, d, &d->l_orig);
 
+	record_report rr = { 0 };
+
 	reset_bc(&bc, true, true);
-	run_check(as, read, &bc);
+	run_check(as, read, &bc, &rr);
 	check(fixed_count(&bc) == 2 && failed_count(&bc) == 0 &&
 			bc.cdt_list.fixed == 1, "counters", k, NULL);
+	check(fix_is(&rr, "c", LABEL_CDT_VECTOR, FIX_FIXED, NULL) &&
+			fix_is(&rr, "c", LABEL_PADDING, FIX_FIXED, NULL),
+			"the report doesn't say the list was fixed", k, NULL);
+	report_destroy(&rr);
 	check(bytes_are(find_bin(read, "c"), AS_BYTES_LIST, &d->l_fixed),
 			"the read doesn't match the write", k, NULL);
 	as_record_destroy(read);
@@ -1025,7 +1106,7 @@ gc_refused(aerospike *as, const char *ns, const gc_data *d, const char *k,
 
 	set_raw_copy(read, "m", bad, AS_BYTES_MAP);
 	reset_bc(&bc, true, false);
-	run_check(as, read, &bc);
+	run_check(as, read, &bc, NULL);
 	check(bc.vector.fixed == 1 && bc.vector.cdt_fix_failed == 1 &&
 			bc.vector.cdt_fixed == 1, "counters", k, NULL);
 	as_record_destroy(read);
@@ -1060,7 +1141,7 @@ gc_unfixable(aerospike *as, const char *ns, const gc_data *d, const char *k,
 
 	set_raw_copy(read, "l", bad, type);
 	reset_bc(&bc, true, false);
-	run_check(as, read, &bc);
+	run_check(as, read, &bc, NULL);
 	check(bc.vector.cdt_bins == 1 && bc.vector.cdt_fix_failed == 1 &&
 			bc.vector.cdt_fixed == 0 && bc.cdt_depth_over == want_over,
 			"counters", k, NULL);
@@ -1122,7 +1203,7 @@ gc_order_fix(aerospike *as, const char *ns, const gc_data *d)
 					&d->swapped);
 
 	reset_bc(&bc, false, true);
-	run_check(as, read, &bc);
+	run_check(as, read, &bc, NULL);
 	check(bc.cdt_list.fixed == 1 && bc.cdt_fix_skipped_vector == 0,
 			"the order fix didn't run", k, NULL);
 	as_record_destroy(read);
@@ -1140,7 +1221,7 @@ gc_order_fix_unfixable(aerospike *as, const char *ns, const gc_data *d)
 			AS_BYTES_LIST, &d->swapped);
 
 	reset_bc(&bc, true, true);
-	run_check(as, read, &bc);
+	run_check(as, read, &bc, NULL);
 	check(bc.vector.cdt_fix_failed == 1 && bc.cdt_list.fixed == 1 &&
 			bc.cdt_fix_skipped_vector == 0, "the order fix didn't run", k, NULL);
 	as_record_destroy(read);
@@ -1166,7 +1247,7 @@ gc_order_fix_updated(aerospike *as, const char *ns, const gc_data *d)
 	as_record_destroy(&rec);
 
 	reset_bc(&bc, true, true);
-	run_check(as, read, &bc);
+	run_check(as, read, &bc, NULL);
 	check(bc.cdt_list.fixed == 0 && bc.cdt_fix_skipped_vector == 1,
 			"the order fix wasn't skipped", k, NULL);
 	as_record_destroy(read);
@@ -1184,7 +1265,7 @@ gc_order_fix_vector(aerospike *as, const char *ns, const gc_data *d)
 			&d->swapped_vec);
 
 	reset_bc(&bc, false, true);
-	run_check(as, read, &bc);
+	run_check(as, read, &bc, NULL);
 	check(bc.cdt_list.fixed == 0 && bc.cdt_fix_skipped_vector == 1,
 			"the order fix wasn't skipped", k, NULL);
 	as_record_destroy(read);
@@ -1211,7 +1292,7 @@ gc_list_fix_clean(aerospike *as, const char *ns, const gc_data *d)
 
 	set_padded(read, "c", &d->clean, AS_BYTES_LIST);
 	reset_bc(&bc, false, true);
-	run_check(as, read, &bc);
+	run_check(as, read, &bc, NULL);
 	check(bc.cdt_list.fixed == 1 && bc.cdt_fix_skipped_vector == 0,
 			"the padding fix didn't run", k, NULL);
 	check(bytes_are(find_bin(read, "c"), AS_BYTES_LIST, &d->clean),
@@ -1268,7 +1349,7 @@ gc_padded_deep(aerospike *as, const char *ns, const gc_data *d, bool vectors)
 	tb_free(&tb);
 
 	reset_bc(&bc, true, true);
-	run_check(as, read, &bc);
+	run_check(as, read, &bc, NULL);
 
 	if (vectors) {
 		check(bc.vector.cdt_fixed == 2 && bc.cdt_list.fixed == 1 &&
@@ -1320,9 +1401,12 @@ gc_vector_only(aerospike *as, const char *ns, const gc_data *d)
 	reset_bc(&bc, true, true);
 	bc.vector_only = true;
 	bc.check_map_keys = false;
-	check(! record_check(as, read, &bc, &deepest) && deepest == 1 &&
+	record_report rr = { 0 };
+
+	check(! record_check(as, read, &bc, &deepest, &rr) && deepest == 1 &&
 			bc.cdt_list.fixed == 0 && bc.cdt_fix_skipped_vector == 0,
 			"the list was checked", k, NULL);
+	report_destroy(&rr);
 	as_record_destroy(read);
 	check(stored_gen(as, ns, k) == 1, "written", k, NULL);
 }
@@ -1425,15 +1509,7 @@ load(aerospike *as, const char *ns)
 				continue;
 			}
 
-			if (b->type == AS_BYTES_VECTOR) {
-				print_blob_line(b);
-			}
-			else if (b->cls == BIN_BOOL) {
-				printf("OUTLINE - Z %s %c\n", b->name, b->ival != 0 ? 'T' : 'F');
-			}
-			else if (b->cls == BIN_HLL) {
-				printf("OUTPREFIX - Y %s \n", b->name);
-			}
+			print_report_lines(r->key, b);
 		}
 
 		if (flagged) {

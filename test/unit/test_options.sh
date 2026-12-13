@@ -56,7 +56,7 @@ write_conf() {
 }
 
 base=(-h 127.0.0.1 -p 1 -n test)
-out=$work/out.asb
+out=$work/report.ndjson
 cli=(--no-config-file "${base[@]}" -o "$out")
 removed='was removed in asvalidation 3\.0'
 
@@ -73,6 +73,16 @@ for opt in -N --nice; do
 	expect 1 "$removed.*--records-per-second" "${cli[@]}" "$opt" 8
 	expect 1 "$removed.*--records-per-second" "${cli[@]}" "$opt"
 done
+
+# --compact says why it's gone, as does its config key.
+for opt in -C --compact; do
+	expect 1 "$removed, since the report holds no bin values" "${cli[@]}" "$opt"
+done
+
+write_conf "$conf" '[asvalidation]\ncompact = true\n'
+expect 1 "Error in config file \[0:$conf\]: \`compact\` .*$removed, because the report holds no bin values" \
+	--only-config-file "$conf" "${base[@]}" -o "$out"
+not_started
 
 # -o is required, and takes a file, not a directory.
 expect 1 'Please specify an output file (-o)' --no-config-file "${base[@]}"
@@ -160,7 +170,9 @@ expect 1 "Starting validation .* to $out" --only-config-file "$conf" "${base[@]}
 expect 1 "Starting validation .* to $out" "${cli[@]}" -r -L 100
 expect 1 'Starting validation .* to \[stdout\]' --no-config-file "${base[@]}" -o -
 
-write_conf "$conf" "[asvalidation]\noutput-file = \"$out\"\nrecords-per-second = 100\n"
+expect 1 "Starting validation .* to $out" "${cli[@]}" --include-bin-data
+
+write_conf "$conf" "[asvalidation]\noutput-file = \"$out\"\nrecords-per-second = 100\ninclude-bin-data = true\n"
 expect 1 "Starting validation .* to $out" --only-config-file "$conf" "${base[@]}"
 
 echo "test_options: $checks checks, $failures failures"

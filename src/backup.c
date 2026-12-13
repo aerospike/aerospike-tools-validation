@@ -23,7 +23,7 @@
 
 #include <backup.h>
 #include <conf.h>
-#include <enc_text.h>
+#include <report.h>
 #include <record_check.h>
 #include <utils.h>
 #include <vector_check.h>
@@ -109,21 +109,16 @@ close_file(FILE **fd, void **fd_buf)
 }
 
 ///
-/// Initializes the output file.
-///
-///   - Creates the output file.
-///   - Allocates an I/O buffer for it.
-///   - Writes the version header and meta data (e.g., the namespace) to the output file.
+/// Creates the output file, which holds the report, and allocates an I/O buffer for it.
 ///
 /// @param file_path   The path of the output file to be created, or "-" for stdout.
-/// @param ns          The namespace that is being validated.
 /// @param fd          The file descriptor of the created output file.
 /// @param fd_buf      The I/O buffer allocated for the file descriptor.
 ///
 /// @result            `true`, if successful.
 ///
 static bool
-open_file(const char *file_path, const char *ns, FILE **fd, void **fd_buf)
+open_file(const char *file_path, FILE **fd, void **fd_buf)
 {
 	if (verbose) {
 		ver("Opening output file %s", file_path);
@@ -157,26 +152,8 @@ open_file(const char *file_path, const char *ns, FILE **fd, void **fd_buf)
 		inf("Created new output file %s", file_path);
 	}
 
-	if (verbose) {
-		ver("Initializing output file");
-	}
-
 	*fd_buf = safe_malloc(IO_BUF_SIZE);
 	setbuffer(*fd, *fd_buf, IO_BUF_SIZE);
-
-	uint64_t bytes = 0;
-
-	if (fprintf_bytes(&bytes, *fd, "Validation Version " VERSION_1_1 "\n") < 0) {
-		err_code("Error while writing header to output file %s", file_path);
-		close_file(fd, fd_buf);
-		return false;
-	}
-
-	if (fprintf_bytes(&bytes, *fd, META_PREFIX META_NAMESPACE " %s\n", escape(ns)) < 0) {
-		err_code("Error while writing meta data to output file %s", file_path);
-		close_file(fd, fd_buf);
-		return false;
-	}
 
 	return true;
 }
@@ -192,7 +169,8 @@ atomic_max(uint32_t *target, uint32_t value)
 }
 
 ///
-/// Checks one scanned record and writes it to the output file if it's flagged.
+/// Checks one scanned record, and writes its report line to the output file if it has a
+/// finding.
 ///
 /// @param pnc  The per-node context.
 /// @param val  The record.
@@ -225,21 +203,33 @@ scan_record(per_node_context *pnc, const as_val *val)
 
 	atomic_incr(&pnc->conf->rec_count_checked);
 
-	if (! record_check(pnc->conf->as, rec, pnc->conf, &pnc->cdt_deepest)) {
+	record_report rr = { 0 };
+
+	if (! record_check(pnc->conf->as, rec, pnc->conf, &pnc->cdt_deepest, &rr)) {
+		report_destroy(&rr);
 		return true;
 	}
+
+	char detected_at[REPORT_TIME_SZ];
+	report_line line = { 0 };
+
+	report_time(detected_at);
+	report_format(&line, rec, &rr, detected_at, pnc->conf->include_bin_data);
+	report_destroy(&rr);
 
 	// The threads share the output file, so they write one at a time.
 	safe_lock();
 
-	uint64_t bytes = 0;
-	bool ok = pnc->conf->encoder->put_record(&bytes, pnc->fd,
-			pnc->conf->compact, rec);
+	bool ok = fwrite(line.buf, 1, line.len, pnc->fd) == line.len;
 
 	safe_unlock();
 
-	if (!ok) {
-		err("Error while storing record in output file");
+	uint64_t bytes = line.len;
+
+	report_line_free(&line);
+
+	if (! ok) {
+		err_code("Error while writing to the output file");
 		return false;
 	}
 
@@ -1270,7 +1260,7 @@ usage(const char *name)
 	fprintf(stderr, "                      Only check list/map nesting depth and map keys,\n");
 	fprintf(stderr, "                      plus the vector checks, skipping the order,\n");
 	fprintf(stderr, "                      duplicate key and padding checks. Records with\n");
-	fprintf(stderr, "                      vector findings go to the output file. Cannot be\n");
+	fprintf(stderr, "                      vector findings go in the report. Cannot be\n");
 	fprintf(stderr, "                      used with --cdt-fix-ordered-list-unique.\n");
 	fprintf(stderr, " --fail-on-cdt-depth\n");
 	fprintf(stderr, "                      Exit with code %d if any list/map is nested\n",
@@ -1385,16 +1375,17 @@ usage(const char *name)
 	fprintf(stderr, "  -s, --set <set>\n");
 	fprintf(stderr, "                      The set to be validated. Default: all sets.\n");
 	fprintf(stderr, "  -o, --output-file <file>\n");
-	fprintf(stderr, "                      The output file. Use - for stdout. Required.\n");
+	fprintf(stderr, "                      The findings report: one JSON line for each record\n");
+	fprintf(stderr, "                      with a finding. Use - for stdout. Required.\n");
+	fprintf(stderr, "  --include-bin-data\n");
+	fprintf(stderr, "                      Add each reported bin's bytes, as read before any\n");
+	fprintf(stderr, "                      fix, to the report, base64-encoded.\n");
 	fprintf(stderr, "  -L, --records-per-second <rps>\n");
 	fprintf(stderr, "                      Limit returned records per second (rps) rate for each server.\n");
 	fprintf(stderr, "                      Do not apply rps limit if records-per-second is zero.\n");
 	fprintf(stderr, "                      Default: 0.\n");
 	fprintf(stderr, "  -v, --verbose\n");
 	fprintf(stderr, "                      Enable more detailed logging.\n");
-	fprintf(stderr, "  -C, --compact\n");
-	fprintf(stderr, "                      Do not apply base-64 encoding to BLOBs; results in smaller\n");
-	fprintf(stderr, "                      output files.\n");
 	fprintf(stderr, "  -B, --bin-list <bin 1>[,<bin 2>[,...]]\n");
 	fprintf(stderr, "                      Only include the given bins in the validation.\n");
 	fprintf(stderr, "                      Default: include all bins.\n");
@@ -1494,13 +1485,13 @@ main(int32_t argc, char **argv)
 		{ "tls-certfile", required_argument, NULL, TLS_OPT_CERT_FILE },
 
 		// asvalidation section in config file
-		{ "compact", no_argument, NULL, 'C' },
 		{ "parallel", required_argument, NULL, 'w' },
 		{ "bin-list", required_argument, NULL, 'B' },
 		{ "services-alternate", no_argument, NULL, 'S' },
 		{ "namespace", required_argument, NULL, 'n' },
 		{ "set", required_argument, NULL, 's' },
 		{ "output-file", required_argument, NULL, 'o' },
+		{ "include-bin-data", no_argument, NULL, INCLUDE_BIN_DATA_OPT },
 		{ "remove-files", no_argument, NULL, 'r' },
 		{ "partition-list", required_argument, NULL, 'X' },
 		{ "node-list", required_argument, NULL, 'l' },
@@ -1508,11 +1499,12 @@ main(int32_t argc, char **argv)
 		{ "machine", required_argument, NULL, 'm' },
 
 		// Removed in 3.0. Their handlers exit with an error that names the
-		// replacement. The argument is optional, so that the error shows
-		// without one too.
+		// replacement, or for --compact, the reason. The arguments are
+		// optional, so that the error shows without one too.
 		{ "directory", optional_argument, NULL, 'd' },
 		{ "file-limit", optional_argument, NULL, 'F' },
 		{ "nice", optional_argument, NULL, 'N' },
+		{ "compact", no_argument, NULL, 'C' },
 		{ NULL, 0, NULL, 0 }
 	};
 
@@ -1525,7 +1517,6 @@ main(int32_t argc, char **argv)
 	memset(&conf, 0, sizeof(backup_config));
 	config_default(&conf);
 
-	conf.encoder = &(backup_encoder){text_put_record};
 
 	as_policy_scan policy;
 	as_policy_scan_init(&policy);
@@ -1688,8 +1679,9 @@ main(int32_t argc, char **argv)
 			break;
 
 		case 'C':
-			conf.compact = true;
-			break;
+			err("--compact (-C) was removed in asvalidation 3.0, since the report "
+					"holds no bin values.");
+			goto cleanup1;
 
 		case 'B':
 			conf.bin_list = safe_strdup(optarg);
@@ -1818,6 +1810,10 @@ main(int32_t argc, char **argv)
 
 		case VECTOR_FAIL_OPT:
 			conf.fail_on_vector = true;
+			break;
+
+		case INCLUDE_BIN_DATA_OPT:
+			conf.include_bin_data = true;
 			break;
 
 		default:
@@ -2073,8 +2069,7 @@ main(int32_t argc, char **argv)
 	void *fd_buf = NULL;
 
 	// Open the output file now; all validation threads share it.
-	if (! open_file(conf.output_file, conf.scan->ns, &backup_args.shared_fd,
-			&fd_buf)) {
+	if (! open_file(conf.output_file, &backup_args.shared_fd, &fd_buf)) {
 		err("Error while opening shared output file");
 		goto cleanup7;
 	}
@@ -2288,7 +2283,7 @@ config_default(backup_config *conf)
 	conf->partition_str = NULL;
 	memset(&conf->filters_v, 0, sizeof(as_vector));
 	conf->output_file = NULL;
-	conf->compact = false;
+	conf->include_bin_data = false;
 	conf->parallel = DEFAULT_PARALLEL;
 	conf->machine = NULL;
 

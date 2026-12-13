@@ -45,8 +45,8 @@ typedef struct list_fix_s {
 
 // The per-record state of the checks.
 typedef struct record_state_s {
-	bool need_log;
 	bool too_deep; // a list/map is nested deeper than the server accepts
+	record_report *report;
 	as_vector findings; // vector_finding
 	as_vector list_fixes; // list_fix
 } record_state;
@@ -63,25 +63,28 @@ extern bool as_cdt_add_packed(as_packer* pk, as_operations* ops, const as_bin_na
 // Local helpers.
 //
 
-static void
+// Fixes an ordered list's order, duplicates and padding. Returns the status
+// of the write, and on a failure, sets 'error'.
+static as_status
 cdt_fix_list(aerospike *as, as_record *rec, as_bin *bin, cdt_fix *cf,
-		cdt_stats *stat)
+		cdt_stats *stat, as_error *error)
 {
+	as_status status;
+
 	if (! cf->nf_list_order && cf->nf_padding != 0) { // fix padding only
-		as_error error;
 		as_bytes *b = (as_bytes *)bin->valuep;
 
 		as_bytes_truncate(b, cf->nf_padding);
+		status = aerospike_key_put(as, error, NULL, &rec->key, rec);
 
-		if (aerospike_key_put(as, &error, NULL, &rec->key, rec) !=
-				AEROSPIKE_OK) {
-			err("aerospike_key_put() returned %d - %s", error.code, error.message);
+		if (status != AEROSPIKE_OK) {
+			err("aerospike_key_put() returned %d - %s", error->code, error->message);
 			atomic_incr(&stat->nf_failed);
-			return;
+			return status;
 		}
 
 		atomic_incr(&stat->fixed);
-		return;
+		return AEROSPIKE_OK;
 	}
 
 	as_operations ops;
@@ -120,25 +123,28 @@ cdt_fix_list(aerospike *as, as_record *rec, as_bin *bin, cdt_fix *cf,
 		err("as_cdt_add_packed() failed");
 		as_operations_destroy(&ops);
 		atomic_incr(&stat->nf_failed);
-		return;
+		return as_error_update(error, AEROSPIKE_ERR_CLIENT,
+				"could not build the list operation");
 	}
 
-	as_error error;
 	as_record *op_rec = NULL;
 
 	// Results go to their own record: passing the scanned record would replace
 	// its bins with the operation's results before it is written out.
-	if (aerospike_key_operate(as, &error, NULL, &rec->key, &ops, &op_rec) !=
-			AEROSPIKE_OK) {
-		err("as_testlist_op() returned %d - %s", error.code, error.message);
+	status = aerospike_key_operate(as, error, NULL, &rec->key, &ops, &op_rec);
+
+	if (status != AEROSPIKE_OK) {
+		err("as_testlist_op() returned %d - %s", error->code, error->message);
 		as_operations_destroy(&ops);
 		atomic_incr(&stat->nf_failed);
-		return;
+		return status;
 	}
 
 	as_record_destroy(op_rec);
 	as_operations_destroy(&ops);
 	atomic_incr(&stat->fixed);
+
+	return AEROSPIKE_OK;
 }
 
 static void
@@ -152,9 +158,30 @@ check_vector_bin(as_bin *bin, backup_config *bc, record_state *rs)
 
 	if (vr != VECTOR_OK) {
 		vector_finding vf = { .bin = bin };
+		finding *f = report_add(rs->report, bin, LABEL_MALFORMED_VECTOR, true);
+
+		if (f != NULL) {
+			f->rule = vr;
+		}
 
 		as_vector_append(&rs->findings, &vf);
-		rs->need_log = true;
+	}
+}
+
+// Sets the result of the list fix on the bin's Order and Padding findings that
+// it covers and that have no result yet.
+static void
+set_list_fix(record_report *rr, const as_bin *bin, fix_result fix,
+		const char *reason)
+{
+	static const finding_label labels[] = { LABEL_ORDER, LABEL_PADDING };
+
+	for (uint32_t i = 0; i < sizeof(labels) / sizeof(labels[0]); i++) {
+		finding *f = report_find(rr, bin, labels[i]);
+
+		if (f != NULL && f->fixable && f->fix == FIX_NONE) {
+			report_set_fix(f, fix, reason);
+		}
 	}
 }
 
@@ -165,6 +192,7 @@ check_cdt_bin(as_bin *bin, backup_config *bc, uint32_t *deepest,
 	as_bytes *b = (as_bytes *)bin->valuep;
 	uint8_t *buf = as_bytes_get(b);
 	uint32_t buf_sz = as_bytes_size(b);
+	record_report *rr = rs->report;
 	cdt_stats *st;
 
 	switch (msgpack_buf_peek_list_map(buf, buf_sz)) {
@@ -182,9 +210,11 @@ check_cdt_bin(as_bin *bin, backup_config *bc, uint32_t *deepest,
 		atomic_incr(&st->count);
 		atomic_incr(&st->cannot_fix);
 		atomic_incr(&st->cf_corrupt);
-		rs->need_log = true;
+		report_add(rr, bin, LABEL_CORRUPTED, false);
 		return;
 	}
+
+	bool is_list = st == &bc->cdt_list;
 
 	atomic_incr(&st->count);
 
@@ -201,27 +231,25 @@ check_cdt_bin(as_bin *bin, backup_config *bc, uint32_t *deepest,
 	if ((walk_flags & CDT_WALK_OVER) != 0) {
 		atomic_incr(&bc->cdt_depth_over);
 		rs->too_deep = true;
-		rs->need_log = true;
+		report_add(rr, bin, LABEL_DEPTH_OVER, false);
 	}
 	else if ((walk_flags & CDT_WALK_EMPTY_OVER) != 0) {
 		atomic_incr(&bc->cdt_depth_over_strict);
-		rs->need_log = true;
+		report_add(rr, bin, LABEL_DEPTH_EMPTY_OVER, false);
 	}
 
 	if ((walk_flags & CDT_WALK_INVALID_KEY) != 0) {
 		atomic_incr(&st->cf_invalidkey);
-		rs->need_log = true;
+		report_add(rr, bin, LABEL_INVALID_KEYS, false);
 	}
 
 	bool walk_only = bc->cdt_depth_only || bc->vector_only;
+	bool walk_corrupt = (walk_flags & CDT_WALK_CORRUPT) != 0;
 
-	if ((walk_flags & CDT_WALK_CORRUPT) != 0) {
-		rs->need_log = true;
-
-		if (walk_only) {
-			atomic_incr(&st->cannot_fix);
-			atomic_incr(&st->cf_corrupt);
-		}
+	if (walk_corrupt && walk_only) {
+		atomic_incr(&st->cannot_fix);
+		atomic_incr(&st->cf_corrupt);
+		report_add(rr, bin, LABEL_CORRUPTED, false);
 	}
 
 	vector_finding vf = { .bin = bin, .walk_flags = walk_flags,
@@ -231,7 +259,8 @@ check_cdt_bin(as_bin *bin, backup_config *bc, uint32_t *deepest,
 
 	if (has_vector) {
 		atomic_incr(&bc->vector.cdt_bins);
-		rs->need_log = true;
+		report_add(rr, bin, LABEL_CDT_VECTOR,
+				cdt_walk_vectors_fixable(walk_flags));
 	}
 
 	if (walk_only) {
@@ -245,8 +274,34 @@ check_cdt_bin(as_bin *bin, backup_config *bc, uint32_t *deepest,
 	cdt_fix cf = { NULL };
 	bool need_fix = cdt_need_fix(buf, buf_sz, &cf, bc);
 
-	if (cf.need_log) {
-		rs->need_log = true;
+	// The list fix covers lists only.
+	if (cf.st.nf_order != 0) {
+		report_add(rr, bin, LABEL_ORDER, is_list);
+	}
+
+	if (cf.st.nf_padding != 0) {
+		report_add(rr, bin, LABEL_PADDING, is_list);
+	}
+
+	if (cf.st.cf_dupkey != 0) {
+		report_add(rr, bin, LABEL_DUP_KEYS, false);
+	}
+
+	if (cf.st.cf_nonstorage != 0) {
+		report_add(rr, bin, LABEL_NON_STORAGE, false);
+	}
+
+	if (cf.st.cf_corrupt != 0 || walk_corrupt) {
+		// The walk found damage the check didn't, so it counts here.
+		if (cf.st.cf_corrupt == 0) {
+			if (cf.st.cannot_fix == 0) {
+				atomic_incr(&st->cannot_fix);
+			}
+
+			atomic_incr(&st->cf_corrupt);
+		}
+
+		report_add(rr, bin, LABEL_CORRUPTED, false);
 	}
 
 	if (has_vector) {
@@ -256,15 +311,14 @@ check_cdt_bin(as_bin *bin, backup_config *bc, uint32_t *deepest,
 		as_vector_append(&rs->findings, &vf);
 	}
 
-	if (! need_fix) {
+	if (! need_fix || ! bc->cdt_fix) {
 		return;
 	}
 
-	rs->need_log = true;
-
 	// A rewrite would carry the invalid key or the damage along.
-	if (! bc->cdt_fix ||
-			(walk_flags & (CDT_WALK_INVALID_KEY | CDT_WALK_CORRUPT)) != 0) {
+	if ((walk_flags & (CDT_WALK_INVALID_KEY | CDT_WALK_CORRUPT)) != 0) {
+		set_list_fix(rr, bin, FIX_SKIPPED, walk_corrupt ?
+				"bin is corrupted" : "bin has an invalid map key");
 		return;
 	}
 
@@ -287,10 +341,41 @@ find_finding(const as_vector *findings, const as_bin *bin)
 	return NULL;
 }
 
-// A list fix that writes its own bin only, not the whole record. A server
-// checks only the values it is sent, so another bin's vector findings don't
-// stop it.
-static inline bool
+// Sets the result of the vector fix on each finding it covers.
+static void
+report_vector_fix(record_report *rr, as_vector *findings)
+{
+	for (uint32_t i = 0; i < findings->size; i++) {
+		const vector_finding *vf = as_vector_get(findings, i);
+		finding *f = report_find(rr, vf->bin, LABEL_MALFORMED_VECTOR);
+
+		if (f == NULL) {
+			f = report_find(rr, vf->bin, LABEL_CDT_VECTOR);
+		}
+
+		if (f == NULL || ! f->fixable) {
+			continue;
+		}
+
+		if (vf->written) {
+			report_set_fix(f, FIX_FIXED, NULL);
+			continue;
+		}
+
+		char reason[REPORT_REASON_SZ];
+
+		if (vf->status != AEROSPIKE_OK) {
+			report_status_reason(vf->status, vf->error, reason, sizeof(reason));
+		}
+		else {
+			snprintf(reason, sizeof(reason), "vector bytes could not be changed");
+		}
+
+		report_set_fix(f, FIX_FAILED, reason);
+	}
+}
+
+static bool
 single_bin_fix(const list_fix *lf)
 {
 	return lf->cf.nf_list_order;
@@ -298,15 +383,22 @@ single_bin_fix(const list_fix *lf)
 
 // Runs the vector fix, then the list fixes. A list fix's whole-record write
 // is refused by server 8.2.1 while the record holds vector findings, and
-// earlier servers would store the findings again.
+// earlier servers would store the findings again. Sets each fix's result in
+// the report.
 static void
 fix_record(aerospike *as, as_record *rec, backup_config *bc, record_state *rs)
 {
 	vector_fix_outcome vo = VECTOR_FIX_DONE;
 
 	if (rs->findings.size != 0) {
-		vo = bc->vector_fix ? vector_fix_record(as, rec, &rs->findings,
-				bc->cdt_max_depth, &bc->vector) : VECTOR_FIX_LEFT;
+		if (bc->vector_fix) {
+			vo = vector_fix_record(as, rec, &rs->findings, bc->cdt_max_depth,
+					&bc->vector);
+			report_vector_fix(rs->report, &rs->findings);
+		}
+		else {
+			vo = VECTOR_FIX_LEFT;
+		}
 	}
 
 	for (uint32_t i = 0; i < rs->list_fixes.size; i++) {
@@ -319,11 +411,14 @@ fix_record(aerospike *as, as_record *rec, backup_config *bc, record_state *rs)
 		if (vf != NULL && vf->written && ! lf->cf.nf_map_order) {
 			atomic_incr(lf->type == AS_BYTES_LIST ?
 					&bc->cdt_list.fixed : &bc->cdt_map.fixed);
+			set_list_fix(rs->report, lf->bin, FIX_FIXED, NULL);
 			continue;
 		}
 
 		if (rs->too_deep) {
 			atomic_incr(&bc->cdt_fix_skipped_depth);
+			set_list_fix(rs->report, lf->bin, FIX_SKIPPED,
+					"record has a bin nested too deep");
 			continue;
 		}
 
@@ -338,12 +433,28 @@ fix_record(aerospike *as, as_record *rec, backup_config *bc, record_state *rs)
 		if (vo == VECTOR_FIX_UNKNOWN || (vo == VECTOR_FIX_LEFT &&
 				(vf != NULL || ! single_bin_fix(lf)))) {
 			atomic_incr(&bc->cdt_fix_skipped_vector);
+			set_list_fix(rs->report, lf->bin, FIX_SKIPPED,
+					vo == VECTOR_FIX_UNKNOWN ?
+					"the record's vector fix failed" :
+					"vector findings left in the record");
 			continue;
 		}
 
 		// After a vector fix, rec holds the fixed values. The padding fix
 		// writes every bin of rec.
-		cdt_fix_list(as, rec, lf->bin, &lf->cf, &bc->cdt_list);
+		as_error error;
+		as_status status = cdt_fix_list(as, rec, lf->bin, &lf->cf,
+				&bc->cdt_list, &error);
+
+		if (status == AEROSPIKE_OK) {
+			set_list_fix(rs->report, lf->bin, FIX_FIXED, NULL);
+		}
+		else {
+			char reason[REPORT_REASON_SZ];
+
+			report_status_reason(status, error.message, reason, sizeof(reason));
+			set_list_fix(rs->report, lf->bin, FIX_FAILED, reason);
+		}
 	}
 }
 
@@ -354,10 +465,11 @@ fix_record(aerospike *as, as_record *rec, backup_config *bc, record_state *rs)
 
 bool
 record_check(aerospike *as, as_record *rec, backup_config *bc,
-		uint32_t *deepest)
+		uint32_t *deepest, record_report *rr)
 {
-	record_state rs = { 0 };
+	record_state rs = { .report = rr };
 
+	rr->gen = rec->gen;
 	as_vector_inita(&rs.findings, sizeof(vector_finding), 4);
 	as_vector_inita(&rs.list_fixes, sizeof(list_fix), 4);
 
@@ -382,10 +494,15 @@ record_check(aerospike *as, as_record *rec, backup_config *bc,
 		}
 	}
 
+	// The data field holds the bytes as read, so copy them before any fix.
+	if (bc->include_bin_data) {
+		report_copy_data(rr);
+	}
+
 	fix_record(as, rec, bc, &rs);
 
 	as_vector_destroy(&rs.findings);
 	as_vector_destroy(&rs.list_fixes);
 
-	return rs.need_log;
+	return rr->n_bins != 0;
 }

@@ -9,13 +9,15 @@
 # and lists/maps holding vector bytes at several depths. It then checks that:
 #
 # - The full check, --cdt-check-depth-only and --vector-check-only report the
-#   counts the loader expects, in the VECTOR line and the summary, write
-#   exactly the flagged records to the output file, with the bin lines
-#   asbackup writes, and change nothing. --fail-on-vector exits with code 4,
+#   counts the loader expects, in the VECTOR line and the summary, write a
+#   report line for exactly the flagged records, with exactly the findings the
+#   loader expects, and change nothing. --fail-on-vector exits with code 4,
 #   also when the only findings are malformed type-16 bins.
 # - --vector-fix fixes every finding it can with one write per record, keeping
 #   valid vectors and TTLs, in each of those modes, and a second run reports
-#   only what it can't fix. With --fail-on-vector, only that counts.
+#   only what it can't fix. With --fail-on-vector, only that counts. The
+#   report marks each fixable finding fixed, and with --include-bin-data holds
+#   each bin's bytes as loaded.
 # - The record check works against the server (gen_vector gencheck): the fix
 #   doesn't overwrite a record updated or deleted since it was read, the list
 #   fix waits for the vector fix, a refused write is retried with fewer bins,
@@ -91,7 +93,7 @@ write_conf() {
 validate() {
 	rc=0
 	rm -f "$work/machine"
-	run bin/asvalidation -h "$host" -n test -o "$work/out.asb" -r \
+	run bin/asvalidation -h "$host" -n test -o "$work/report.ndjson" -r \
 		-m "$work/machine" "$@" >"$work/log" 2>&1 || rc=$?
 	vector=$(grep "^VECTOR:" "$work/machine" | tail -1 || true)
 	depth=$(grep "^CDT_DEPTH:" "$work/machine" | tail -1 || true)
@@ -133,24 +135,15 @@ rule_counts() {
 	done | tr '\n' ' ' | sed 's/ $//'
 }
 
-flagged_keys() {
-	{ grep "^+ k S " "$work/out.asb" || true; } | awk '{ print $NF }' | sort
-}
+# Checks the report against what the loader expects: check_report label
+# keys_checked check_report.py-options...
+check_report() {
+	local label=$1 keys=$2
+	shift 2
+	[ "$keys" = no ] || set -- "$@" --keys
 
-# The bin lines the loader says the output file holds: type-16 bins written as
-# blobs, booleans as Z and HyperLogLogs as Y, as asbackup writes them.
-check_bin_lines() {
-	local label=$1 line
-
-	while IFS= read -r line; do
-		grep -qxF -- "$line" "$work/out.asb" ||
-			fail "$label: no output line \"$line\""
-	done <<<"$outlines"
-
-	while IFS= read -r line; do
-		grep -qF -- "$line" "$work/out.asb" ||
-			fail "$label: no output line starting \"$line\""
-	done <<<"$outprefixes"
+	python3 test/e2e/check_report.py "$work/report.ndjson" \
+		--expect "$work/load.txt" "$@" || fail "$label: report"
 }
 
 # check_mode label keys_checked options...
@@ -164,15 +157,10 @@ check_mode() {
 	[ "$vector" = "VECTOR:$bins:$valid:$malformed:$cdt:0:0" ] ||
 		fail "$label: expected VECTOR:$bins:$valid:$malformed:$cdt:0:0"
 	[ "$records" = "$flagged" ] || fail "$label: $records records written, expected $flagged"
-	[ "$(flagged_keys)" = "$expected_keys" ] || fail "$label: wrong records written"
 	[ "$(rule_counts)" = "$rules" ] ||
 		fail "$label: malformed vectors by rule $(rule_counts), expected $rules"
 	check_summary "$label" validate 0 0 0 0
-	check_bin_lines "$label"
-
-	if grep -q "Invalid bytes type" "$work/log"; then
-		fail "$label: the output file can't hold a bin type"
-	fi
+	check_report "$label" "$keys"
 
 	if grep -q "check-map-keys = True" "$work/log"; then
 		[ "$keys" = yes ] || fail "$label: map keys checked"
@@ -184,21 +172,23 @@ check_mode() {
 # Fixes the loaded data with the given options, and checks what's stored.
 # fix_leg label options...
 fix_leg() {
-	local label=$1 want_rc=0 skipped=
+	local label=$1 want_rc=0 skipped= keys=yes
 	shift
 
 	[ "$unfixable" = 0 ] || want_rc=4
 
 	for opt in "$@"; do
 		[ "$opt" != --cdt-fix-ordered-list-unique ] || skipped=0
+		[ "$opt" != --vector-check-only ] || keys=no
 	done
 
-	validate --vector-fix --fail-on-vector "$@"
+	validate --vector-fix --fail-on-vector --include-bin-data "$@"
 	echo "  $label: exit $rc, $vector"
 	[ "$rc" = "$want_rc" ] || fail "$label: exit code $rc, expected $want_rc"
 	[ "$vector" = "VECTOR:$bins:$valid:$malformed:$cdt:$fixed:$unfixable" ] ||
 		fail "$label: expected VECTOR:$bins:$valid:$malformed:$cdt:$fixed:$unfixable"
 	check_summary "$label" fix "$malformed" 0 "$((cdt - unfixable))" "$unfixable" $skipped
+	check_report "$label" "$keys" --fix --data
 	run bin/test/gen_vector verify -h "$host" -n test ${opts[@]+"${opts[@]}"} --fixed |
 		sed 's/^/  /' || fail "$label: records not fixed as expected"
 }
@@ -210,7 +200,7 @@ check_scan_abort() {
 		{ fail "bulk load"; return; }
 
 	rc=0
-	run bin/asvalidation -h "$host" -n test -s vec-bulk -o "$work/out.asb" -r \
+	run bin/asvalidation -h "$host" -n test -s vec-bulk -o "$work/report.ndjson" -r \
 		--records-per-second 100 --fail-on-vector >"$work/log" 2>&1 &
 	local pid=$!
 
@@ -272,13 +262,11 @@ test_image() {
 
 	local load
 	load=$(load_data) || { echo "$load"; fail "load"; return; }
+	echo "$load" >"$work/load.txt"
 	echo "$load" | grep "^load:" | sed 's/^/  /'
 	read -r _ bins valid malformed cdt flagged unfixable unfixable_recs \
 		<<<"$(echo "$load" | grep "^EXPECT ")"
-	expected_keys=$(echo "$load" | awk '/^FLAGGED / { print $2 }' | sort)
 	rules=$(echo "$load" | sed -n 's/^RULES //p')
-	outlines=$(echo "$load" | sed -n 's/^OUTLINE //p')
-	outprefixes=$(echo "$load" | sed -n 's/^OUTPREFIX //p')
 	echo "  malformed vectors by rule: $rules"
 
 	# Validation finds everything in every mode, and changes nothing.
@@ -365,7 +353,7 @@ test_image() {
 # Option conflicts are caught before connecting.
 for other in --cdt-check-depth-only --cdt-fix-ordered-list-unique; do
 	rc=0
-	run bin/asvalidation -h 127.0.0.1 -n test -o "$work/out.asb" -r \
+	run bin/asvalidation -h 127.0.0.1 -n test -o "$work/report.ndjson" -r \
 		--vector-check-only "$other" >"$work/log" 2>&1 || rc=$?
 
 	if [ "$rc" = 0 ] || ! grep -q "mutually exclusive" "$work/log"; then

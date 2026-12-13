@@ -32,6 +32,9 @@
 // Typedefs & constants.
 //
 
+// Room for the error message of a failed write.
+#define VECTOR_FIX_ERROR_SZ 96
+
 // A bin of a record that server 8.2.1 refuses as a vector.
 typedef struct vector_finding_s {
 	as_bin *bin;
@@ -42,6 +45,10 @@ typedef struct vector_finding_s {
 	bool other_finding;
 	// Set by vector_fix_record() when it rewrote the bin.
 	bool written;
+	// Set by vector_fix_record() when a write carrying the bin failed: the
+	// status and message of the last such write.
+	as_status status;
+	char error[VECTOR_FIX_ERROR_SZ];
 } vector_finding;
 
 // What vector_fix_record() leaves.

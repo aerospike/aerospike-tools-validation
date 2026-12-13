@@ -43,6 +43,10 @@ typedef struct cdt_fix_s {
 	bool nf_map_dupkey;
 
 	bool need_log;
+
+	// What this bin counts under. cdt_need_fix() also adds it to the run's
+	// list or map counts.
+	cdt_stats st;
 } cdt_fix;
 
 
@@ -51,6 +55,7 @@ typedef struct cdt_fix_s {
 //
 
 // Order, duplicate-key, padding and corruption checks of one list/map bin.
-// Map keys and depth are checked by cdt_walk().
+// Map keys and depth are checked by cdt_walk(). Counts into cf->st, then adds
+// that to bc's list or map counts.
 bool cdt_need_fix(const uint8_t *buf, uint32_t sz, cdt_fix *cf,
 		backup_config *bc);
