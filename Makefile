@@ -150,7 +150,7 @@ endif
 
 TESTS := $(DIR_TEST_BIN)/test_cdt_walk $(DIR_TEST_BIN)/test_cdt_diff \
 		$(DIR_TEST_BIN)/test_cdt_check $(DIR_TEST_BIN)/test_vector_check \
-		$(DIR_TEST_BIN)/test_msgpack_in
+		$(DIR_TEST_BIN)/test_msgpack_in $(DIR_TEST_BIN)/test_record_check
 
 E2E_CFLAGS := -std=gnu99 -g -O2 -fno-strict-aliasing -Wall -Wextra \
 		-Wconversion -Wsign-conversion -Wmissing-declarations -D_GNU_SOURCE \
@@ -215,6 +215,16 @@ $(DIR_TEST_BIN)/test_cdt_check: $(DIR_TEST)/test_cdt_check.c $(DIR_SRC)/cdt_chec
 		$(DIR_SRC)/msgpack_in.c $(INCS) | $(DIR_TEST_BIN)
 	$(CC) $(TEST_CFLAGS) -fno-sanitize=alignment $(TEST_INCLUDES) -o $@ \
 		$(DIR_TEST)/test_cdt_check.c $(DIR_SRC)/cdt_check.c $(DIR_SRC)/msgpack_in.c \
+		$(TEST_LIBRARIES)
+
+$(DIR_TEST_BIN)/test_record_check: $(DIR_TEST)/test_record_check.c \
+		$(DIR_SRC)/record_check.c $(DIR_SRC)/cdt_check.c $(DIR_SRC)/cdt_walk.c \
+		$(DIR_SRC)/msgpack_in.c $(DIR_SRC)/vector_check.c $(DIR_SRC)/vector_fix.c \
+		$(DIR_SRC)/utils.c $(INCS) | $(DIR_TEST_BIN)
+	$(CC) $(TEST_CFLAGS) -fno-sanitize=alignment $(TEST_INCLUDES) -o $@ \
+		$(DIR_TEST)/test_record_check.c $(DIR_SRC)/record_check.c \
+		$(DIR_SRC)/cdt_check.c $(DIR_SRC)/cdt_walk.c $(DIR_SRC)/msgpack_in.c \
+		$(DIR_SRC)/vector_check.c $(DIR_SRC)/vector_fix.c $(DIR_SRC)/utils.c \
 		$(TEST_LIBRARIES)
 
 $(DIR_TEST_BIN)/test_msgpack_in: $(DIR_TEST)/test_msgpack_in.c \

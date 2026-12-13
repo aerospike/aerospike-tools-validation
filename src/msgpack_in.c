@@ -532,7 +532,8 @@ msgpack_cmp_peek(const msgpack_in *mp0, const msgpack_in *mp1)
 	return msgpack_cmp_internal(&meta0, &meta1);
 }
 
-// Does not check buf_sz.
+// The value at the offset must be complete: this doesn't check buf_sz. Use
+// msgpack_buf_peek_list_map() on bytes nothing has sized yet.
 msgpack_type
 msgpack_peek_type(const msgpack_in *mp)
 {
@@ -1583,6 +1584,7 @@ msgpack_cmp_parse(parse_meta *meta)
 
 	case 0xd4: // fixext 1
 		meta->len = 1;
+		CMP_PARSE_BUF_CHECK(meta, 1 + meta->len); // ext-type byte + data
 
 		if (*meta->buf++ == CMP_EXT_TYPE) {
 			meta->has_nonstorage = true;
@@ -1606,6 +1608,7 @@ msgpack_cmp_parse(parse_meta *meta)
 		return;
 	case 0xd5: // fixext 2
 		meta->len = 2;
+		CMP_PARSE_BUF_CHECK(meta, 1 + meta->len); // ext-type byte + data
 
 		if (*meta->buf++ == CMP_EXT_TYPE) {
 			meta->has_nonstorage = true;
@@ -1617,24 +1620,29 @@ msgpack_cmp_parse(parse_meta *meta)
 		return;
 	case 0xd6: // fixext 4
 		meta->len = 4;
+		CMP_PARSE_BUF_CHECK(meta, 1 + meta->len); // ext-type byte + data
 		meta->data = ++meta->buf;
 		meta->buf += 4;
 		meta->type = MSGPACK_TYPE_EXT;
 		return;
 	case 0xd7: // fixext 8
 		meta->len = 8;
+		CMP_PARSE_BUF_CHECK(meta, 1 + meta->len); // ext-type byte + data
 		meta->data = ++meta->buf;
 		meta->buf += 8;
 		meta->type = MSGPACK_TYPE_EXT;
 		return;
 	case 0xd8: // fixext 16
 		meta->len = 16;
+		CMP_PARSE_BUF_CHECK(meta, 1 + meta->len); // ext-type byte + data
 		meta->data = ++meta->buf;
 		meta->buf += 16;
 		meta->type = MSGPACK_TYPE_EXT;
 		return;
 	case 0xc7: // ext 8
+		CMP_PARSE_BUF_CHECK(meta, 1); // length byte
 		meta->len = *meta->buf++;
+		CMP_PARSE_BUF_CHECK(meta, 1 + meta->len); // ext-type byte + data
 
 		if (*meta->buf++ == CMP_EXT_TYPE && meta->len < 4 && meta->len != 0) {
 			meta->has_nonstorage = true;
@@ -1659,25 +1667,32 @@ msgpack_cmp_parse(parse_meta *meta)
 		meta->type = MSGPACK_TYPE_EXT;
 		return;
 	case 0xc8: { // ext 16
+		CMP_PARSE_BUF_CHECK(meta, 2); // 16-bit length
 		meta->len = cf_swap_from_be16(*(uint16_t *)meta->buf);
 		meta->buf += 2;
+		CMP_PARSE_BUF_CHECK(meta, 1 + meta->len); // ext-type byte + data
 
 		if (*meta->buf++ == CMP_EXT_TYPE && meta->len < 4 && meta->len != 0) {
 			meta->has_nonstorage = true;
 		}
 
+		meta->data = meta->buf;
 		meta->buf += meta->len;
 		meta->type = MSGPACK_TYPE_EXT;
 		return;
 	}
 	case 0xc9: { // ext 32
+		CMP_PARSE_BUF_CHECK(meta, 4); // 32-bit length
 		meta->len = cf_swap_from_be32(*(uint32_t *)meta->buf);
 		meta->buf += 4;
+		// 64-bit, so a length near 4 GiB can't wrap 1 + len to 0.
+		CMP_PARSE_BUF_CHECK(meta, (uint64_t)meta->len + 1); // ext-type byte + data
 
 		if (*meta->buf++ == CMP_EXT_TYPE && meta->len < 4 && meta->len != 0) {
 			meta->has_nonstorage = true;
 		}
 
+		meta->data = meta->buf;
 		meta->buf += meta->len;
 		meta->type = MSGPACK_TYPE_EXT;
 		return;

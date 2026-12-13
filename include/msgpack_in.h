@@ -132,6 +132,30 @@ msgpack_buf_peek_type(const uint8_t *buf, uint32_t buf_sz)
 
 	return msgpack_peek_type(&mp);
 }
+
+// Returns MSGPACK_TYPE_LIST or MSGPACK_TYPE_MAP when buf starts with a list or
+// map header, otherwise MSGPACK_TYPE_ERROR, an empty buf included. Reads only
+// the first byte, which is all a list or map header needs.
+static inline msgpack_type
+msgpack_buf_peek_list_map(const uint8_t *buf, uint32_t buf_sz)
+{
+	if (buf_sz == 0) {
+		return MSGPACK_TYPE_ERROR;
+	}
+
+	uint8_t b = buf[0];
+
+	if ((b & 0xf0) == 0x90 || b == 0xdc || b == 0xdd) {
+		return MSGPACK_TYPE_LIST;
+	}
+
+	if ((b & 0xf0) == 0x80 || b == 0xde || b == 0xdf) {
+		return MSGPACK_TYPE_MAP;
+	}
+
+	return MSGPACK_TYPE_ERROR;
+}
+
 bool msgpack_peek_is_ext(const msgpack_in *mp);
 
 const uint8_t *msgpack_get_ele(msgpack_in *mp, uint32_t *sz_r);

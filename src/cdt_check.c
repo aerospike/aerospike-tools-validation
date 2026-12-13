@@ -488,7 +488,7 @@ cdt_list_need_fix(const uint8_t *buf, uint32_t sz, cdt_fix *cf, cdt_stats *st)
 bool
 cdt_need_fix(const uint8_t *buf, uint32_t sz, cdt_fix *cf, backup_config *bc)
 {
-	switch (msgpack_buf_peek_type(buf, sz)) {
+	switch (msgpack_buf_peek_list_map(buf, sz)) {
 	case MSGPACK_TYPE_LIST:
 		return cdt_list_need_fix(buf, sz, cf, &bc->cdt_list);
 	case MSGPACK_TYPE_MAP:

@@ -167,7 +167,7 @@ check_cdt_bin(as_bin *bin, backup_config *bc, uint32_t *deepest,
 	uint32_t buf_sz = as_bytes_size(b);
 	cdt_stats *st;
 
-	switch (msgpack_buf_peek_type(buf, buf_sz)) {
+	switch (msgpack_buf_peek_list_map(buf, buf_sz)) {
 	case MSGPACK_TYPE_LIST:
 		st = &bc->cdt_list;
 		break;
@@ -175,6 +175,14 @@ check_cdt_bin(as_bin *bin, backup_config *bc, uint32_t *deepest,
 		st = &bc->cdt_map;
 		break;
 	default:
+		// A list or map bin that holds neither, or nothing: it's corrupt, and
+		// its particle type picks the counts.
+		st = as_bytes_get_type(b) == AS_BYTES_LIST ?
+				&bc->cdt_list : &bc->cdt_map;
+		atomic_incr(&st->count);
+		atomic_incr(&st->cannot_fix);
+		atomic_incr(&st->cf_corrupt);
+		rs->need_log = true;
 		return;
 	}
 

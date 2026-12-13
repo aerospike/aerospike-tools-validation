@@ -506,6 +506,147 @@ test_sorted_dup_keys(void)
 }
 
 
+// Extension values compare by their payload. ext16 and ext32 values had no
+// payload pointer, so comparing two of them crashed in memcmp(); an ext8,
+// ext16 and ext32 value with the same payload compare equal.
+static void
+test_ext_values(void)
+{
+	static const uint8_t map_ext16[] = {
+		0x83, 0x00, 0x00, 0xc8, 0x00, 0x01, 0x05, 0xaa, 0x01, 0xc8, 0x00, 0x01,
+		0x05, 0xbb, 0x02
+	};
+	static const uint8_t map_ext32[] = {
+		0x83, 0x00, 0x00, 0xc9, 0x00, 0x00, 0x00, 0x01, 0x05, 0xaa, 0x01, 0xc9,
+		0x00, 0x00, 0x00, 0x01, 0x05, 0xbb, 0x02
+	};
+	static const uint8_t map_dup_ext16[] = {
+		0x83, 0x00, 0x00, 0xc8, 0x00, 0x01, 0x05, 0xaa, 0x01, 0xc8, 0x00, 0x01,
+		0x05, 0xaa, 0x02
+	};
+	static const uint8_t map_dup_ext32[] = {
+		0x83, 0x00, 0x00, 0xc9, 0x00, 0x00, 0x00, 0x01, 0x05, 0xaa, 0x01, 0xc9,
+		0x00, 0x00, 0x00, 0x01, 0x05, 0xaa, 0x02
+	};
+	static const uint8_t map_dup_ext8_ext16[] = {
+		0x83, 0x00, 0x00, 0xc7, 0x01, 0x05, 0xaa, 0x01, 0xc8, 0x00, 0x01, 0x05,
+		0xaa, 0x02
+	};
+	static const uint8_t map_dup_ext8_ext32[] = {
+		0x83, 0x00, 0x00, 0xc7, 0x01, 0x05, 0xaa, 0x01, 0xc9, 0x00, 0x00, 0x00,
+		0x01, 0x05, 0xaa, 0x02
+	};
+	static const uint8_t ordered_ext16[] = {
+		0x93, 0xc7, 0x00, 0x01, 0xc8, 0x00, 0x01, 0x05, 0xaa, 0xc8, 0x00, 0x01,
+		0x05, 0xbb
+	};
+	static const uint8_t ordered_ext16_reversed[] = {
+		0x93, 0xc7, 0x00, 0x01, 0xc8, 0x00, 0x01, 0x05, 0xbb, 0xc8, 0x00, 0x01,
+		0x05, 0xaa
+	};
+	static const uint8_t ordered_ext32_reversed[] = {
+		0x93, 0xc7, 0x00, 0x01, 0xc9, 0x00, 0x00, 0x00, 0x01, 0x05, 0xbb, 0xc9,
+		0x00, 0x00, 0x00, 0x01, 0x05, 0xaa
+	};
+
+	check("map with ext16 keys aa and bb", map_ext16, sizeof(map_ext16),
+			(expected){ 0 });
+	check("map with ext32 keys aa and bb", map_ext32, sizeof(map_ext32),
+			(expected){ 0 });
+	check("map with two ext16 keys aa", map_dup_ext16, sizeof(map_dup_ext16),
+			(expected){ .cf_dupkey = 1 });
+	check("map with two ext32 keys aa", map_dup_ext32, sizeof(map_dup_ext32),
+			(expected){ .cf_dupkey = 1 });
+	check("map with ext8 and ext16 keys aa", map_dup_ext8_ext16,
+			sizeof(map_dup_ext8_ext16), (expected){ .cf_dupkey = 1 });
+	check("map with ext8 and ext32 keys aa", map_dup_ext8_ext32,
+			sizeof(map_dup_ext8_ext32), (expected){ .cf_dupkey = 1 });
+	check("ordered list of ext16 aa, bb", ordered_ext16, sizeof(ordered_ext16),
+			(expected){ 0 });
+	check("ordered list of ext16 bb, aa", ordered_ext16_reversed,
+			sizeof(ordered_ext16_reversed),
+			(expected){ .need_fix = true, .nf_order = 1 });
+	check("ordered list of ext32 bb, aa", ordered_ext32_reversed,
+			sizeof(ordered_ext32_reversed),
+			(expected){ .need_fix = true, .nf_order = 1 });
+}
+
+// An extension value cut short at the end of an ordered list or key-ordered
+// map: the order check compares it before anything sizes it, so each header
+// read must stay in the bin. Each is corrupt.
+static void
+test_ext_cut_short(void)
+{
+	static const struct {
+		const char *name;
+		uint8_t bytes[6];
+		uint32_t sz;
+	} cuts[] = {
+		{ "fixext 1, no type", { 0xd4 }, 1 },
+		{ "fixext 1, no data", { 0xd4, 0x05 }, 2 },
+		{ "fixext 2, no type", { 0xd5 }, 1 },
+		{ "fixext 2, 1 data byte", { 0xd5, 0x05, 0xaa }, 3 },
+		{ "fixext 4, 3 data bytes", { 0xd6, 0x05, 0xaa, 0xaa, 0xaa }, 5 },
+		{ "fixext 8, no data", { 0xd7, 0x05 }, 2 },
+		{ "fixext 16, no data", { 0xd8, 0x05 }, 2 },
+		{ "ext 8, no length", { 0xc7 }, 1 },
+		{ "ext 8, no type", { 0xc7, 0x01 }, 2 },
+		{ "ext 8, no data", { 0xc7, 0x01, 0x05 }, 3 },
+		{ "ext 16, no length", { 0xc8 }, 1 },
+		{ "ext 16, half a length", { 0xc8, 0x00 }, 2 },
+		{ "ext 16, no type", { 0xc8, 0x00, 0x01 }, 3 },
+		{ "ext 16, no data", { 0xc8, 0x00, 0x01, 0x05 }, 4 },
+		{ "ext 32, no length", { 0xc9 }, 1 },
+		{ "ext 32, 3 length bytes", { 0xc9, 0x00, 0x00, 0x00 }, 4 },
+		{ "ext 32, no data", { 0xc9, 0x00, 0x00, 0x00, 0x01, 0x05 }, 6 },
+		{ "ext 32, length 2^32 - 1", { 0xc9, 0xff, 0xff, 0xff, 0xff, 0x05 }, 6 }
+	};
+
+	for (uint32_t i = 0; i < sizeof(cuts) / sizeof(cuts[0]); i++) {
+		// Ordered list [1, cut], and key-ordered map {1: 0, cut: ...}.
+		uint8_t list[5 + 6] = { 0x93, 0xc7, 0x00, 0x01, 0x01 };
+		uint8_t map[7 + 6] = { 0x83, 0xc7, 0x00, 0x01, 0xc0, 0x01, 0x00 };
+		char name[96];
+
+		memcpy(list + 5, cuts[i].bytes, cuts[i].sz);
+		memcpy(map + 7, cuts[i].bytes, cuts[i].sz);
+
+		snprintf(name, sizeof(name), "ordered list ending in %s", cuts[i].name);
+		check(name, list, 5 + cuts[i].sz, (expected){ .cf_corrupt = 1 });
+		snprintf(name, sizeof(name), "key-ordered map ending in %s",
+				cuts[i].name);
+		check(name, map, 7 + cuts[i].sz, (expected){ .cf_corrupt = 1 });
+	}
+}
+
+// A bin that isn't a list or map, or is cut short in its first value, is
+// neither: cdt_need_fix() reads only its first byte, and only if there is one.
+static void
+test_not_list_or_map(void)
+{
+	static const struct {
+		const char *name;
+		uint8_t bytes[5];
+		uint32_t sz;
+	} bins[] = {
+		{ "empty", { 0 }, 0 },
+		{ "fixstr of 1, no data", { 0xa1 }, 1 },
+		{ "str 8 of 1, no data", { 0xd9, 0x01 }, 2 },
+		{ "bin 8 of 1, no data", { 0xc4, 0x01 }, 2 },
+		{ "str 16 of 1, no data", { 0xda, 0x00, 0x01 }, 3 },
+		{ "bin 32 of 1, no data", { 0xc6, 0x00, 0x00, 0x00, 0x01 }, 5 },
+		{ "str 16, half a length", { 0xda, 0x00 }, 2 },
+		{ "str 8, no length", { 0xd9 }, 1 },
+		{ "int 8, no value", { 0xd0 }, 1 },
+		{ "fixext 1, no type", { 0xd4 }, 1 }
+	};
+
+	for (uint32_t i = 0; i < sizeof(bins) / sizeof(bins[0]); i++) {
+		check(bins[i].name, bins[i].bytes, bins[i].sz, (expected){ 0 });
+	}
+}
+
+
 //==========================================================
 // Main.
 //
@@ -518,6 +659,9 @@ main(void)
 	test_header_count_wrap();
 	test_count_exact_fit();
 	test_failed_compare();
+	test_ext_values();
+	test_ext_cut_short();
+	test_not_list_or_map();
 	test_sorted_dup_keys();
 
 	printf("test_cdt_check: %u checks, %u failures\n", g_checks, g_failures);
