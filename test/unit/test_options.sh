@@ -90,6 +90,12 @@ for opt in --no-cdt-check-map-keys --vector-check-only; do
 		--fail-on-invalid-keys "$opt"
 done
 
+# --language-blob-fix needs the language blob check, which these modes skip.
+for opt in --cdt-check-depth-only --vector-check-only; do
+	expect 1 "language-blob-fix needs the language blob check" "${cli[@]}" \
+		--language-blob-fix "$opt"
+done
+
 # --prefer-racks takes rack IDs, and reads by partition, so not with -l.
 expect 1 "Invalid rack ID x in prefer-racks 1,x" "${cli[@]}" --prefer-racks 1,x
 expect 1 "prefer-racks is mutually exclusive with node-list" --no-config-file \

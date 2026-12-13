@@ -60,7 +60,9 @@ static const char *const LABELS[N_LABELS] = {
 	[LABEL_DEPTH_OVER] = "Rejected by server 8.2+",
 	[LABEL_DEPTH_EMPTY_OVER] = "Only via empty lists/maps",
 	[LABEL_MALFORMED_VECTOR] = "Malformed vector",
-	[LABEL_CDT_VECTOR] = "List/Map bins with vector bytes"
+	[LABEL_CDT_VECTOR] = "List/Map bins with vector bytes",
+	[LABEL_LANG_BLOB] = "Language blob",
+	[LABEL_CDT_LANG] = "List/Map bins with language blobs"
 };
 
 static const char *const FIXES[] = {
@@ -277,7 +279,7 @@ type_str(uint8_t particle_type)
 	case AS_BYTES_VECTOR:
 		return "vector";
 	default:
-		return "blob";
+		return is_lang_blob_type(particle_type) ? "language_blob" : "blob";
 	}
 }
 
@@ -460,14 +462,18 @@ report_time(char out[REPORT_TIME_SZ])
 const char *
 report_label(const finding *f, char *out, size_t out_sz)
 {
-	if (f->label != LABEL_MALFORMED_VECTOR) {
+	switch (f->label) {
+	case LABEL_MALFORMED_VECTOR:
+		snprintf(out, out_sz, "%s: %s", LABELS[f->label],
+				vector_result_str(f->rule));
+		return out;
+	case LABEL_LANG_BLOB:
+		snprintf(out, out_sz, "%s: %s", LABELS[f->label],
+				lang_blob_str(f->lang));
+		return out;
+	default:
 		return LABELS[f->label];
 	}
-
-	snprintf(out, out_sz, "%s: %s", LABELS[f->label],
-			vector_result_str(f->rule));
-
-	return out;
 }
 
 void

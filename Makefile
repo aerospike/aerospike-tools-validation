@@ -110,7 +110,7 @@ src_to_obj = $(1:$(DIR_SRC)/%.c=$(DIR_OBJ)/%.o)
 obj_to_dep = $(1:%.o=%.d)
 src_to_lib =
 
-BACKUP_INC := $(DIR_INC)/backup.h $(DIR_INC)/cdt_check.h $(DIR_INC)/cdt_walk.h $(DIR_INC)/shared.h $(DIR_INC)/utils.h $(DIR_INC)/msgpack_in.h $(DIR_INC)/vector_check.h $(DIR_INC)/vector_fix.h $(DIR_INC)/record_check.h $(DIR_INC)/report.h $(DIR_INC)/scan_plan.h
+BACKUP_INC := $(DIR_INC)/backup.h $(DIR_INC)/cdt_check.h $(DIR_INC)/cdt_walk.h $(DIR_INC)/shared.h $(DIR_INC)/utils.h $(DIR_INC)/msgpack_in.h $(DIR_INC)/vector_check.h $(DIR_INC)/vector_fix.h $(DIR_INC)/record_check.h $(DIR_INC)/report.h $(DIR_INC)/scan_plan.h $(DIR_INC)/lang_blob.h
 BACKUP_SRC := $(DIR_SRC)/backup.c $(DIR_SRC)/cdt_check.c $(DIR_SRC)/cdt_walk.c $(DIR_SRC)/conf.c $(DIR_SRC)/utils.c $(DIR_SRC)/msgpack_in.c $(DIR_SRC)/vector_check.c $(DIR_SRC)/vector_fix.c $(DIR_SRC)/record_check.c $(DIR_SRC)/report.c $(DIR_SRC)/scan_plan.c
 BACKUP_OBJ := $(call src_to_obj, $(BACKUP_SRC))
 BACKUP_DEP := $(call obj_to_dep, $(BACKUP_OBJ))

@@ -114,6 +114,20 @@ static const uint8_t ORDERED_VECTOR[] = {
 
 // 65 nested lists, the innermost holding 1, and the same with the innermost
 // empty.
+// Language blobs in lists and maps, and the start of a Java serialization
+// stream.
+static const uint8_t LIST_PYTHON[] = { 0x92, 0x01, 0xa3, 0x09, 'p', 'y' };
+static const uint8_t MAP_JAVA_KEY[] = { 0x81, 0xa2, 0x07, 0x01, 0x01 };
+// An ordered list out of order, [3, 1, ruby].
+static const uint8_t ORDERED_RUBY[] = {
+	0x94, 0xc7, 0x00, 0x01, 0x03, 0x01, 0xa2, 0x0a, 0x01
+};
+// [vector, erlang]
+static const uint8_t LIST_VECTOR_ERLANG[] = {
+	0x92, 0xc4, 0x02, 0x10, 0xaa, 0xa2, 0x0c, 0x01
+};
+static const uint8_t JAVA_STREAM[] = { 0xac, 0xed, 0x00, 0x05 };
+
 static uint8_t g_deep[66];
 static uint8_t g_deep_empty[65];
 
@@ -404,6 +418,27 @@ test_labels(void)
 				{ "l List/Map bins with vector bytes unfixable; l Order fixable",
 				"l List/Map bins with vector bytes unfixable",
 				"l List/Map bins with vector bytes unfixable" } },
+		{ "Java blob", { "j", AS_BYTES_JAVA, JAVA_STREAM,
+				sizeof(JAVA_STREAM) },
+				{ "j Language blob: Java fixable", "", "" } },
+		{ "Erlang blob, empty", { "e", AS_BYTES_ERLANG, JAVA_STREAM, 0 },
+				{ "e Language blob: Erlang fixable", "", "" } },
+		{ "list holding a Python blob", { "l", AS_BYTES_LIST, LIST_PYTHON,
+				sizeof(LIST_PYTHON) },
+				{ "l List/Map bins with language blobs fixable", "", "" } },
+		{ "map with a Java key", { "m", AS_BYTES_MAP, MAP_JAVA_KEY,
+				sizeof(MAP_JAVA_KEY) },
+				{ "m Invalid Keys unfixable; m List/Map bins with language blobs unfixable",
+				"m Invalid Keys unfixable", "" } },
+		{ "ordered list holding a Ruby blob, out of order", { "l",
+				AS_BYTES_LIST, ORDERED_RUBY, sizeof(ORDERED_RUBY) },
+				{ "l List/Map bins with language blobs unfixable; l Order fixable",
+				"", "" } },
+		{ "list holding vector bytes and an Erlang blob", { "l",
+				AS_BYTES_LIST, LIST_VECTOR_ERLANG, sizeof(LIST_VECTOR_ERLANG) },
+				{ "l List/Map bins with vector bytes fixable; l List/Map bins with language blobs fixable",
+				"l List/Map bins with vector bytes fixable",
+				"l List/Map bins with vector bytes fixable" } },
 		{ "sound list", { "l", AS_BYTES_LIST, LIST_12, sizeof(LIST_12) },
 				{ "", "", "" } }
 	};
@@ -456,6 +491,47 @@ test_fix_results(void)
 	check_report("list out of order, holding vector bytes", &vec, 1,
 			MODE_FULL, true, "l List/Map bins with vector bytes unfixable; "
 			"l Order fixable skipped: vector findings left in the record");
+}
+
+// Language blobs are counted per language, and as lists/maps holding them, in
+// the full check only.
+static void
+test_lang_counts(void)
+{
+	for (int t = AS_BYTES_JAVA; t <= AS_BYTES_ERLANG; t++) {
+		tbin bins[] = {
+			{ "b", (as_bytes_type)t, JAVA_STREAM, sizeof(JAVA_STREAM) },
+			{ "l", AS_BYTES_LIST, LIST_PYTHON, sizeof(LIST_PYTHON) },
+			{ "m", AS_BYTES_MAP, MAP_JAVA_KEY, sizeof(MAP_JAVA_KEY) }
+		};
+
+		for (int m = 0; m < N_MODES; m++) {
+			backup_config bc;
+			record_report rr = { 0 };
+
+			run(bins, 3, (check_mode)m, false, false, &bc, &rr, NULL);
+
+			uint64_t want = m == MODE_FULL ? 1 : 0;
+			bool ok = bc.lang.bins == want && bc.lang.cdt_bins == 2 * want;
+
+			for (int l = 0; l < N_LANGS; l++) {
+				ok = ok && bc.lang.results[l] ==
+						(l == t - AS_BYTES_JAVA ? want : 0);
+			}
+
+			g_checks++;
+
+			if (! ok) {
+				g_failures++;
+				fprintf(stderr, "FAIL language blob counts, type %d, %s: bins "
+						"%lu, lists/maps %lu\n", t, MODE_NAMES[m],
+						(unsigned long)bc.lang.bins,
+						(unsigned long)bc.lang.cdt_bins);
+			}
+
+			report_destroy(&rr);
+		}
+	}
 }
 
 // --include-bin-data writes each reported bin's bytes as read, base64, and
@@ -511,6 +587,7 @@ main(void)
 	test_list_or_map();
 	test_labels();
 	test_fix_results();
+	test_lang_counts();
 	test_bin_data();
 
 	printf("test_record_check: %u checks, %u failures\n", g_checks, g_failures);

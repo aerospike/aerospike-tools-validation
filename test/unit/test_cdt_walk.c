@@ -36,6 +36,9 @@
 #define VECTOR CDT_WALK_VECTOR
 #define VECTOR_ORDERED CDT_WALK_VECTOR_ORDERED
 #define VECTOR_KEY CDT_WALK_VECTOR_KEY
+#define LANG CDT_WALK_LANG
+#define LANG_ORDERED CDT_WALK_LANG_ORDERED
+#define LANG_KEY CDT_WALK_LANG_KEY
 
 static uint32_t g_checks;
 static uint32_t g_failures;
@@ -1184,7 +1187,7 @@ test_vector_ordered(void)
 	tb_free(&tb);
 }
 
-// cdt_walk_fix_vectors() changes nothing unless every vector can be fixed.
+// cdt_walk_fix() changes nothing unless every vector can be fixed.
 static void
 expect_not_fixed(const char *name, const tbuf *tb)
 {
@@ -1194,7 +1197,7 @@ expect_not_fixed(const char *name, const tbuf *tb)
 	memcpy(copy, tb->buf, tb->sz);
 	g_checks++;
 
-	if (cdt_walk_fix_vectors(copy, tb->sz, 64, &value_sz) ||
+	if (cdt_walk_fix(copy, tb->sz, 64, VECTOR, &value_sz) ||
 			memcmp(copy, tb->buf, tb->sz) != 0) {
 		g_failures++;
 		fprintf(stderr, "FAIL %s: fixed, or bytes changed\n", name);
@@ -1247,7 +1250,7 @@ test_vector_fix(void)
 	memcpy(orig, tb.buf, tb.sz);
 	g_checks++;
 
-	if (! cdt_walk_fix_vectors(tb.buf, tb.sz, 64, &got_sz) ||
+	if (! cdt_walk_fix(tb.buf, tb.sz, 64, VECTOR, &got_sz) ||
 			got_sz != value_sz) {
 		g_failures++;
 		fprintf(stderr, "FAIL fix: not fixed, or value size %u, want %u\n",
@@ -1322,6 +1325,124 @@ test_vector_fix(void)
 // Main.
 //
 
+// Copies tb, runs cdt_walk_fix() for 'kinds', and checks the result, the value
+// size, and that exactly the bytes at want_off became 4.
+static void
+check_fix(const char *name, const tbuf *tb, uint32_t kinds, bool want_ok,
+		const uint32_t *want_off, uint32_t n_want)
+{
+	uint8_t *copy = malloc(tb->sz);
+	uint32_t value_sz = 0;
+
+	memcpy(copy, tb->buf, tb->sz);
+
+	bool ok = cdt_walk_fix(copy, tb->sz, 64, kinds, &value_sz);
+
+	g_checks++;
+
+	if (ok != want_ok || (ok && value_sz != tb->sz)) {
+		g_failures++;
+		fprintf(stderr, "FAIL %s: fixed %d, value size %u\n", name, ok,
+				value_sz);
+	}
+
+	for (uint32_t i = 0; i < tb->sz; i++) {
+		bool patched = false;
+
+		for (uint32_t j = 0; ok && j < n_want; j++) {
+			patched = patched || want_off[j] == i;
+		}
+
+		g_checks++;
+
+		if (copy[i] != (patched ? 0x04 : tb->buf[i])) {
+			g_failures++;
+			fprintf(stderr, "FAIL %s byte %u: got 0x%02x\\n", name, i, copy[i]);
+		}
+	}
+
+	free(copy);
+}
+
+// Language-specific blobs: bytes whose type byte is 7 to 12 inside a list or
+// map, with the vector rules for map keys and ordered lists. The fix changes
+// only the kinds it's asked for.
+static void
+test_lang_blobs(void)
+{
+	tbuf tb = { 0 };
+
+	for (uint8_t t = 6; t <= 13; t++) {
+		bool lang = t >= 7 && t <= 12;
+		char name[64];
+
+		tb.sz = 0;
+		tb_raw(&tb, (const uint8_t[]){ 0x91, 0xa2, t, 0x01 }, 4);
+		snprintf(name, sizeof(name), "[bytes of type %u]", t);
+		expect_flags(name, &tb, 64, true, lang ? LANG : 0);
+	}
+
+	// Not inside a list or map, bytes are not an element.
+	tb.sz = 0;
+	tb_raw(&tb, (const uint8_t[]){ 0xa2, 0x07, 0x01 }, 3);
+	expect_flags("top-level bytes of type 7", &tb, 64, true, 0);
+
+	// {java: 1}: a key, which is also invalid.
+	tb.sz = 0;
+	tb_raw(&tb, (const uint8_t[]){ 0x81, 0xa2, 0x07, 0x01, 0x01 }, 5);
+	expect_flags("{java: 1}", &tb, 64, true, LANG | LANG_KEY | INVALID_KEY);
+	expect_flags("{java: 1}, keys unchecked", &tb, 64, false, LANG | LANG_KEY);
+	check_fix("{java: 1}", &tb, LANG, false, NULL, 0);
+
+	// An ordered list [1, python].
+	tb.sz = 0;
+	tb_raw(&tb, (const uint8_t[]){ 0x93, 0xc7, 0x00, 0x01, 0x01, 0xa2, 0x09,
+			0x01 }, 8);
+	expect_flags("ordered [1, python]", &tb, 64, true, LANG | LANG_ORDERED);
+	check_fix("ordered [1, python]", &tb, LANG, false, NULL, 0);
+
+	// [{"k": c#}, [erlang]], fixable.
+	tb.sz = 0;
+	tb_raw(&tb, (const uint8_t[]){ 0x92, 0x81, 0xa2, 0x03, 'k', 0xa2, 0x08,
+			0x01, 0x91, 0xa2, 0x0c, 0x02 }, 12);
+	expect_flags("[{\"k\": c#}, [erlang]]", &tb, 64, true, LANG);
+	check_fix("[{\"k\": c#}, [erlang]]", &tb, LANG, true,
+			(const uint32_t[]){ 6, 10 }, 2);
+
+	// [vector, ruby]: each fix changes only its kind, and both together.
+	tb.sz = 0;
+	tb_raw(&tb, (const uint8_t[]){ 0x92, 0xa2, 0x10, 0x01, 0xa2, 0x0a, 0x02 },
+			7);
+	expect_flags("[vector, ruby]", &tb, 64, true, VECTOR | LANG);
+	check_fix("[vector, ruby], language fix", &tb, LANG, true,
+			(const uint32_t[]){ 5 }, 1);
+	check_fix("[vector, ruby], vector fix", &tb, VECTOR, true,
+			(const uint32_t[]){ 2 }, 1);
+	check_fix("[vector, ruby], both fixes", &tb, VECTOR | LANG, true,
+			(const uint32_t[]){ 2, 5 }, 2);
+
+	// [vector key map, ruby]: the vector can't be fixed, so asking for both
+	// changes nothing, and the language fix alone still runs.
+	tb.sz = 0;
+	tb_raw(&tb, (const uint8_t[]){ 0x92, 0x81, 0xa2, 0x10, 0x01, 0x01, 0xa2,
+			0x0a, 0x02 }, 9);
+	g_checks++;
+
+	if (cdt_walk_fixable(VECTOR | VECTOR_KEY | LANG) != LANG ||
+			cdt_walk_fixable(VECTOR | LANG | OVER) != 0 ||
+			cdt_walk_fixable(VECTOR | LANG | LANG_ORDERED) != VECTOR) {
+		g_failures++;
+		fprintf(stderr, "FAIL cdt_walk_fixable()\n");
+	}
+
+	check_fix("[{vector: 1}, ruby], both fixes", &tb, VECTOR | LANG, false,
+			NULL, 0);
+	check_fix("[{vector: 1}, ruby], language fix", &tb, LANG, true,
+			(const uint32_t[]){ 7 }, 1);
+
+	tb_free(&tb);
+}
+
 int
 main(void)
 {
@@ -1341,6 +1462,7 @@ main(void)
 	test_vector_depths();
 	test_vector_ordered();
 	test_vector_fix();
+	test_lang_blobs();
 
 	printf("test_cdt_walk: %u checks, %u failures\n", g_checks, g_failures);
 

@@ -27,6 +27,7 @@
 #include <stdint.h>
 
 #include <shared.h>
+#include <lang_blob.h>
 #include <vector_check.h>
 
 #define DEFAULT_PARALLEL 10                         ///< With --node-list, scan up to this many nodes
@@ -122,11 +123,13 @@ typedef struct {
 
 	bool vector_fix;                    ///< Rewrite what server 8.2.1 refuses as a vector.
 	bool vector_only;                   ///< Only run the vector and depth checks.
+	bool lang_fix;                      ///< Rewrite language-specific blobs as blobs.
 	bool fail_on_vector;                ///< Exit with EXIT_VECTOR on a vector finding.
 	bool fail_on_invalid_keys;          ///< Exit with EXIT_INVALID_KEYS on an Invalid Keys
 	                                    ///  finding.
 
 	vector_stats vector;
+	lang_stats lang;
 	uint64_t cdt_fix_skipped_vector;    ///< List fixes skipped because the record
 	                                    ///  still holds vector findings.
 } backup_config;

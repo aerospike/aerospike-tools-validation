@@ -512,6 +512,16 @@ counter_thread_func(void *cont)
 		err_code("Error while writing machine-readable vector summary");
 	}
 
+	const lang_stats *ls = &conf->lang;
+
+	if (args->mach_fd != NULL && (fprintf(args->mach_fd,
+			"LANG_BLOB:%" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%" PRIu64 "\n",
+			ls->bins, ls->cdt_bins, ls->fixed + ls->cdt_fixed,
+			ls->fix_failed + ls->cdt_fix_failed) < 0 ||
+			fflush(args->mach_fd) == EOF)) {
+		err_code("Error while writing machine-readable language blob summary");
+	}
+
 	inf("CDT Mode: %s", conf->cdt_fix ? "fix" : "validate");
 	if (conf->check_map_keys) {
 		inf("check-map-keys = True");
@@ -578,6 +588,22 @@ counter_thread_func(void *cont)
 	if (conf->cdt_fix) {
 		inf("%10" PRIu64 " List fixes skipped for vector findings",
 				conf->cdt_fix_skipped_vector);
+	}
+
+	// The depth-only and vector-only modes skip language blobs.
+	if (! conf->cdt_depth_only && ! conf->vector_only) {
+		inf("Language Blob Mode: %s", conf->lang_fix ? "fix" : "validate");
+		inf("%10" PRIu64 " Language blob bins", ls->bins);
+
+		for (int l = 0; l < N_LANGS; l++) {
+			inf("%10" PRIu64 "   %s", ls->results[l], lang_blob_str((lang_blob)l));
+		}
+
+		inf("%10" PRIu64 "   Fixed", ls->fixed);
+		inf("%10" PRIu64 "   Fix failed", ls->fix_failed);
+		inf("%10" PRIu64 " List/Map bins with language blobs", ls->cdt_bins);
+		inf("%10" PRIu64 "   Fixed", ls->cdt_fixed);
+		inf("%10" PRIu64 "   Fix failed", ls->cdt_fix_failed);
 	}
 
 	if (verbose) {
@@ -1291,6 +1317,14 @@ usage(const char *name)
 	fprintf(stderr, "                      Valid vector bins are left alone. Vector bytes in\n");
 	fprintf(stderr, "                      a map key or an ordered list are not changed and\n");
 	fprintf(stderr, "                      count as fix failed.\n");
+	fprintf(stderr, " --language-blob-fix\n");
+	fprintf(stderr, "                      Rewrite language-specific blobs, which old clients\n");
+	fprintf(stderr, "                      stored with particle types 7 (Java) to 12 (Erlang),\n");
+	fprintf(stderr, "                      as blobs with the same bytes, as bins and inside\n");
+	fprintf(stderr, "                      lists/maps, as --vector-fix does. Ones in a map key\n");
+	fprintf(stderr, "                      or an ordered list are not changed and count as fix\n");
+	fprintf(stderr, "                      failed. Cannot be used with --cdt-check-depth-only or\n");
+	fprintf(stderr, "                      --vector-check-only.\n");
 	fprintf(stderr, " --vector-check-only\n");
 	fprintf(stderr, "                      Only run the vector checks and the depth check\n");
 	fprintf(stderr, "                      that shares their walk. Cannot be used with\n");
@@ -1493,6 +1527,7 @@ main(int32_t argc, char **argv)
 		{ "vector-check-only", no_argument, NULL, VECTOR_ONLY_OPT },
 		{ "fail-on-vector", no_argument, NULL, VECTOR_FAIL_OPT },
 		{ "fail-on-invalid-keys", no_argument, NULL, INVALID_KEYS_FAIL_OPT },
+		{ "language-blob-fix", no_argument, NULL, LANG_FIX_OPT },
 
 		// Config options
 		{ "host", required_argument, 0, 'h'},
@@ -1861,6 +1896,10 @@ main(int32_t argc, char **argv)
 			conf.vector_fix = true;
 			break;
 
+		case LANG_FIX_OPT:
+			conf.lang_fix = true;
+			break;
+
 		case VECTOR_ONLY_OPT:
 			conf.vector_only = true;
 			break;
@@ -1945,6 +1984,12 @@ main(int32_t argc, char **argv)
 	// key counts.
 	if (conf.vector_only) {
 		conf.check_map_keys = false;
+	}
+
+	if (conf.lang_fix && (conf.cdt_depth_only || conf.vector_only)) {
+		err("Invalid options: --language-blob-fix needs the language blob check, "
+				"which --cdt-check-depth-only and --vector-check-only skip.");
+		goto cleanup1;
 	}
 
 	if (conf.fail_on_invalid_keys && ! conf.check_map_keys) {
@@ -2486,6 +2531,7 @@ config_default(backup_config *conf)
 
 	conf->vector_fix = false;
 	conf->vector_only = false;
+	conf->lang_fix = false;
 	conf->fail_on_vector = false;
 	conf->fail_on_invalid_keys = false;
 

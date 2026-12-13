@@ -103,7 +103,8 @@ validate() {
 # The vector summary lines other than the per-rule ones, joined with "|", each
 # as its count, the indent, and its label.
 vector_summary() {
-	sed -n '/\] Vector Mode: /,$p' "$work/log" | sed -E 's/^.*\] +//' |
+	sed -n '/\] Vector Mode: /,/\] Language Blob Mode: /p' "$work/log" |
+		sed -E 's/^.*\] +//' |
 		grep -E '^(Vector Mode: .*|[0-9]+ +(Vector bins|Valid|Malformed|Fixed|Fix failed|List/Map bins with vector bytes|List fixes skipped for vector findings))$' |
 		paste -sd '|' -
 }
@@ -215,13 +216,48 @@ check_scan_abort() {
 	[ "$rc" = 1 ] || fail "scan abort: exit code $rc, expected 1"
 }
 
-# Runs gen_vector load. For a server that refuses the data, 8.2.0 loads it,
-# and the server restarts on the same data.
+# Language-specific blobs, in set lang: the full check finds them, the
+# depth-only and vector-only modes skip them, and --language-blob-fix rewrites
+# them as blobs, in one write with --vector-fix.
+check_lang() {
+	local load lang_bins lang_cdt lang_fixable lang
+
+	load=$(load_data lang) || { echo "$load"; fail "lang load"; return; }
+	echo "$load" >"$work/lang.txt"
+	read -r _ lang_bins lang_cdt lang_fixable <<<"$(echo "$load" | grep "^LANG ")"
+
+	validate -s lang
+	lang=$(grep "^LANG_BLOB:" "$work/machine" | tail -1)
+	echo "  language blobs: exit $rc, $lang"
+	[ "$lang" = "LANG_BLOB:$lang_bins:$lang_cdt:0:0" ] ||
+		fail "language blobs: expected LANG_BLOB:$lang_bins:$lang_cdt:0:0"
+	python3 test/e2e/check_report.py "$work/report.ndjson" --expect "$work/lang.txt" \
+		--keys || fail "language blobs: report"
+
+	validate -s lang --vector-check-only
+	lang=$(grep "^LANG_BLOB:" "$work/machine" | tail -1)
+	[ "$lang" = "LANG_BLOB:0:0:0:0" ] || fail "language blobs, vector only: $lang"
+
+	local n_failed=$((lang_bins + lang_cdt - lang_fixable))
+
+	validate -s lang --language-blob-fix --vector-fix --include-bin-data
+	lang=$(grep "^LANG_BLOB:" "$work/machine" | tail -1)
+	echo "  language blob fix: exit $rc, $lang"
+	[ "$lang" = "LANG_BLOB:$lang_bins:$lang_cdt:$lang_fixable:$n_failed" ] ||
+		fail "language blob fix: expected LANG_BLOB:$lang_bins:$lang_cdt:$lang_fixable:$n_failed"
+	python3 test/e2e/check_report.py "$work/report.ndjson" --expect "$work/lang.txt" \
+		--keys --fix --data || fail "language blob fix: report"
+	run bin/test/gen_vector lang-verify -h "$host" -n test ${opts[@]+"${opts[@]}"} --fixed |
+		sed 's/^/  /' || fail "language blobs not fixed as expected"
+}
+
+# Runs gen_vector load, or the given loader. For a server that refuses the
+# data, 8.2.0 loads it, and the server restarts on the same data.
 load_data() {
 	local rc=0
 
 	[ -z "$load_image" ] || start_server "$load_image" "$conf"
-	run bin/test/gen_vector load -h "$host" -n test ${opts[@]+"${opts[@]}"} || rc=$?
+	run bin/test/gen_vector "${1:-load}" -h "$host" -n test ${opts[@]+"${opts[@]}"} || rc=$?
 	[ -z "$load_image" ] || start_server "$image" "$conf" "$platform"
 	return "$rc"
 }
@@ -348,6 +384,7 @@ print(sum(f.get("fix") == "fixed" for line in open(sys.argv[1])
 
 	# The rest needs the server under test to store what it writes.
 	if [ -n "$load_image" ]; then
+		check_lang
 		return
 	fi
 
@@ -388,6 +425,8 @@ print(sum(f.get("fix") == "fixed" for line in open(sys.argv[1])
 	if [ "$image" = "${images[0]%%,*}" ]; then
 		check_scan_abort
 	fi
+
+	check_lang
 }
 
 # Option conflicts are caught before connecting.
