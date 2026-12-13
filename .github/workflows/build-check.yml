@@ -57,9 +57,6 @@ jobs:
       - name: Test pkg_release.sh
         run: bats .github/bin/test/pkg_release.bats
 
-      - name: Test check_min_os.sh
-        run: bats .github/bin/test/check_min_os.bats
-
       - name: Test the Build and Release VERSION gate
         run: |
           yq --version

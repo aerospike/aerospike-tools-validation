@@ -458,6 +458,32 @@ scan job, which leaves out each tool's startup and exit. The other uses the
 wall clock. A full run loads about 6.8 million records, about 1.4 GB, and takes
 about 15 minutes.
 
+### Building on macOS
+
+macOS is supported for development only: releases ship Linux packages and a
+Docker image, and no macOS package. To build on a Mac, install the dependencies
+with Homebrew, then build the C client and asvalidation as above, pointing both
+at Homebrew's OpenSSL:
+
+    brew install libyaml openssl@3
+    export CPATH=$(brew --prefix openssl@3)/include
+    export OPENSSL_STATIC_PATH=$(brew --prefix openssl@3)/lib
+    make -C aerospike-client-c
+    make -C aerospike-tools-validation
+
+`bin/asvalidation` runs from the tree. To install it, build an unsigned package
+and install it from the command line, which puts the binary in
+`/usr/local/aerospike/bin` with a link in `/usr/local/bin`:
+
+    make osx-pkg
+    sudo installer -pkg target/packages/aerospike-asvalidation-*-macos-$(uname -m).pkg -target /
+
+The package isn't signed or notarized: it's meant for the Mac that built it, and
+runs on that macOS release and later. To remove it:
+
+    sudo rm -rf /usr/local/aerospike/bin/asvalidation /usr/local/bin/asvalidation
+    sudo pkgutil --forget com.aerospike.asvalidation
+
 ### Version
 
 The `VERSION` file at the top of the repository holds the release version, as
@@ -482,8 +508,8 @@ package).
    (`2.4.0-rc1`, then the next `-rcN` for each respin). It opens a PR that
    changes `VERSION`; merge it.
 2. Run the Build and Release workflow on master with `release=true`. It builds
-   and tests the Linux packages, the macOS `.pkg` and the Docker image, signs
-   them, publishes all but the macOS `.pkg` to JFrog and creates the release
+   and tests the Linux packages and the Docker image, signs the packages,
+   publishes them to JFrog and creates the release
    bundle. Then it tags the commit with `VERSION` and, alongside the tag,
    promotes the bundle to TEST. With `release=false` it is a dry run that only
    builds and tests.
