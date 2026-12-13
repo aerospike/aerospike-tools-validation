@@ -29,10 +29,12 @@
 #include <shared.h>
 #include <vector_check.h>
 
-#define DEFAULT_PARALLEL 10                         ///< By default, backup up to this many nodes in
-                                                    ///  parallel.
-#define MAX_PARALLEL 100                            ///< Allow up to this many nodes to be backed up
-                                                    ///  in parallel.
+#define DEFAULT_PARALLEL 10                         ///< With --node-list, scan up to this many nodes
+                                                    ///  at once by default.
+#define DEFAULT_PARALLEL_RANGES 1                   ///< Otherwise, scan this many partition ranges
+                                                    ///  at once by default. Each reads from every
+                                                    ///  node at once.
+#define MAX_PARALLEL 100                            ///< Allow up to this many scans at once.
 
 #define MAX_PARTITIONS 4096
 
@@ -84,8 +86,11 @@ typedef struct {
 	as_scan* scan;                      ///< The scan configuration to be used for the node scans.
 	char* output_file;                  ///< The output file, or "-" for stdout.
 	bool include_bin_data;              ///< Adds each reported bin's bytes to the report.
-	int32_t parallel;                   ///< The maximal number of cluster nodes scanned in
-	                                    ///  parallel.
+	int32_t parallel;                   ///< How many scans run at once: nodes with
+	                                    ///  --node-list, partition ranges otherwise. 0
+	                                    ///  until set, then the mode's default.
+	uint64_t max_records;               ///< Check at most this many records in all. 0
+	                                    ///  for no limit.
 	char* machine;                      ///< The path for the machine-readable output.
 	uint64_t rec_count_estimate;        ///< The number of objects to be backed up. This can change
 	                                    ///  during the backup, so it's just treated as an estimate.
@@ -126,8 +131,11 @@ typedef struct {
 ///
 typedef struct {
 	backup_config* conf;                ///< The global backup configuration and stats.
-	char node_name[AS_NODE_NAME_SIZE];  ///< The node ID of the cluster node to be backed up.
+	char node_name[AS_NODE_NAME_SIZE];  ///< The node to scan, without use_partition_filter.
+	char label[48];                     ///< What the job scans, for the log.
 	FILE* shared_fd;                    ///< The output file, shared by all threads.
+	uint64_t max_records;               ///< The job's share of --max-records. 0 for no limit.
+	uint32_t records_per_second;        ///< The job's share of --records-per-second.
 
 	as_partition_filter filter; // partition ranges/digest to be backed up
 	bool use_partition_filter;

@@ -301,6 +301,27 @@ test_image() {
 	[ "$records" = "$unfixable_recs" ] ||
 		fail "after the fix: $records records written, expected $unfixable_recs"
 
+	# A fix run with --max-records checks at most that many records, and fixes
+	# only those.
+	load_data >/dev/null || fail "reload"
+	validate --vector-fix --max-records 3
+	local checked n_fixed lines reported_fixed
+
+	checked=$(sed -nE 's/.*Checked ([0-9]+) record\(s\)$/\1/p' "$work/log")
+	n_fixed=$(echo "$vector" | cut -d: -f6)
+	lines=$(wc -l <"$work/report.ndjson" | tr -d ' ')
+	reported_fixed=$(python3 -c 'import json, sys
+print(sum(f.get("fix") == "fixed" for line in open(sys.argv[1])
+          for b in json.loads(line)["bins"] for f in b["findings"]))' \
+		"$work/report.ndjson")
+	echo "  vector fix, --max-records 3: exit $rc, ${checked:-?} checked, ${n_fixed:-?} fixed, $lines reported"
+	[ -n "$checked" ] && [ "$checked" -ge 1 ] && [ "$checked" -le 3 ] ||
+		fail "--max-records 3: ${checked:-?} records checked"
+	[ "$lines" -le "${checked:-0}" ] ||
+		fail "--max-records 3: reported more records than it checked"
+	[ "${n_fixed:-?}" = "$reported_fixed" ] ||
+		fail "--max-records 3: ${n_fixed:-?} bins fixed, the report says $reported_fixed"
+
 	# The other modes fix the same, from the data as loaded.
 	for mode in --vector-check-only --cdt-check-depth-only; do
 		load_data >/dev/null || fail "reload"

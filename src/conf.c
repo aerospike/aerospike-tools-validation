@@ -459,7 +459,8 @@ config_backup(toml_table_t *conftab, backup_config *c, const char *instance,
 	const char *value;
 
 	char *s;
-	int64_t i_val;
+	// config_int() stores an int, so the upper bytes must start at zero.
+	int64_t i_val = 0;
 
 	for (uint8_t k = 0; 0 != (name = toml_key_in(curtab, k)); k++) {
 
@@ -490,6 +491,16 @@ config_backup(toml_table_t *conftab, backup_config *c, const char *instance,
 		} else if (! strcasecmp("records-per-second", name)) {
 
 			status = config_int(curtab, name, (void*)&c->policy->records_per_second);
+
+		} else if (! strcasecmp("max-records", name)) {
+			const char *raw = toml_raw_in(curtab, name);
+			int64_t n;
+
+			status = raw != NULL && toml_rtoi(raw, &n) == 0 && n >= 1;
+
+			if (status) {
+				c->max_records = (uint64_t)n;
+			}
 
 		} else if (! strcasecmp("include-bin-data", name)) {
 			status = config_bool(curtab, name, (void*)&c->include_bin_data);
