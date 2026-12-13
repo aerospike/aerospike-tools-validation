@@ -274,6 +274,24 @@ test_image() {
 	check_mode "depth only" yes --cdt-check-depth-only
 	check_mode "vector only" no --vector-check-only
 
+	# --fail-on-invalid-keys exits with code 5 on the vector map key, which
+	# only servers before 7.1 store, and code 4 from --fail-on-vector takes
+	# precedence.
+	local want_keys_rc=0
+
+	[[ " ${opts[*]-} " != *" --any-map-key "* ]] || want_keys_rc=5
+	validate --fail-on-invalid-keys
+	echo "  --fail-on-invalid-keys: exit $rc"
+	[ "$rc" = "$want_keys_rc" ] ||
+		fail "--fail-on-invalid-keys: exit code $rc, expected $want_keys_rc"
+
+	if [ "$want_keys_rc" = 5 ]; then
+		validate --fail-on-invalid-keys --fail-on-vector
+		echo "  --fail-on-invalid-keys --fail-on-vector: exit $rc"
+		[ "$rc" = 4 ] ||
+			fail "--fail-on-invalid-keys --fail-on-vector: exit code $rc, expected 4"
+	fi
+
 	# Malformed type-16 bins alone also exit with code 4.
 	if [ "$malformed" != 0 ]; then
 		validate --fail-on-vector -B v,ok
@@ -351,10 +369,11 @@ print(sum(f.get("fix") == "fixed" for line in open(sys.argv[1])
 	grep -qE "\] +$left   Fix failed\$" "$work/log" ||
 		fail "fix after gencheck: no list/map Fix failed line of $left"
 
-	# A list nested too deep as well: exit code 3 takes precedence over 4.
+	# A list nested too deep as well: exit code 3 takes precedence over 4 and
+	# 5.
 	# The vector-only mode reports the same depth.
 	run bin/test/gen_vector deep -h "$host" -n test >/dev/null || fail "deep load"
-	validate --fail-on-cdt-depth --fail-on-vector
+	validate --fail-on-cdt-depth --fail-on-vector --fail-on-invalid-keys
 	echo "  depth and vector findings: exit $rc, $depth"
 	[ "$rc" = 3 ] || fail "depth and vector findings: exit code $rc, expected 3"
 	local full_depth=$depth
