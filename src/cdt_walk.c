@@ -31,6 +31,8 @@
 #define AS_STRING_TYPE 3
 #define AS_BLOB_TYPE 4
 #define AS_VECTOR_TYPE 16
+#define AS_LANG_FIRST_TYPE 7 // Java; through 12, Erlang
+#define AS_LANG_LAST_TYPE 12
 
 // Per-level state. ORDERED and IN_KEY are inherited by every level below.
 #define LVL_MAP 0x01u // a map; elements alternate key, value
@@ -278,11 +280,12 @@ next_ele(const uint8_t **pp, const uint8_t *end, uint32_t *count)
 // Local helpers.
 //
 
-// With 'patch' (an alias of buf), each vector that isn't in a map key has its
-// subtype byte set to blob.
+// With 'patch' (an alias of buf), each string/blob of 'patch_kinds'
+// (CDT_WALK_VECTOR, CDT_WALK_LANG) that isn't in a map key has its type byte
+// set to blob.
 static void
 walk(const uint8_t *buf, uint32_t buf_sz, uint32_t max_depth, bool check_keys,
-		uint8_t *patch, cdt_walk_result *res)
+		uint8_t *patch, uint32_t patch_kinds, cdt_walk_result *res)
 {
 	// Parent levels; the innermost open level lives in rem and lvl.
 	uint32_t saved_rem[CDT_WALK_MAX_DEPTH];
@@ -314,21 +317,34 @@ walk(const uint8_t *buf, uint32_t buf_sz, uint32_t max_depth, bool check_keys,
 
 			ele_kind kind = next_ele(&p, end, &count);
 
-			if (kind == ELE_RAW && count != 0 && n_open != 0 &&
-					p[-(ptrdiff_t)count] == AS_VECTOR_TYPE) {
-				flags |= CDT_WALK_VECTOR;
+			uint8_t type = kind == ELE_RAW && count != 0 ?
+					p[-(ptrdiff_t)count] : 0;
+			uint32_t found = 0;
 
-				// Changing a key's subtype could reorder the map or collide
-				// with another key, so a key is never patched.
+			if (n_open != 0 && type == AS_VECTOR_TYPE) {
+				found = CDT_WALK_VECTOR;
+			}
+			else if (n_open != 0 && type >= AS_LANG_FIRST_TYPE &&
+					type <= AS_LANG_LAST_TYPE) {
+				found = CDT_WALK_LANG;
+			}
+
+			if (found != 0) {
+				flags |= found;
+
+				// Changing a key's type could reorder the map or collide with
+				// another key, so a key is never patched.
 				if (key_pos || (lvl & LVL_IN_KEY) != 0) {
-					flags |= CDT_WALK_VECTOR_KEY;
+					flags |= found == CDT_WALK_VECTOR ?
+							CDT_WALK_VECTOR_KEY : CDT_WALK_LANG_KEY;
 				}
 				else {
 					if ((lvl & LVL_ORDERED) != 0) {
-						flags |= CDT_WALK_VECTOR_ORDERED;
+						flags |= found == CDT_WALK_VECTOR ?
+								CDT_WALK_VECTOR_ORDERED : CDT_WALK_LANG_ORDERED;
 					}
 
-					if (patch != NULL) {
+					if (patch != NULL && (patch_kinds & found) != 0) {
 						patch[p - (ptrdiff_t)count - buf] = AS_BLOB_TYPE;
 					}
 				}
@@ -452,29 +468,45 @@ void
 cdt_walk(const uint8_t *buf, uint32_t buf_sz, uint32_t max_depth,
 		bool check_keys, cdt_walk_result *res)
 {
-	walk(buf, buf_sz, max_depth, check_keys, NULL, res);
+	walk(buf, buf_sz, max_depth, check_keys, NULL, 0, res);
 }
 
-bool
-cdt_walk_vectors_fixable(uint32_t flags)
+uint32_t
+cdt_walk_fixable(uint32_t flags)
 {
-	return (flags & CDT_WALK_VECTOR) != 0 && (flags & (CDT_WALK_OVER |
-			CDT_WALK_CORRUPT | CDT_WALK_VECTOR_ORDERED | CDT_WALK_VECTOR_KEY)) == 0;
+	uint32_t kinds = 0;
+
+	// The walk stopped early, so it didn't see every element.
+	if ((flags & (CDT_WALK_OVER | CDT_WALK_CORRUPT)) != 0) {
+		return 0;
+	}
+
+	if ((flags & CDT_WALK_VECTOR) != 0 &&
+			(flags & (CDT_WALK_VECTOR_ORDERED | CDT_WALK_VECTOR_KEY)) == 0) {
+		kinds |= CDT_WALK_VECTOR;
+	}
+
+	if ((flags & CDT_WALK_LANG) != 0 &&
+			(flags & (CDT_WALK_LANG_ORDERED | CDT_WALK_LANG_KEY)) == 0) {
+		kinds |= CDT_WALK_LANG;
+	}
+
+	return kinds;
 }
 
 bool
-cdt_walk_fix_vectors(uint8_t *buf, uint32_t buf_sz, uint32_t max_depth,
-		uint32_t *value_sz)
+cdt_walk_fix(uint8_t *buf, uint32_t buf_sz, uint32_t max_depth,
+		uint32_t kinds, uint32_t *value_sz)
 {
 	cdt_walk_result res;
 
-	walk(buf, buf_sz, max_depth, false, NULL, &res);
+	walk(buf, buf_sz, max_depth, false, NULL, 0, &res);
 
-	if (! cdt_walk_vectors_fixable(res.flags)) {
+	if (kinds == 0 || (cdt_walk_fixable(res.flags) & kinds) != kinds) {
 		return false;
 	}
 
-	walk(buf, buf_sz, max_depth, false, buf, &res);
+	walk(buf, buf_sz, max_depth, false, buf, kinds, &res);
 	*value_sz = res.sz;
 
 	return true;

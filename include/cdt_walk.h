@@ -50,6 +50,11 @@
 // One of those vectors is a map key, or is inside a list/map used as a map key.
 // Changing its subtype could reorder the map or collide with another key.
 #define CDT_WALK_VECTOR_KEY 0x40u
+// The same three for language-specific blobs: a string/blob whose first
+// content byte is 7 to 12, the type an old client's serializer stored.
+#define CDT_WALK_LANG 0x80u
+#define CDT_WALK_LANG_ORDERED 0x100u
+#define CDT_WALK_LANG_KEY 0x200u
 
 typedef struct cdt_walk_result_s {
 	uint32_t flags;
@@ -67,14 +72,14 @@ typedef struct cdt_walk_result_s {
 void cdt_walk(const uint8_t *buf, uint32_t buf_sz, uint32_t max_depth,
 		bool check_keys, cdt_walk_result *res);
 
-// Whether a walk's flags show vectors that cdt_walk_fix_vectors() can change:
-// the walk saw all of the value, and no vector is in an ordered list or a map
-// key.
-bool cdt_walk_vectors_fixable(uint32_t flags);
+// Of CDT_WALK_VECTOR and CDT_WALK_LANG, the ones a walk's flags show the fix
+// can change: the walk saw all of the value, and none of that kind is in an
+// ordered list or a map key.
+uint32_t cdt_walk_fixable(uint32_t flags);
 
-// If the value's vectors are fixable, changes the subtype byte of each from 16
-// to 4 (blob), sets *value_sz to the bytes in the top-level value, and returns
-// true. Bytes after the value are left as they are. Otherwise leaves buf
-// unchanged and returns false.
-bool cdt_walk_fix_vectors(uint8_t *buf, uint32_t buf_sz, uint32_t max_depth,
-		uint32_t *value_sz);
+// If each of 'kinds' (CDT_WALK_VECTOR, CDT_WALK_LANG) is fixable, changes the
+// type byte of each such string/blob to 4 (blob), sets *value_sz to the bytes
+// in the top-level value, and returns true. Bytes after the value are left as
+// they are. Otherwise leaves buf unchanged and returns false.
+bool cdt_walk_fix(uint8_t *buf, uint32_t buf_sz, uint32_t max_depth,
+		uint32_t kinds, uint32_t *value_sz);

@@ -33,6 +33,7 @@
 #include <aerospike/as_record.h>
 #include <aerospike/as_status.h>
 
+#include <lang_blob.h>
 #include <vector_check.h>
 
 
@@ -48,8 +49,8 @@
 #define REPORT_REASON_SZ 128
 
 // A list/map bin has at most Order, Padding, one unfixable reason (duplicate
-// keys, non-storage or Corrupted), Invalid Keys, one depth label and vector
-// bytes.
+// keys, non-storage or Corrupted), Invalid Keys, one depth label, vector bytes
+// and language blobs.
 #define REPORT_MAX_BIN_FINDINGS 8
 
 // A finding's label is the summary line it counts under.
@@ -64,6 +65,8 @@ typedef enum {
 	LABEL_DEPTH_EMPTY_OVER,
 	LABEL_MALFORMED_VECTOR,
 	LABEL_CDT_VECTOR,
+	LABEL_LANG_BLOB,
+	LABEL_CDT_LANG,
 
 	N_LABELS
 } finding_label;
@@ -78,6 +81,7 @@ typedef enum {
 typedef struct finding_s {
 	finding_label label;
 	vector_result rule; // LABEL_MALFORMED_VECTOR: the first rule it fails
+	lang_blob lang; // LABEL_LANG_BLOB: the language
 	bool fixable; // a fix option covers it, whether or not this run uses it
 	fix_result fix;
 	char reason[REPORT_REASON_SZ]; // FIX_FAILED and FIX_SKIPPED

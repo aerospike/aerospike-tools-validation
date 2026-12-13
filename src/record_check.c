@@ -157,7 +157,7 @@ check_vector_bin(as_bin *bin, backup_config *bc, record_state *rs)
 	atomic_incr(&bc->vector.results[vr]);
 
 	if (vr != VECTOR_OK) {
-		vector_finding vf = { .bin = bin };
+		vector_finding vf = { .bin = bin, .kinds = CDT_WALK_VECTOR };
 		finding *f = report_add(rs->report, bin, LABEL_MALFORMED_VECTOR, true);
 
 		if (f != NULL) {
@@ -166,6 +166,24 @@ check_vector_bin(as_bin *bin, backup_config *bc, record_state *rs)
 
 		as_vector_append(&rs->findings, &vf);
 	}
+}
+
+// A bin of particle type 7 to 12: a language-specific blob.
+static void
+check_lang_bin(as_bin *bin, backup_config *bc, record_state *rs)
+{
+	lang_blob lang = lang_blob_of(as_bytes_get_type((as_bytes *)bin->valuep));
+	finding *f = report_add(rs->report, bin, LABEL_LANG_BLOB, true);
+	vector_finding vf = { .bin = bin, .kinds = CDT_WALK_LANG };
+
+	atomic_incr(&bc->lang.bins);
+	atomic_incr(&bc->lang.results[lang]);
+
+	if (f != NULL) {
+		f->lang = lang;
+	}
+
+	as_vector_append(&rs->findings, &vf);
 }
 
 // Sets the result of the list fix on the bin's Order and Padding findings that
@@ -256,11 +274,13 @@ check_cdt_bin(as_bin *bin, backup_config *bc, uint32_t *deepest,
 			.other_finding = (walk_flags &
 					(CDT_WALK_INVALID_KEY | CDT_WALK_EMPTY_OVER)) != 0 };
 	bool has_vector = (walk_flags & CDT_WALK_VECTOR) != 0;
+	uint32_t fixable = cdt_walk_fixable(walk_flags);
 
 	if (has_vector) {
+		vf.kinds |= CDT_WALK_VECTOR;
 		atomic_incr(&bc->vector.cdt_bins);
 		report_add(rr, bin, LABEL_CDT_VECTOR,
-				cdt_walk_vectors_fixable(walk_flags));
+				(fixable & CDT_WALK_VECTOR) != 0);
 	}
 
 	if (walk_only) {
@@ -269,6 +289,13 @@ check_cdt_bin(as_bin *bin, backup_config *bc, uint32_t *deepest,
 		}
 
 		return;
+	}
+
+	// The depth-only and vector-only modes skip language blobs.
+	if ((walk_flags & CDT_WALK_LANG) != 0) {
+		vf.kinds |= CDT_WALK_LANG;
+		atomic_incr(&bc->lang.cdt_bins);
+		report_add(rr, bin, LABEL_CDT_LANG, (fixable & CDT_WALK_LANG) != 0);
 	}
 
 	cdt_fix cf = { NULL };
@@ -304,8 +331,8 @@ check_cdt_bin(as_bin *bin, backup_config *bc, uint32_t *deepest,
 		report_add(rr, bin, LABEL_CORRUPTED, false);
 	}
 
-	if (has_vector) {
-		// Padding isn't one: the vector fix writes only the value.
+	if (vf.kinds != 0) {
+		// Padding isn't one: the fix writes only the value.
 		vf.other_finding = vf.other_finding || cf.nf_list_order ||
 				cf.nf_map_order || (cf.need_log && ! need_fix);
 		as_vector_append(&rs->findings, &vf);
@@ -341,37 +368,55 @@ find_finding(const as_vector *findings, const as_bin *bin)
 	return NULL;
 }
 
-// Sets the result of the vector fix on each finding it covers.
+// Sets the result of the vector and language blob fixes, of the kinds in
+// 'enabled', on each finding they cover.
 static void
-report_vector_fix(record_report *rr, as_vector *findings)
+report_vector_fix(record_report *rr, as_vector *findings, uint32_t enabled)
 {
+	static const struct {
+		uint32_t kind;
+		finding_label bin_label;
+		finding_label cdt_label;
+	} kinds[] = {
+		{ CDT_WALK_VECTOR, LABEL_MALFORMED_VECTOR, LABEL_CDT_VECTOR },
+		{ CDT_WALK_LANG, LABEL_LANG_BLOB, LABEL_CDT_LANG }
+	};
+
 	for (uint32_t i = 0; i < findings->size; i++) {
 		const vector_finding *vf = as_vector_get(findings, i);
-		finding *f = report_find(rr, vf->bin, LABEL_MALFORMED_VECTOR);
 
-		if (f == NULL) {
-			f = report_find(rr, vf->bin, LABEL_CDT_VECTOR);
+		for (uint32_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); k++) {
+			if ((vf->kinds & enabled & kinds[k].kind) == 0) {
+				continue;
+			}
+
+			finding *f = report_find(rr, vf->bin, kinds[k].bin_label);
+
+			if (f == NULL) {
+				f = report_find(rr, vf->bin, kinds[k].cdt_label);
+			}
+
+			if (f == NULL || ! f->fixable) {
+				continue;
+			}
+
+			if ((vf->fixed_kinds & kinds[k].kind) != 0) {
+				report_set_fix(f, FIX_FIXED, NULL);
+				continue;
+			}
+
+			char reason[REPORT_REASON_SZ];
+
+			if (vf->status != AEROSPIKE_OK) {
+				report_status_reason(vf->status, vf->error, reason,
+						sizeof(reason));
+			}
+			else {
+				snprintf(reason, sizeof(reason), "the bytes could not be retyped");
+			}
+
+			report_set_fix(f, FIX_FAILED, reason);
 		}
-
-		if (f == NULL || ! f->fixable) {
-			continue;
-		}
-
-		if (vf->written) {
-			report_set_fix(f, FIX_FIXED, NULL);
-			continue;
-		}
-
-		char reason[REPORT_REASON_SZ];
-
-		if (vf->status != AEROSPIKE_OK) {
-			report_status_reason(vf->status, vf->error, reason, sizeof(reason));
-		}
-		else {
-			snprintf(reason, sizeof(reason), "vector bytes could not be changed");
-		}
-
-		report_set_fix(f, FIX_FAILED, reason);
 	}
 }
 
@@ -389,16 +434,21 @@ static void
 fix_record(aerospike *as, as_record *rec, backup_config *bc, record_state *rs)
 {
 	vector_fix_outcome vo = VECTOR_FIX_DONE;
+	uint32_t enabled = (bc->vector_fix ? CDT_WALK_VECTOR : 0) |
+			(bc->lang_fix ? CDT_WALK_LANG : 0);
+	uint32_t present = 0;
 
-	if (rs->findings.size != 0) {
-		if (bc->vector_fix) {
-			vo = vector_fix_record(as, rec, &rs->findings, bc->cdt_max_depth,
-					&bc->vector);
-			report_vector_fix(rs->report, &rs->findings);
-		}
-		else {
-			vo = VECTOR_FIX_LEFT;
-		}
+	for (uint32_t i = 0; i < rs->findings.size; i++) {
+		present |= ((vector_finding *)as_vector_get(&rs->findings, i))->kinds;
+	}
+
+	if ((present & enabled) != 0) {
+		vo = vector_fix_record(as, rec, &rs->findings, bc->cdt_max_depth,
+				enabled, &bc->vector, &bc->lang);
+		report_vector_fix(rs->report, &rs->findings, enabled);
+	}
+	else if ((present & CDT_WALK_VECTOR) != 0) {
+		vo = VECTOR_FIX_LEFT;
 	}
 
 	for (uint32_t i = 0; i < rs->list_fixes.size; i++) {
@@ -427,15 +477,18 @@ fix_record(aerospike *as, as_record *rec, backup_config *bc, record_state *rs)
 		}
 
 		// While vector findings are left, only an order fix of a list that
-		// holds no vector bytes runs, since it writes that bin alone. After
-		// a write failed for another reason, none runs: the record may have
-		// changed since it was read.
+		// holds no vector bytes runs, since it writes that bin alone.
+		// Language blobs left don't count: servers accept them. After the
+		// vector or language blob write failed for another reason, none
+		// runs: the record may have changed since it was read.
+		bool holds_vectors = vf != NULL && (vf->kinds & CDT_WALK_VECTOR) != 0;
+
 		if (vo == VECTOR_FIX_UNKNOWN || (vo == VECTOR_FIX_LEFT &&
-				(vf != NULL || ! single_bin_fix(lf)))) {
+				(holds_vectors || ! single_bin_fix(lf)))) {
 			atomic_incr(&bc->cdt_fix_skipped_vector);
 			set_list_fix(rs->report, lf->bin, FIX_SKIPPED,
 					vo == VECTOR_FIX_UNKNOWN ?
-					"the record's vector fix failed" :
+					"the record's vector or language blob fix failed" :
 					"vector findings left in the record");
 			continue;
 		}
@@ -488,6 +541,17 @@ record_check(aerospike *as, as_record *rec, backup_config *bc,
 		case AS_BYTES_LIST:
 		case AS_BYTES_MAP:
 			check_cdt_bin(bin, bc, deepest, &rs);
+			break;
+		case AS_BYTES_JAVA:
+		case AS_BYTES_CSHARP:
+		case AS_BYTES_PYTHON:
+		case AS_BYTES_RUBY:
+		case AS_BYTES_PHP:
+		case AS_BYTES_ERLANG:
+			// The depth-only and vector-only modes skip language blobs.
+			if (! bc->cdt_depth_only && ! bc->vector_only) {
+				check_lang_bin(bin, bc, &rs);
+			}
 			break;
 		default:
 			break;

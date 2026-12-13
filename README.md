@@ -47,6 +47,23 @@ in the application.
 [UPGRADING.md](UPGRADING.md) details what each release refuses, what fails
 afterwards, the clients and UDFs affected, and the recommended procedure.
 
+### Language-specific blobs
+
+Old clients serialized language objects into blobs, and stored them with a
+particle type for the language: Java 7, C# 8, Python 9, Ruby 10, PHP 11 and
+Erlang 12. Deserializing such data is unsafe
+([CVE-2023-36480](https://nvd.nist.gov/vuln/detail/cve-2023-36480)), and current
+clients read it back as raw bytes: Java from 7.1.0, C# from 6.1.0 and Python
+from 13.0.0. Aerospike Database 8.1.0 and later still store and return these
+types, and count each request that touches one in the `deprecated_requests`
+statistic.
+
+The full check finds these bins, and lists and maps that hold such bytes.
+`--language-blob-fix` rewrites them as blobs (type 4) with the same bytes. The
+bytes are still the serialized object, so an application that reads them with a
+client that still deserializes them gets bytes instead of an object. Run the fix
+after those applications move to a current client, or convert the data first.
+
 ## Options
 
 A minimal set of options to run this tool.
@@ -55,10 +72,11 @@ A minimal set of options to run this tool.
 |------|---|
 |--cdt-fix-ordered-list-unique|Fix ordered lists that were not stored in order and also remove duplicate elements.|
 |--no-cdt-check-map-keys | Do not check cdt map keys.|
-|--cdt-check-depth-only | Only check list/map nesting depth (and map keys, unless `--no-cdt-check-map-keys`), plus the vector checks. Records with vector findings go in the report, and the mode works with `--vector-fix` and `--fail-on-vector`. Faster; cannot be combined with `--cdt-fix-ordered-list-unique`.|
+|--cdt-check-depth-only | Only check list/map nesting depth (and map keys, unless `--no-cdt-check-map-keys`), plus the vector checks. Records with vector findings go in the report, and the mode works with `--vector-fix` and `--fail-on-vector`. Faster; cannot be combined with `--cdt-fix-ordered-list-unique` or `--language-blob-fix`.|
 |--fail-on-cdt-depth | Exit with code 3 if any list or map is nested deeper than 64 levels.|
 |--vector-fix | Rewrite what server 8.2.1 refuses as a vector: a malformed type-16 bin as a blob with the same bytes, and bytes with subtype 16 in a list or map as subtype 4 (blob). Only those bins are written, with a generation check. Valid vector bins are left alone. Vector bytes in a map key or an ordered list are not changed and count as fix failed.|
-|--vector-check-only | Only run the vector checks, and the depth check that shares their walk. Faster; cannot be combined with `--cdt-check-depth-only` or `--cdt-fix-ordered-list-unique`.|
+|--vector-check-only | Only run the vector checks, and the depth check that shares their walk. Faster; cannot be combined with `--cdt-check-depth-only`, `--cdt-fix-ordered-list-unique` or `--language-blob-fix`.|
+|--language-blob-fix | Rewrite language-specific blobs (particle types 7 to 12) as blobs with the same bytes: a bin as a blob, and bytes with type byte 7 to 12 in a list or map with type byte 4. Only those bins are written, with a generation check, in the same write as `--vector-fix`. Language blobs in a map key or an ordered list are not changed and count as fix failed. Cannot be combined with `--cdt-check-depth-only` or `--vector-check-only`, which skip the language blob check.|
 |--fail-on-vector | Exit with code 4 if any bin is a malformed vector or a list or map holds vector bytes. With `--vector-fix`, only those left unfixed count. Exit code 3 from `--fail-on-cdt-depth` takes precedence.|
 |--fail-on-invalid-keys | Exit with code 5 if any map key is one Aerospike Database 7.1 and later refuse: anything but an integer, a non-empty string, or a non-empty blob of the generic blob type. Run it before an upgrade to 7.1. Exit codes 3 and 4 take precedence. Cannot be combined with `--no-cdt-check-map-keys` or `--vector-check-only`, which skip the map key check.|
 | -n | Namespace |
@@ -78,6 +96,8 @@ A minimal set of options to run this tool.
 |Only via empty lists/maps|Only empty lists or maps without flags are nested deeper than 64 levels. Server 8.2.0 accepts the record, but server 8.2.1+ rejects it and C client 7.6+ and UDFs cannot read it.|Not fixable by this tool. Reduce the nesting in the application.|
 |Malformed vector|A bin of particle type 16 fails one of server 8.2.1's vector rules, counted under the first it fails: Short, Version, Element type, No dimensions, Too many dimensions, Size or Non-finite.|Can be fixed with `--vector-fix`, which rewrites the bin as a blob with the same bytes.|
 |List/Map bins with vector bytes|A list element, map value or map key is bytes with subtype 16, found before the walk reaches a part nested deeper than 64 levels. Such a bin also counts under the depth lines. Server 8.2.1 refuses the bin even when the bytes form a valid vector.|Can be fixed with `--vector-fix`, which changes the subtype to 4 (blob), except in a map key or inside an ordered list.|
+|Language blob|A bin of particle type 7 to 12, which an old client wrote from a serialized Java, C#, Python, Ruby, PHP or Erlang object. Counted per language. The full check only.|Can be fixed with `--language-blob-fix`, which rewrites the bin as a blob with the same bytes.|
+|List/Map bins with language blobs|A list element, map value or map key is bytes with type byte 7 to 12, found before the walk reaches a part nested deeper than 64 levels. A language blob map key is also an Invalid Keys finding. The full check only.|Can be fixed with `--language-blob-fix`, which changes the type byte to 4 (blob), except in a map key or inside an ordered list.|
 
 ## asvalidation Modes
 asvalidation can be run in the following modes. Records without CDTs or detected errors are ignored. Records with detected errors are saved unless otherwise specified. By default, no fixes are applied.
@@ -85,6 +105,7 @@ asvalidation can be run in the following modes. Records without CDTs or detected
 * "Validation" mode discovers problems and produces a report.
 * "Fix" mode, triggered by the --cdt-fix-ordered-list-unique option, attempts to correct discovered problems where possible.
 * Vector fix mode, triggered by the --vector-fix option, rewrites what server 8.2.1 refuses as a vector. It can be combined with either mode above. In fix mode, the list fix of a record that holds vector findings waits for the vector fix, then runs on the fixed values. While vector findings are left, with or without --vector-fix, only an order fix of a list that holds no vector bytes itself still runs, since it writes that bin alone. The other list fixes of such a record are skipped. After a vector fix write fails for another reason, such as the record changing since it was read, every list fix of the record is skipped.
+* Language blob fix mode, triggered by the --language-blob-fix option, rewrites language-specific blobs as blobs. It can be combined with the modes above, and with --vector-fix it writes both kinds of fix to a record at once. Language blobs left in a record don't hold back its list fixes.
 You should probably run asvalidation first in validation mode to see the kinds of errors it discovers before running it in fix mode to fix them.
 
 ## Options
@@ -264,6 +285,19 @@ Default configuration files are read from the following files in the given order
 2020-01-06 22:12:28 GMT [INF] [24662]          0 List/Map bins with vector bytes
 2020-01-06 22:12:28 GMT [INF] [24662]          0   Fixed
 2020-01-06 22:12:28 GMT [INF] [24662]          0   Fix failed
+2020-01-06 22:12:28 GMT [INF] [24662] Language Blob Mode: validate
+2020-01-06 22:12:28 GMT [INF] [24662]          0 Language blob bins
+2020-01-06 22:12:28 GMT [INF] [24662]          0   Java
+2020-01-06 22:12:28 GMT [INF] [24662]          0   C#
+2020-01-06 22:12:28 GMT [INF] [24662]          0   Python
+2020-01-06 22:12:28 GMT [INF] [24662]          0   Ruby
+2020-01-06 22:12:28 GMT [INF] [24662]          0   PHP
+2020-01-06 22:12:28 GMT [INF] [24662]          0   Erlang
+2020-01-06 22:12:28 GMT [INF] [24662]          0   Fixed
+2020-01-06 22:12:28 GMT [INF] [24662]          0   Fix failed
+2020-01-06 22:12:28 GMT [INF] [24662]          0 List/Map bins with language blobs
+2020-01-06 22:12:28 GMT [INF] [24662]          0   Fixed
+2020-01-06 22:12:28 GMT [INF] [24662]          0   Fix failed
 ```
 
 * In this case, the tool was run in validation mode.
@@ -274,12 +308,15 @@ Default configuration files are read from the following files in the given order
 * NOTE: Numbers under a heading do not necessarily add up to the count of the line. For example, there could be (1 Need Fix) but it could have both an Order and Padding error.
 * No list or map was nested deeper than 64 levels; the deepest one had 3 levels. The depth counts are per bin. "Fix skipped" is added in fix mode: fixes not applied because the record has a bin nested too deep.
 * No bin was of particle type 16, and no list or map held vector bytes. A malformed vector bin counts under the first rule it fails. In fix mode, "List fixes skipped for vector findings" is added: list fixes not applied because the record still holds something server 8.2.1 refuses as a vector.
+* No bin was of particle type 7 to 12, and no list or map held a language blob. `--cdt-check-depth-only` and `--vector-check-only` skip this check and its lines.
 
 With `--machine`, the end of the run also writes
 `CDT_DEPTH:<limit>:<deepest>:<rejected by server>:<only via empty lists/maps>`.
 A `<deepest>` of `<limit> + 1` means deeper than the limit. It then writes
 `VECTOR:<vector bins>:<valid>:<malformed>:<list/map bins with vector bytes>:<fixed>:<fix failed>`,
-where the fixed and fix failed counts cover both kinds of bin.
+where the fixed and fix failed counts cover both kinds of bin, and
+`LANG_BLOB:<language blob bins>:<list/map bins with language blobs>:<fixed>:<fix failed>`,
+likewise.
 
 Exit codes: 0 when the run completed, 1 on errors (including a scan that
 stopped before checking every record), 3 with `--fail-on-cdt-depth` when any
@@ -318,7 +355,7 @@ findings:
 | `digest` | 40 lowercase hex characters, the form `debug-record-meta` takes as `keyd=`. |
 | `user_key` | There only when the record stores its key: `type` (`integer`, `float`, `string` or `bytes`) and `value`. Bytes are base64. |
 | `generation` | The generation as read, before any fix. |
-| `bins` | An object for each bin with findings: `name`, `type` (`list`, `map` or `vector`), `particle_type`, `size` (of the stored bytes) and `findings`. |
+| `bins` | An object for each bin with findings: `name`, `type` (`list`, `map`, `vector` or `language_blob`), `particle_type`, `size` (of the stored bytes) and `findings`. |
 
 Each finding has a `label`, the summary line it counts under, and `fixable`,
 whether a fix option covers it in that bin, whether or not the run uses that
@@ -333,6 +370,8 @@ option. In a fix run, a finding the run's fix options cover also has `fix`:
 | `Rejected by server 8.2+`, `Only via empty lists/maps` | none |
 | `Malformed vector: <rule>`, for the first rule the vector fails | `--vector-fix` |
 | `List/Map bins with vector bytes` | `--vector-fix`, unless a vector is a map key or in an ordered list, or the bin is nested too deep or corrupted |
+| `Language blob: <language>`: Java, C#, Python, Ruby, PHP or Erlang | `--language-blob-fix` |
+| `List/Map bins with language blobs` | `--language-blob-fix`, unless a language blob is a map key or in an ordered list, or the bin is nested too deep or corrupted |
 
 `--include-bin-data` adds `data` to each bin: its stored bytes as read, before
 any fix, base64-encoded. Bins without findings aren't written, and without the

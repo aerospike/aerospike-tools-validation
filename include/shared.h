@@ -127,6 +127,7 @@ typedef enum {
 #define MAX_RECORDS_OPT 3010
 #define INVALID_KEYS_FAIL_OPT 3011
 #define PREFER_RACKS_OPT 3012
+#define LANG_FIX_OPT 3013
 
 typedef struct {
 	void *conf;                                 ///< The global configuration and stats.

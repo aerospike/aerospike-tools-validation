@@ -193,6 +193,61 @@ test_spec_examples(void)
 	destroy(&t, 1);
 }
 
+// A bin of particle type 7 to 12 has type language_blob and its language in
+// the label, and a list holding one has the list/map label.
+static void
+test_lang_blobs(void)
+{
+	trec t = { 0 };
+
+	as_key_init_str(&t.rec.key, "test", "legacy", "u1");
+	set_digest(&t.rec, "8df238affec6f8e3a2c22d6c54c91c5bc4f3ff81");
+	t.rr.gen = 3;
+
+	finding *cs = report_add(&t.rr, add_bin(&t, 0, "obj", AS_BYTES_CSHARP, 5,
+			0), LABEL_LANG_BLOB, true);
+
+	cs->lang = LANG_CSHARP;
+	report_set_fix(cs, FIX_FIXED, NULL);
+
+	finding *list = report_add(&t.rr, add_bin(&t, 1, "l", AS_BYTES_LIST, 9, 0),
+			LABEL_CDT_LANG, false);
+
+	report_set_fix(list, FIX_FAILED, "the bytes could not be retyped");
+	check_line("a C# blob and a list holding a language blob", &t,
+			"2026-12-12T10:00:00Z", false,
+			"{\"version\":1,\"detected_at\":\"2026-12-12T10:00:00Z\","
+			"\"namespace\":\"test\",\"set\":\"legacy\",\"partition\":653,"
+			"\"digest\":\"8df238affec6f8e3a2c22d6c54c91c5bc4f3ff81\","
+			"\"user_key\":{\"type\":\"string\",\"value\":\"u1\"},"
+			"\"generation\":3,\"bins\":[{\"name\":\"obj\","
+			"\"type\":\"language_blob\",\"particle_type\":8,\"size\":5,"
+			"\"findings\":[{\"label\":\"Language blob: C#\",\"fixable\":true,"
+			"\"fix\":\"fixed\"}]},{\"name\":\"l\",\"type\":\"list\","
+			"\"particle_type\":20,\"size\":9,\"findings\":[{\"label\":"
+			"\"List/Map bins with language blobs\",\"fixable\":false,"
+			"\"fix\":\"failed\",\"reason\":\"the bytes could not be "
+			"retyped\"}]}]}\n");
+	destroy(&t, 2);
+
+	for (int l = 0; l < N_LANGS; l++) {
+		static const char *const want[N_LANGS] = {
+			"Language blob: Java", "Language blob: C#",
+			"Language blob: Python", "Language blob: Ruby",
+			"Language blob: PHP", "Language blob: Erlang"
+		};
+		finding f = { .label = LABEL_LANG_BLOB, .lang = (lang_blob)l };
+		char out[64];
+
+		g_checks++;
+
+		if (strcmp(report_label(&f, out, sizeof(out)), want[l]) != 0) {
+			g_failures++;
+			fprintf(stderr, "FAIL label of language %d: %s\n", l, out);
+		}
+	}
+}
+
 // Strings are escaped per RFC 8259, and bytes that aren't well-formed UTF-8
 // become U+FFFD, so every line is valid JSON in UTF-8.
 static void
@@ -254,6 +309,7 @@ main(void)
 	test_spec_examples();
 	test_escaping();
 	test_key_types();
+	test_lang_blobs();
 
 	printf("test_report: %u checks, %u failures\n", g_checks, g_failures);
 

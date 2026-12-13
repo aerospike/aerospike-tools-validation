@@ -29,6 +29,12 @@
 //             fix, and what the vector-only mode skips. It leaves one record,
 //             gc-left, holding a vector in an ordered list, which no fix
 //             changes.
+//   lang      writes language-specific blobs to set lang: a bin of each
+//             particle type 7 to 12, lists/maps holding them, one in an
+//             ordered list, one as a map key, and one beside vector bytes,
+//             and prints FLAGGED, FINDING, DATA and LANG lines for them
+//   lang-verify  checks the language blob records as loaded (--unfixed), or
+//             as --language-blob-fix and --vector-fix leave them (--fixed)
 //   bulk      writes -r flagged records of about 60 KB each, to set vec-bulk
 //   deep      writes one list nested past 64 levels only through empty lists,
 //             to set vec-deep
@@ -1784,6 +1790,286 @@ deep(aerospike *as, const char *ns)
 
 
 //==========================================================
+// Language-specific blobs.
+//
+
+#define LANG_SET "lang"
+#define MAX_LANG_FINDINGS 2
+
+// A record of the language blob data set: one bin, as loaded and as
+// --language-blob-fix and --vector-fix leave it, and its report findings.
+typedef struct lrec_s {
+	const char *key;
+	as_bytes_type type;
+	tbuf orig;
+	as_bytes_type fixed_type;
+	tbuf fixed;
+	// "mode fixable label", as print_report_lines() writes them.
+	const char *findings[MAX_LANG_FINDINGS];
+	bool any_map_key; // only servers before 7.1 store it
+	bool cdt; // a list/map
+	bool fixable; // its language blobs can be fixed
+} lrec;
+
+static lrec g_lrecs[16];
+static uint32_t g_n_lrecs;
+
+// A Java serialization stream: the magic, the version, and a short string.
+static const uint8_t JAVA_STREAM[] = {
+	0xac, 0xed, 0x00, 0x05, 0x74, 0x00, 0x02, 'h', 'i'
+};
+
+static lrec *
+add_lrec(const char *key, as_bytes_type type)
+{
+	lrec *r = &g_lrecs[g_n_lrecs++];
+
+	r->key = key;
+	r->type = type;
+	r->fixed_type = type;
+	r->cdt = type == AS_BYTES_LIST || type == AS_BYTES_MAP;
+
+	return r;
+}
+
+// A list/map built twice, with sub as the language blob's type byte, and as
+// the fix leaves it.
+typedef void (*lang_builder)(tbuf *tb, uint8_t sub);
+
+static void
+lang_cdt(const char *key, as_bytes_type type, lang_builder f, bool fixable,
+		bool any_map_key)
+{
+	lrec *r = add_lrec(key, type);
+
+	f(&r->orig, AS_BYTES_JAVA);
+	f(&r->fixed, fixable ? AS_BYTES_BLOB : AS_BYTES_JAVA);
+	r->fixable = fixable;
+	r->any_map_key = any_map_key;
+	r->findings[0] = fixable ? "- 1 List/Map bins with language blobs" :
+			"- 0 List/Map bins with language blobs";
+}
+
+// [1, java]
+static void
+lb_list(tbuf *tb, uint8_t sub)
+{
+	mp_list(tb, 2);
+	mp_int(tb, 1);
+	mp_raw(tb, sub, JAVA_STREAM, sizeof(JAVA_STREAM));
+}
+
+// {"k": java}
+static void
+lb_map(tbuf *tb, uint8_t sub)
+{
+	mp_map(tb, 1);
+	mp_str(tb, "k");
+	mp_raw(tb, sub, JAVA_STREAM, sizeof(JAVA_STREAM));
+}
+
+// [[{1: java}]]
+static void
+lb_nested(tbuf *tb, uint8_t sub)
+{
+	mp_list(tb, 1);
+	mp_list(tb, 1);
+	mp_map(tb, 1);
+	mp_int(tb, 1);
+	mp_raw(tb, sub, JAVA_STREAM, sizeof(JAVA_STREAM));
+}
+
+// An ordered list, [1, java]: changing the type could reorder it.
+static void
+lb_ordered(tbuf *tb, uint8_t sub)
+{
+	mp_list(tb, 3);
+	tb_raw(tb, (const uint8_t[]){ 0xc7, 0x00, 0x01 }, 3);
+	mp_int(tb, 1);
+	mp_raw(tb, sub, JAVA_STREAM, sizeof(JAVA_STREAM));
+}
+
+// {java: 1}: a key is never changed.
+static void
+lb_key(tbuf *tb, uint8_t sub)
+{
+	mp_map(tb, 1);
+	mp_raw(tb, sub, JAVA_STREAM, sizeof(JAVA_STREAM));
+	mp_int(tb, 1);
+}
+
+static void
+lang_build(void)
+{
+	static const char *const keys[N_LANGS] = {
+		"lang-java", "lang-csharp", "lang-python", "lang-ruby", "lang-php",
+		"lang-erlang"
+	};
+	static char findings[N_LANGS][64];
+
+	g_n_lrecs = 0;
+
+	for (int l = 0; l < N_LANGS; l++) {
+		lrec *r = add_lrec(keys[l], (as_bytes_type)(LANG_BLOB_FIRST_TYPE + l));
+
+		if (l == LANG_JAVA) {
+			tb_raw(&r->orig, JAVA_STREAM, sizeof(JAVA_STREAM));
+		}
+		else {
+			tb_raw(&r->orig, keys[l], (uint32_t)strlen(keys[l]));
+		}
+
+		tb_raw(&r->fixed, r->orig.buf, r->orig.sz);
+		r->fixed_type = AS_BYTES_BLOB;
+		r->fixable = true;
+		snprintf(findings[l], sizeof(findings[l]), "- 1 Language blob: %s",
+				lang_blob_str((lang_blob)l));
+		r->findings[0] = findings[l];
+	}
+
+	lang_cdt("lang-list", AS_BYTES_LIST, lb_list, true, false);
+	lang_cdt("lang-map", AS_BYTES_MAP, lb_map, true, false);
+	lang_cdt("lang-nested", AS_BYTES_LIST, lb_nested, true, false);
+	lang_cdt("lang-ordered", AS_BYTES_LIST, lb_ordered, false, false);
+	lang_cdt("lang-key", AS_BYTES_MAP, lb_key, false, true);
+	g_lrecs[g_n_lrecs - 1].findings[1] = "keys 0 Invalid Keys";
+
+	// [vector, ruby]: one write fixes both, with both fixes on.
+	lrec *r = add_lrec("lang-vector", AS_BYTES_LIST);
+
+	mp_list(&r->orig, 2);
+	mp_vec(&r->orig, AS_BYTES_VECTOR, 1);
+	mp_raw(&r->orig, AS_BYTES_RUBY, (const uint8_t *)"rb", 2);
+	mp_list(&r->fixed, 2);
+	mp_vec(&r->fixed, AS_BYTES_BLOB, 1);
+	mp_raw(&r->fixed, AS_BYTES_BLOB, (const uint8_t *)"rb", 2);
+	r->fixable = true;
+	r->findings[0] = "- 1 List/Map bins with language blobs";
+	r->findings[1] = "- 1 List/Map bins with vector bytes";
+}
+
+static bool
+lrec_storable(const lrec *r)
+{
+	return ! r->any_map_key || g_any_map_key;
+}
+
+static as_status
+put_lrec(aerospike *as, const char *ns, const lrec *r, as_error *err)
+{
+	as_key key;
+	as_record rec;
+
+	as_key_init_str(&key, ns, LANG_SET, r->key);
+	as_record_inita(&rec, 1);
+	as_record_set_raw_typep(&rec, "b", r->orig.buf, r->orig.sz, r->type,
+			false);
+
+	as_policy_write policy;
+
+	as_policy_write_init(&policy);
+	policy.key = AS_POLICY_KEY_SEND;
+
+	as_status st = aerospike_key_put(as, err, &policy, &key, &rec);
+
+	as_record_destroy(&rec);
+	as_key_destroy(&key);
+
+	return st;
+}
+
+// Writes the language blob records, and prints FLAGGED, FINDING and DATA
+// lines for them, and "LANG bins cdt_bins fixable": the bins of types 7 to
+// 12, the lists/maps holding language blobs, and how many of those two the
+// fix can change.
+static int
+lang_load(aerospike *as, const char *ns)
+{
+	uint32_t n_bins = 0;
+	uint32_t n_cdt = 0;
+	uint32_t n_fixable = 0;
+
+	lang_build();
+
+	for (uint32_t i = 0; i < g_n_lrecs; i++) {
+		const lrec *r = &g_lrecs[i];
+
+		if (! lrec_storable(r)) {
+			continue;
+		}
+
+		as_error err;
+		as_status st = put_lrec(as, ns, r, &err);
+
+		if (st != AEROSPIKE_OK) {
+			check(false, "stored", r->key, NULL);
+			fprintf(stderr, "  %d - %s\n", err.code, err.message);
+			continue;
+		}
+
+		n_bins += r->cdt ? 0 : 1;
+		n_cdt += r->cdt ? 1 : 0;
+		n_fixable += r->fixable ? 1 : 0;
+		printf("FLAGGED %s\n", r->key);
+
+		for (uint32_t j = 0; j < MAX_LANG_FINDINGS && r->findings[j] != NULL;
+				j++) {
+			printf("FINDING %s b %s\n", r->key, r->findings[j]);
+		}
+
+		uint32_t enc_sz = cf_b64_encoded_len(r->orig.sz);
+		char *enc = malloc(enc_sz + 1);
+
+		cf_b64_encode(r->orig.buf, r->orig.sz, enc);
+		enc[enc_sz] = 0;
+		printf("DATA %s b %s\n", r->key, enc);
+		free(enc);
+	}
+
+	printf("LANG %u %u %u\n", n_bins, n_cdt, n_fixable);
+
+	return g_failures == 0 ? 0 : 1;
+}
+
+// Checks the stored language blob records: as loaded, or as the fixes leave
+// them.
+static int
+lang_verify(aerospike *as, const char *ns, bool fixed)
+{
+	lang_build();
+
+	for (uint32_t i = 0; i < g_n_lrecs; i++) {
+		const lrec *r = &g_lrecs[i];
+		as_key key;
+		as_error err;
+		as_policy_read policy;
+		as_record *rec = NULL;
+
+		if (! lrec_storable(r)) {
+			continue;
+		}
+
+		as_key_init_str(&key, ns, LANG_SET, r->key);
+		as_policy_read_init(&policy);
+		policy.deserialize = false;
+
+		as_status st = aerospike_key_get(as, &err, &policy, &key, &rec);
+
+		as_key_destroy(&key);
+		check(st == AEROSPIKE_OK && bytes_are(find_bin(rec, "b"),
+				fixed ? r->fixed_type : r->type, fixed ? &r->fixed : &r->orig),
+				fixed ? "not as the fix leaves it" : "changed", r->key, "b");
+		as_record_destroy(rec);
+	}
+
+	printf("lang verify %s: %u checks, %u failures\n",
+			fixed ? "fixed" : "unfixed", g_checks, g_failures);
+
+	return g_failures == 0 ? 0 : 1;
+}
+
+
+//==========================================================
 // Main.
 //
 
@@ -1791,7 +2077,8 @@ static void __attribute__((noreturn))
 usage(void)
 {
 	fprintf(stderr,
-			"usage: gen_vector load|verify|gencheck|bulk|deep -h host [-p port]\n"
+			"usage: gen_vector load|verify|gencheck|bulk|deep|lang|lang-verify\n"
+			"                  -h host [-p port]\n"
 			"                  -n ns [--no-type16] [--any-map-key]\n"
 			"                  [--fixed|--unfixed] [-r records]\n");
 	exit(2);
@@ -1873,6 +2160,12 @@ main(int argc, char **argv)
 	}
 	else if (strcmp(mode, "bulk") == 0 && n_records != 0) {
 		rc = bulk(&as, ns, n_records);
+	}
+	else if (strcmp(mode, "lang") == 0) {
+		rc = lang_load(&as, ns);
+	}
+	else if (strcmp(mode, "lang-verify") == 0 && fixed >= 0) {
+		rc = lang_verify(&as, ns, fixed == 1);
 	}
 	else if (strcmp(mode, "deep") == 0) {
 		rc = deep(&as, ns);
