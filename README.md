@@ -95,6 +95,7 @@ You should probably run asvalidation first in validation mode to see the kinds o
 | `-n NAMESPACE` or `--namespace NAMESPACE` | - | Namespace to validate. **Mandatory.** |
 | `-s SETS` or `--set SETS` | All sets | The set(s) to validate. May pass in a comma-separated list of sets to validate.|
 | `-B  BIN1,BIN2,...` or `--bin-list BIN1,BIN2,...` | All bins | The bins to validate. |
+| `--max-records N` | All records | Check at most about `N` records in all, to sample the data before a full run. The cap is divided among the scans, then among the nodes, so a run can check fewer. Works with `-X`, `-l` and the fix options; a fix run fixes only the records it checks. |
 
 ### Partition scanning validation options
 
@@ -117,8 +118,9 @@ Default number of partitions to scan: 0 to 4095: all partitions.
   - Or the optional `DIGEST`: Base64-encoded string of desired digest to start at in specified partition.
 
 > [!NOTE]
-> Each partition filters operate as single scan call and cannot be parallelized using the `parallel` option. 
-> To increase parallelism, divide the range into multiple partition filters.
+> A single range is split into `--parallel` ranges, as the whole namespace is.
+> With several filters, each is one scan, so `--parallel` runs at most that many
+> at once.
 
 **Examples**
 
@@ -149,7 +151,7 @@ Default number of partitions to scan: 0 to 4095: all partitions.
 | `-U USER` or `--user USER`                                         | -                | User name with read permission. **Mandatory if the server has security enabled.**                                                                                                                                                                                                                                                                                                                                                    |
 | `-P PASSWORD` or `--password`                                      | -                | Password to authenticate the given user. The first form passes the password on the command line. The second form prompts for the password.                                                                                                                                                                                                                                                                                           |
 | `-A` or `--auth`                                                   | INTERNAL         | Set authentication mode when user and password are defined. Modes are (INTERNAL, EXTERNAL, EXTERNAL_INSECURE, PKI) and the default is INTERNAL. This mode must be set EXTERNAL when using LDAP.                                                                                                                                                                                                                                      |
-| `--parallel N`                                                     | 1                | Maximum number of scans to run in parallel. If only one partition range is given, or the entire namespace is being validated, the range of partitions is evenly divided by this number to be processed in parallel. Otherwise, each filter cannot be parallelized individually, so you may only achieve as much parallelism as there are partition filters.                                                                |
+| `--parallel N`                                                     | 1, or 10 with `-l` | How many scans run at once. Without `-l`, the namespace's partitions, or a single `-X` range, are split into `N` ranges, and each range is scanned from every node at once, so each node serves `N` scans. With several `-X` filters, each filter is one scan. With `-l`, the number of listed nodes scanned at once. `--records-per-second` is divided among the scans, so no server returns more than it. |
 | `-l HOST1:[TLSNAME1:]PORT1,...` or `--node-list HOST1:[TLSNAME1:]PORT1,...` | -       | Validate the given cluster nodes only. Mutually exclusive with [`--partition-list`](#partition-list). |
 | `--tls-enable`                                                     | disabled         | Indicates a TLS connection should be used. |
 | `-S` or `--services-alternate`                                     | false            | Set this to `true` to connect to Aerospike node's [`alternate-access-address`](https://aerospike.com/docs/server/reference/configuration?context=all&version=7#network__alternate-access-address).                     |
@@ -168,9 +170,9 @@ asvalidation 3.0, and so were the `directory`, `file-limit`, `bandwidth` and
 `no-bins` keys of the `asvalidation` config section. Passing one of these
 options, or reading a config file that sets one of these keys, exits with
 code 1. Write the output to one file with `-o`. To limit the load, use
-`--records-per-second`. It limits each server, so scans that run in parallel
-add up. `-C`/`--compact` and the `compact` key were removed too, since the
-report holds no bin values.
+`--records-per-second`, which caps the records each server returns, or a lower
+`--parallel`. `-C`/`--compact` and the `compact` key were removed too, since
+the report holds no bin values.
 
 ### TLS options
 
@@ -197,7 +199,7 @@ report holds no bin values.
 |--------|---------|------------|
 | `-v` or `--verbose` | disabled | Output considerably more information about the running validation. |
 | `-m` or `--machine PATH` | - | Output machine-readable status updates to the given path, typically a FIFO. |
-| `-L` or `--records-per-second RPS` | 0 | Available only for Aerospike Database 4.7 and later.<br /><br />Limit the records per second (RPS) that each server returns. If `RPS` is zero (the default), a records-per-second limit is not applied. |
+| `-L` or `--records-per-second RPS` | 0 | Available only for Aerospike Database 4.7 and later.<br /><br />Limit the records per second (RPS) that each server returns, divided among the scans running at once. If `RPS` is zero (the default), a records-per-second limit is not applied. |
 | -V or --version | - | Print ASVALIDATION version information. |
 
 ### Configuration File Options

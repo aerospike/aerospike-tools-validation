@@ -84,6 +84,16 @@ expect 1 "Error in config file \[0:$conf\]: \`compact\` .*$removed, because the 
 	--only-config-file "$conf" "${base[@]}" -o "$out"
 not_started
 
+# --max-records takes a count of at least 1, on the command line and in a
+# config file.
+for n in 0 -1 abc; do
+	expect 1 "Invalid max-records value $n" "${cli[@]}" --max-records "$n"
+done
+
+write_conf "$conf" '[asvalidation]\nmax-records = 0\n'
+expect 1 "Error in config file \[0:$conf\]: Invalid parameter value for \`max-records\`" \
+	--only-config-file "$conf" "${base[@]}" -o "$out"
+
 # -o is required, and takes a file, not a directory.
 expect 1 'Please specify an output file (-o)' --no-config-file "${base[@]}"
 
@@ -171,8 +181,9 @@ expect 1 "Starting validation .* to $out" "${cli[@]}" -r -L 100
 expect 1 'Starting validation .* to \[stdout\]' --no-config-file "${base[@]}" -o -
 
 expect 1 "Starting validation .* to $out" "${cli[@]}" --include-bin-data
+expect 1 "Starting validation .* to $out" "${cli[@]}" --max-records 10 --parallel 4
 
-write_conf "$conf" "[asvalidation]\noutput-file = \"$out\"\nrecords-per-second = 100\ninclude-bin-data = true\n"
+write_conf "$conf" "[asvalidation]\noutput-file = \"$out\"\nrecords-per-second = 100\ninclude-bin-data = true\nmax-records = 3000000000\nparallel = 8\n"
 expect 1 "Starting validation .* to $out" --only-config-file "$conf" "${base[@]}"
 
 echo "test_options: $checks checks, $failures failures"

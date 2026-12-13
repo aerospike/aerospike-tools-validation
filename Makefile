@@ -110,8 +110,8 @@ src_to_obj = $(1:$(DIR_SRC)/%.c=$(DIR_OBJ)/%.o)
 obj_to_dep = $(1:%.o=%.d)
 src_to_lib =
 
-BACKUP_INC := $(DIR_INC)/backup.h $(DIR_INC)/cdt_check.h $(DIR_INC)/cdt_walk.h $(DIR_INC)/shared.h $(DIR_INC)/utils.h $(DIR_INC)/msgpack_in.h $(DIR_INC)/vector_check.h $(DIR_INC)/vector_fix.h $(DIR_INC)/record_check.h $(DIR_INC)/report.h
-BACKUP_SRC := $(DIR_SRC)/backup.c $(DIR_SRC)/cdt_check.c $(DIR_SRC)/cdt_walk.c $(DIR_SRC)/conf.c $(DIR_SRC)/utils.c $(DIR_SRC)/msgpack_in.c $(DIR_SRC)/vector_check.c $(DIR_SRC)/vector_fix.c $(DIR_SRC)/record_check.c $(DIR_SRC)/report.c
+BACKUP_INC := $(DIR_INC)/backup.h $(DIR_INC)/cdt_check.h $(DIR_INC)/cdt_walk.h $(DIR_INC)/shared.h $(DIR_INC)/utils.h $(DIR_INC)/msgpack_in.h $(DIR_INC)/vector_check.h $(DIR_INC)/vector_fix.h $(DIR_INC)/record_check.h $(DIR_INC)/report.h $(DIR_INC)/scan_plan.h
+BACKUP_SRC := $(DIR_SRC)/backup.c $(DIR_SRC)/cdt_check.c $(DIR_SRC)/cdt_walk.c $(DIR_SRC)/conf.c $(DIR_SRC)/utils.c $(DIR_SRC)/msgpack_in.c $(DIR_SRC)/vector_check.c $(DIR_SRC)/vector_fix.c $(DIR_SRC)/record_check.c $(DIR_SRC)/report.c $(DIR_SRC)/scan_plan.c
 BACKUP_OBJ := $(call src_to_obj, $(BACKUP_SRC))
 BACKUP_DEP := $(call obj_to_dep, $(BACKUP_OBJ))
 
@@ -151,7 +151,7 @@ endif
 TESTS := $(DIR_TEST_BIN)/test_cdt_walk $(DIR_TEST_BIN)/test_cdt_diff \
 		$(DIR_TEST_BIN)/test_cdt_check $(DIR_TEST_BIN)/test_vector_check \
 		$(DIR_TEST_BIN)/test_msgpack_in $(DIR_TEST_BIN)/test_record_check \
-		$(DIR_TEST_BIN)/test_report
+		$(DIR_TEST_BIN)/test_report $(DIR_TEST_BIN)/test_scan_plan
 
 E2E_CFLAGS := -std=gnu99 -g -O2 -fno-strict-aliasing -Wall -Wextra \
 		-Wconversion -Wsign-conversion -Wmissing-declarations -D_GNU_SOURCE \
@@ -233,6 +233,11 @@ $(DIR_TEST_BIN)/test_report: $(DIR_TEST)/test_report.c $(DIR_SRC)/report.c \
 	$(CC) $(TEST_CFLAGS) -fno-sanitize=alignment $(TEST_INCLUDES) -o $@ \
 		$(DIR_TEST)/test_report.c $(DIR_SRC)/report.c $(DIR_SRC)/vector_check.c \
 		$(DIR_SRC)/utils.c $(TEST_LIBRARIES)
+
+$(DIR_TEST_BIN)/test_scan_plan: $(DIR_TEST)/test_scan_plan.c $(DIR_SRC)/scan_plan.c \
+		$(DIR_INC)/scan_plan.h | $(DIR_TEST_BIN)
+	$(CC) $(TEST_CFLAGS) -I$(DIR_INC) -o $@ $(DIR_TEST)/test_scan_plan.c \
+		$(DIR_SRC)/scan_plan.c
 
 $(DIR_TEST_BIN)/test_msgpack_in: $(DIR_TEST)/test_msgpack_in.c \
 		$(DIR_SRC)/msgpack_in.c $(INCS) | $(DIR_TEST_BIN)

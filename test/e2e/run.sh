@@ -131,6 +131,49 @@ check_small_stack() {
 	[ "$rc" = 3 ] || fail "exit code $rc with a 1 MiB stack, expected 3"
 }
 
+# The scan reads every record however --parallel splits it, and --max-records
+# caps the records checked in all, with -X ranges and with -l too:
+# check_sampling version
+check_sampling() {
+	local opts checked rc max lines
+	local all=("--max-records 100" "--max-records 5 --parallel 10"
+		"--max-records 100 -X 0-2048" "--max-records 100 -X 0-1024,2048-1024")
+
+	check_validation "$1" "--parallel 7"
+
+	# -L caps each server however --parallel splits the scan: here 4 scans at
+	# 250 records per second each, so about 3000 records take 3 seconds. Each
+	# at 1000 would take 1.
+	local start=$SECONDS secs
+
+	run bin/asvalidation -h "$host" -n test -o "$work/report.ndjson" -r \
+		-L 1000 --parallel 4 >"$work/log" 2>&1 || true
+	secs=$((SECONDS - start))
+	echo "$1 -L 1000 --parallel 4: $(sed -nE 's/.*Checked ([0-9]+) record\(s\)$/\1/p' "$work/log") checked in ${secs}s"
+	[ "$secs" -ge 3 ] || fail "-L 1000 --parallel 4: took ${secs}s, so the server returned more than 1000 records a second"
+
+	# -l takes the node's IP address, and replaces -h.
+	[ -n "$network" ] || all+=("--max-records 100 -l $host:3000")
+
+	for opts in "${all[@]}"; do
+		local target="-h $host"
+
+		[[ "$opts" != *" -l "* ]] || target=
+		rc=0
+		run bin/asvalidation $target -n test -o "$work/report.ndjson" -r $opts \
+			>"$work/log" 2>&1 || rc=$?
+		checked=$(sed -nE 's/.*Checked ([0-9]+) record\(s\)$/\1/p' "$work/log")
+		max=$(echo "$opts" | awk '{ print $2 }')
+		lines=$(wc -l <"$work/report.ndjson" | tr -d ' ')
+		echo "$1 $opts: exit $rc, ${checked:-?} checked, $lines reported"
+		[ "$rc" = 0 ] || { tail -5 "$work/log"; fail "$opts: exit code $rc, expected 0"; }
+		[ -n "$checked" ] && [ "$checked" -ge 1 ] && [ "$checked" -le "$max" ] ||
+			fail "$opts: ${checked:-?} records checked, expected 1 to $max"
+		[ "$lines" -le "${checked:-0}" ] || fail "$opts: more records reported than checked"
+		python3 test/e2e/check_report.py "$work/report.ndjson" || fail "$opts: report"
+	done
+}
+
 # check version: the full check and the depth-only mode.
 check() {
 	check_validation "$1" ""
@@ -166,6 +209,7 @@ new_volume
 start "$image_57" 5.7 linux/amd64 "$conf_57"
 load mixed-only
 check 5.7
+check_sampling 5.7
 
 new_volume
 start "$image_72" 7.2
@@ -178,6 +222,7 @@ check 8.0
 upgrade "$image_81" 8.1
 check 8.1
 check_small_stack 8.1
+check_sampling 8.1
 
 upgrade "$image_820" 8.2.0
 check 8.2.0

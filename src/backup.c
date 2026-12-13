@@ -24,6 +24,7 @@
 #include <backup.h>
 #include <conf.h>
 #include <report.h>
+#include <scan_plan.h>
 #include <record_check.h>
 #include <utils.h>
 #include <vector_check.h>
@@ -201,7 +202,15 @@ scan_record(per_node_context *pnc, const as_val *val)
 		return false;
 	}
 
-	atomic_incr(&pnc->conf->rec_count_checked);
+	uint64_t max = pnc->conf->max_records;
+
+	// Each job's scan stops at its share of --max-records, so this only holds
+	// the run to the cap if a scan returns more than its share.
+	if (__atomic_add_fetch(&pnc->conf->rec_count_checked, 1, __ATOMIC_RELAXED) >
+			max && max != 0) {
+		__atomic_sub_fetch(&pnc->conf->rec_count_checked, 1, __ATOMIC_RELAXED);
+		return true;
+	}
 
 	record_report rr = { 0 };
 
@@ -276,11 +285,12 @@ scan_callback(const as_val *val, void *cont)
 ///
 /// Main backup worker thread function.
 ///
-///   - Pops the backup_thread_args for a cluster node off the job queue.
-///   - Initializes a per_node_context for that cluster node, with the shared output file,
+///   - Pops a job off the job queue: a partition range, filter or node.
+///   - Initializes a per_node_context for it, with the shared output file,
 ///     backup_thread_args.shared_fd.
-///   - Initiates a node scan with scan_callback() as the callback and the initialized
-///     per_node_context as user-specified context.
+///   - Scans it with scan_callback() as the callback and the initialized per_node_context as
+///     user-specified context, with the job's share of --max-records and
+///     --records-per-second.
 ///
 /// @param cont  The job queue.
 ///
@@ -296,7 +306,7 @@ backup_thread_func(void *cont)
 	cf_queue *job_queue = cont;
 	void *res = (void *)EXIT_FAILURE;
 	bool finished = false; // every job was taken
-	bool scan_failed = false; // a node's scan failed; the other nodes still run
+	bool scan_failed = false; // a job's scan failed; the other jobs still run
 
 	while (true) {
 		if (stop) {
@@ -333,18 +343,22 @@ backup_thread_func(void *cont)
 		pnc.cdt_deepest = 0;
 		pnc.failed = false;
 
-		inf("Starting validation for node %s", pnc.node_name);
+		inf("Starting validation of %s", args.label);
+
+		as_policy_scan policy = *pnc.conf->policy;
+
+		policy.max_records = args.max_records;
+		policy.records_per_second = args.records_per_second;
 
 		as_error ae;
 		as_status status;
 
 		if (args.use_partition_filter) {
-			status = aerospike_scan_partitions(pnc.conf->as, &ae,
-					pnc.conf->policy, pnc.conf->scan, &args.filter,
-					scan_callback, &pnc);
+			status = aerospike_scan_partitions(pnc.conf->as, &ae, &policy,
+					pnc.conf->scan, &args.filter, scan_callback, &pnc);
 		}
 		else {
-			status = aerospike_scan_node(pnc.conf->as, &ae, pnc.conf->policy,
+			status = aerospike_scan_node(pnc.conf->as, &ae, &policy,
 					pnc.conf->scan, pnc.node_name, scan_callback, &pnc);
 		}
 
@@ -352,9 +366,9 @@ backup_thread_func(void *cont)
 
 		if (status != AEROSPIKE_OK) {
 			if (ae.code == AEROSPIKE_OK) {
-				err("Node scan for %s aborted", pnc.node_name);
+				err("Scan of %s aborted", args.label);
 			} else {
-				err("Error while running node scan for %s - code %d: %s at %s:%d", pnc.node_name,
+				err("Error while running the scan of %s - code %d: %s at %s:%d", args.label,
 						ae.code, ae.message, ae.file, ae.line);
 			}
 		}
@@ -365,15 +379,15 @@ backup_thread_func(void *cont)
 			break;
 		}
 
-		// Not every record of this node was checked, so the run fails, but
-		// the other nodes are still checked.
+		// Not every record of this job was checked, so the run fails, but
+		// the other jobs still run.
 		if (status != AEROSPIKE_OK) {
 			scan_failed = true;
 			continue;
 		}
 
-		inf("Completed validation for node %s, records: %" PRIu64 ", size: %" PRIu64 " "
-				"(~%" PRIu64 " B/rec)", pnc.node_name, pnc.rec_count_node,
+		inf("Completed validation of %s, records: %" PRIu64 ", size: %" PRIu64 " "
+				"(~%" PRIu64 " B/rec)", args.label, pnc.rec_count_node,
 				pnc.byte_count_node,
 				pnc.rec_count_node == 0 ? 0 : pnc.byte_count_node / pnc.rec_count_node);
 	}
@@ -467,6 +481,8 @@ counter_thread_func(void *cont)
 	uint64_t records = atomic_load(&conf->rec_count_total);
 	uint64_t bytes = atomic_load(&conf->byte_count_total);
 	const vector_stats *vs = &conf->vector;
+
+	inf("Checked %" PRIu64 " record(s)", atomic_load(&conf->rec_count_checked));
 	uint64_t vector_malformed = vector_stats_malformed(vs);
 	inf("Found %" PRIu64 " invalid record(s) from %u node(s), "
 			"%" PRIu64 " byte(s) in total (~%" PRIu64 " B/rec)", records,
@@ -1389,8 +1405,17 @@ usage(const char *name)
 	fprintf(stderr, "  -B, --bin-list <bin 1>[,<bin 2>[,...]]\n");
 	fprintf(stderr, "                      Only include the given bins in the validation.\n");
 	fprintf(stderr, "                      Default: include all bins.\n");
-	fprintf(stderr, "  -w, --parallel <# nodes>\n");
-	fprintf(stderr, "                      Maximal number of nodes validated in parallel. Default: 10.\n");
+	fprintf(stderr, "  -w, --parallel <n>\n");
+	fprintf(stderr, "                      How many scans run at once. With --node-list, the\n");
+	fprintf(stderr, "                      number of nodes. Default: 10. Otherwise, the\n");
+	fprintf(stderr, "                      partitions split into this many ranges, or the\n");
+	fprintf(stderr, "                      --partition-list filters, each scan reading from\n");
+	fprintf(stderr, "                      every node at once, so each node serves this many\n");
+	fprintf(stderr, "                      scans. Default: 1. --records-per-second is divided\n");
+	fprintf(stderr, "                      among them.\n");
+	fprintf(stderr, "  --max-records <n>\n");
+	fprintf(stderr, "                      Check at most about n records, divided among the\n");
+	fprintf(stderr, "                      scans, then among the nodes. Default: all records.\n");
 	fprintf(stderr, "  -l, --node-list     <IP addr 1>:<port 1>[,<IP addr 2>:<port 2>[,...]]\n");
 	fprintf(stderr, "                      <IP addr 1>:<TLS_NAME 1>:<port 1>[,<IP addr 2>:<TLS_NAME 2>:<port 2>[,...]]\n");
 	fprintf(stderr, "                      Validate the given cluster nodes only. Default: validate the \n");
@@ -1398,9 +1423,8 @@ usage(const char *name)
 	fprintf(stderr, "  -X, --partition-list <filter[,<filter>[...]]>\n");
 	fprintf(stderr, "                      List of partitions to back up. Partition filters can be ranges, individual partitions, or \n");
 	fprintf(stderr, "                      records after a specific digest within a single partition.\n");
-	fprintf(stderr, "                      Note: each partition filter is an individual task which cannot be parallelized, so you can only\n");
-	fprintf(stderr, "                      achieve as much parallelism as there are partition filters. You may increase parallelism by dividing up\n");
-	fprintf(stderr, "                      partition ranges manually.\n");
+	fprintf(stderr, "                      Each filter is one scan, so --parallel can run at most as many at once\n");
+	fprintf(stderr, "                      as there are filters. Split a range into several filters for more.\n");
 	fprintf(stderr, "                      Filter: <begin partition>[-<partition count>]|<digest>\n");
 	fprintf(stderr, "                      begin partition: 0-4095\n");
 	fprintf(stderr, "                      partition count: 1-4096 Default: 1\n");
@@ -1492,6 +1516,7 @@ main(int32_t argc, char **argv)
 		{ "set", required_argument, NULL, 's' },
 		{ "output-file", required_argument, NULL, 'o' },
 		{ "include-bin-data", no_argument, NULL, INCLUDE_BIN_DATA_OPT },
+		{ "max-records", required_argument, NULL, MAX_RECORDS_OPT },
 		{ "remove-files", no_argument, NULL, 'r' },
 		{ "partition-list", required_argument, NULL, 'X' },
 		{ "node-list", required_argument, NULL, 'l' },
@@ -1816,6 +1841,15 @@ main(int32_t argc, char **argv)
 			conf.include_bin_data = true;
 			break;
 
+		case MAX_RECORDS_OPT:
+			if (! better_atoi(optarg, &tmp) || tmp < 1) {
+				err("Invalid max-records value %s; it must be at least 1", optarg);
+				goto cleanup1;
+			}
+
+			conf.max_records = tmp;
+			break;
+
 		default:
 			usage(argv[0]);
 			goto cleanup1;
@@ -1880,6 +1914,13 @@ main(int32_t argc, char **argv)
 	if (conf.node_list != NULL && conf.partition_str != NULL) {
 		err("node-list is mutually exclusive with partition-list");
 		goto cleanup1;
+	}
+
+	// --parallel counts the nodes scanned at once with -l, and the partition
+	// ranges otherwise, each of which reads from every node at once.
+	if (conf.parallel == 0) {
+		conf.parallel = conf.node_list != NULL ? DEFAULT_PARALLEL :
+				DEFAULT_PARALLEL_RANGES;
 	}
 
 	node_spec *node_specs = NULL;
@@ -2028,7 +2069,9 @@ main(int32_t argc, char **argv)
 		goto cleanup5;
 	}
 
-	conf.rec_count_estimate = rec_count_estimate;
+	conf.rec_count_estimate = conf.max_records != 0 &&
+			rec_count_estimate > conf.max_records ?
+			conf.max_records : rec_count_estimate;
 
 	inf("Namespace contains %" PRIu64 " record(s)", conf.rec_count_estimate);
 
@@ -2053,10 +2096,59 @@ main(int32_t argc, char **argv)
 		goto cleanup5;
 	}
 
-	pthread_t backup_threads[MAX_PARALLEL];
-	uint32_t n_threads = (uint32_t)conf.parallel > n_node_names ? n_node_names :
+	// The jobs: with -l, a node scan of each listed node; otherwise a partition
+	// scan of each -X filter. The whole namespace, or a single -X range, is
+	// split into --parallel ranges. A partition scan reads from every node at
+	// once.
+	bool by_node = conf.node_list != NULL;
+	as_vector *filters = &conf.filters_v;
+	uint32_t first = 0;
+	uint32_t count = SCAN_PLAN_N_PARTITIONS;
+	bool split = ! by_node && filters->size == 0;
+
+	if (! by_node && filters->size == 1) {
+		as_partition_filter *f = as_vector_get(filters, 0);
+
+		split = ! f->digest.init;
+		first = f->begin;
+		count = f->count;
+
+		if (split) {
+			as_vector_destroy(filters);
+		}
+	}
+
+	if (split) {
+		uint32_t n = (uint32_t)conf.parallel < count ? (uint32_t)conf.parallel :
+				count;
+
+		as_vector_init(filters, sizeof(as_partition_filter), n);
+
+		for (uint32_t i = 0; i < n; i++) {
+			as_partition_filter f;
+			uint32_t part_begin;
+			uint32_t part_count;
+
+			scan_plan_range(first, count, n, i, &part_begin, &part_count);
+			as_partition_filter_set_range(&f, part_begin, part_count);
+			as_vector_append(filters, &f);
+		}
+	}
+
+	uint32_t n_jobs = by_node ? n_node_names : filters->size;
+	uint32_t n_threads = (uint32_t)conf.parallel > n_jobs ? n_jobs :
 			(uint32_t)conf.parallel;
+	uint32_t job_rps = policy.records_per_second;
+
+	if (! by_node) {
+		scan.concurrent = true;
+		// A node serves up to n_threads scans at once.
+		job_rps = scan_plan_rps(policy.records_per_second, &n_threads);
+	}
+
+	pthread_t backup_threads[MAX_PARALLEL];
 	backup_thread_args backup_args;
+	memset(&backup_args, 0, sizeof(backup_args));
 	backup_args.conf = &conf;
 	backup_args.shared_fd = NULL;
 	cf_queue *job_queue = cf_queue_create(sizeof (backup_thread_args), true);
@@ -2075,43 +2167,62 @@ main(int32_t argc, char **argv)
 	}
 
 	if (verbose) {
-		ver("Pushing %u job(s) to job queue", n_node_names);
+		ver("Pushing %u job(s) to job queue", n_jobs);
 	}
 
-	if (conf.filters_v.size > 0) {
-		// Create backup task for every partition filter.
-		memset(backup_args.node_name, 0, AS_NODE_NAME_SIZE);
-		backup_args.use_partition_filter = true;
+	uint32_t n_queued = 0;
 
-		as_vector* v = &conf.filters_v;
+	for (uint32_t i = 0; i < n_jobs; i++) {
+		// Each job gets its share of --max-records. A cap below the number of
+		// jobs leaves some with none, and those don't run.
+		backup_args.max_records = conf.max_records == 0 ? 0 :
+				scan_plan_quota(conf.max_records, n_jobs, i);
 
-		for (uint32_t i = 0; i < v->size; i++) {
-			as_partition_filter* f = as_vector_get(&conf.filters_v, i);
+		if (conf.max_records != 0 && backup_args.max_records == 0) {
+			continue;
+		}
+
+		if (by_node) {
+			memcpy(backup_args.node_name, (*node_names)[i], AS_NODE_NAME_SIZE);
+			snprintf(backup_args.label, sizeof(backup_args.label), "node %s",
+					(*node_names)[i]);
+			backup_args.records_per_second = policy.records_per_second;
+		}
+		else {
+			as_partition_filter *f = as_vector_get(filters, i);
 
 			memcpy(&backup_args.filter, f, sizeof(as_partition_filter));
-			snprintf(backup_args.node_name, AS_NODE_NAME_SIZE, "PR%u:%u:%u",
-					i, f->begin, f->count);
+			backup_args.use_partition_filter = true;
+			backup_args.records_per_second = job_rps;
 
-			if (cf_queue_push(job_queue, &backup_args) != CF_QUEUE_OK) {
-				err("Error while queueing backup job");
-				goto cleanup8;
+			if (f->digest.init) {
+				snprintf(backup_args.label, sizeof(backup_args.label),
+						"partition %u after a digest", f->begin);
+			}
+			else if (f->count == 1) {
+				snprintf(backup_args.label, sizeof(backup_args.label),
+						"partition %u", f->begin);
+			}
+			else {
+				snprintf(backup_args.label, sizeof(backup_args.label),
+						"partitions %u-%u", f->begin, f->begin + f->count - 1);
 			}
 		}
 
-		as_vector_destroy(&conf.filters_v);
+		if (cf_queue_push(job_queue, &backup_args) != CF_QUEUE_OK) {
+			err("Error while queueing backup job");
+			goto cleanup8;
+		}
+
+		n_queued++;
 	}
-	else {
-		// Create backup task for every node.
-		backup_args.use_partition_filter = false;
 
-		for (uint32_t i = 0; i < n_node_names; ++i) {
-			memcpy(backup_args.node_name, (*node_names)[i], AS_NODE_NAME_SIZE);
+	if (filters->size > 0) {
+		as_vector_destroy(filters);
+	}
 
-			if (cf_queue_push(job_queue, &backup_args) != CF_QUEUE_OK) {
-				err("Error while queueing backup job");
-				goto cleanup8;
-			}
-		}
+	if (n_threads > n_queued) {
+		n_threads = n_queued;
 	}
 
 	uint32_t n_threads_ok = 0;
@@ -2284,7 +2395,8 @@ config_default(backup_config *conf)
 	memset(&conf->filters_v, 0, sizeof(as_vector));
 	conf->output_file = NULL;
 	conf->include_bin_data = false;
-	conf->parallel = DEFAULT_PARALLEL;
+	conf->parallel = 0;
+	conf->max_records = 0;
 	conf->machine = NULL;
 
 	conf->check_map_keys = true;
