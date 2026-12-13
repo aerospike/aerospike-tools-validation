@@ -96,6 +96,8 @@ extern bool parse_date_time(const char *string, int64_t *nanos);
 extern bool format_date_time(int64_t nanos, char *buffer, size_t size);
 extern char *trim_string(char *str);
 extern void split_string(char *str, char split, bool trim, as_vector *vec);
+extern bool parse_rack_ids(const char *str, as_config *as_conf);
+extern void set_default_tls_name(as_config *as_conf, const char *tls_name);
 extern void format_eta(int32_t seconds, char *buffer, size_t size);
 extern void get_node_names(as_cluster *clust, node_spec *node_specs, uint32_t n_node_specs,
 		char (**node_names)[][AS_NODE_NAME_SIZE], uint32_t *n_node_names);

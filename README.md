@@ -156,7 +156,7 @@ Default number of partitions to scan: 0 to 4095: all partitions.
 | `-l HOST1:[TLSNAME1:]PORT1,...` or `--node-list HOST1:[TLSNAME1:]PORT1,...` | -       | Validate the given cluster nodes only. Mutually exclusive with [`--partition-list`](#partition-list). |
 | `--tls-enable`                                                     | disabled         | Indicates a TLS connection should be used. |
 | `-S` or `--services-alternate`                                     | false            | Set this to `true` to connect to Aerospike node's [`alternate-access-address`](https://aerospike.com/docs/server/reference/configuration?context=all&version=7#network__alternate-access-address).                     |
-| `--prefer-racks RACKID1,...`                                       | disabled         | A comma separated list of rack IDs to prefer when reading records. This is useful for limiting cross datacenter network traffic.                                                                                                                                                                                                                                                                       |
+| `--prefer-racks RACKID1,...`                                       | disabled         | A comma-separated list of rack IDs to read from, in order of preference: each partition is read from a node on the first listed rack that holds it, and from another node if none does. This limits cross-datacenter traffic. Cannot be combined with `-l`, which scans the nodes it names. |
 
 ### Output options
 
@@ -181,7 +181,7 @@ the report holds no bin values.
 |--------|---------|------------|
 | `--tls-cafile=TLS_CAFILE` | | Path to a trusted CA certificate file. |
 | `--tls-capath=TLS_CAPATH` | | Path to a directory of trusted CA certificates. |
-| `--tls-name=TLS_NAME` | | The default TLS name used to authenticate each TLS socket connection. *Note: this must also match the cluster name.*|
+| `--tls-name=TLS_NAME` | | The TLS name of each host in `--host` that doesn't give one (`HOST:TLS_NAME:PORT`), which the server's certificate must match. With the recommended cluster name match setup, it's the cluster name.|
 | `--tls-protocols=TLS_PROTOCOLS` | | Set the TLS protocol selection criteria. This format is the same as Apache's [SSL Protocol](https://httpd.apache.org/docs/2.4/mod/mod_ssl.html). If not specified, `asvalidation` uses `TLSv1.2` if supported. Otherwise it uses `-all +TLSv1`. |
 | `--tls-cipher-suite=TLS_CIPHER_SUITE` | | Set the TLS cipher selection criteria. The format is the same as OpenSSL's [Cipher List Format](https://www.openssl.org/docs/man1.1.1/man1/ciphers.html). |
 | `--tls-keyfile=TLS_KEYFILE` | | Path to the key for mutual authentication (if Aerospike cluster supports it). |

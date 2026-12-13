@@ -791,3 +791,58 @@ cleanup1:
 cleanup0:
 	return res;
 }
+
+///
+/// Parses --prefer-racks, a comma-separated list of rack IDs, and adds each to as_conf
+/// in order, unless as_conf is NULL.
+///
+/// @param str      The list.
+/// @param as_conf  The client config to add the rack IDs to, or NULL to only check them.
+///
+/// @result         `false` and an error logged if an ID isn't a non-negative integer.
+///
+bool
+parse_rack_ids(const char *str, as_config *as_conf)
+{
+	char *clone = safe_strdup(str);
+	as_vector ids_v;
+	bool ok = true;
+
+	as_vector_inita(&ids_v, sizeof(char *), 16);
+	split_string(clone, ',', true, &ids_v);
+
+	for (uint32_t i = 0; i < ids_v.size; i++) {
+		const char *id_str = as_vector_get_ptr(&ids_v, i);
+		uint64_t id;
+
+		if (! better_atoi(id_str, &id) || id > INT32_MAX) {
+			err("Invalid rack ID %s in prefer-racks %s", id_str, str);
+			ok = false;
+			break;
+		}
+
+		if (as_conf != NULL) {
+			as_config_add_rack_id(as_conf, (int)id);
+		}
+	}
+
+	as_vector_destroy(&ids_v);
+	cf_free(clone);
+
+	return ok;
+}
+
+///
+/// Gives each host of as_conf that has no TLS name the given one.
+///
+void
+set_default_tls_name(as_config *as_conf, const char *tls_name)
+{
+	for (uint32_t i = 0; i < as_conf->hosts->size; i++) {
+		as_host *host = as_vector_get(as_conf->hosts, i);
+
+		if (host->tls_name == NULL) {
+			host->tls_name = cf_strdup(tls_name);
+		}
+	}
+}

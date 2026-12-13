@@ -98,10 +98,11 @@ typedef enum {
 	TLS_OPT_CRL_CHECK,          ///< The `--tls-crl-check` option.
 	TLS_OPT_CRL_CHECK_ALL,      ///< The `--tls-crl-checkall` option.
 	TLS_OPT_CERT_BLACK_LIST,    ///< The `--tls-cert-blacklist` option.
-	TLS_OPT_LOG_SESSION_INFO,   ///< The `--tlsLogSessionInfo` option.
+	TLS_OPT_LOG_SESSION_INFO,   ///< The `--tls-log-session-info` option.
 	TLS_OPT_KEY_FILE,           ///< The `--tls-keyfile` option.
 	TLS_OPT_KEY_FILE_PASSWORD,  ///< The `--tls-keyfile-password` option.
-	TLS_OPT_CERT_FILE           ///< The `--tls-certfile` option.
+	TLS_OPT_CERT_FILE,          ///< The `--tls-certfile` option.
+	TLS_OPT_NAME                ///< The `--tls-name` option.
 } tls_opt;
 
 ///
@@ -125,6 +126,7 @@ typedef enum {
 #define INCLUDE_BIN_DATA_OPT 3009
 #define MAX_RECORDS_OPT 3010
 #define INVALID_KEYS_FAIL_OPT 3011
+#define PREFER_RACKS_OPT 3012
 
 typedef struct {
 	void *conf;                                 ///< The global configuration and stats.

@@ -90,6 +90,15 @@ for opt in --no-cdt-check-map-keys --vector-check-only; do
 		--fail-on-invalid-keys "$opt"
 done
 
+# --prefer-racks takes rack IDs, and reads by partition, so not with -l.
+expect 1 "Invalid rack ID x in prefer-racks 1,x" "${cli[@]}" --prefer-racks 1,x
+expect 1 "prefer-racks is mutually exclusive with node-list" --no-config-file \
+	-n test -o "$out" --prefer-racks 1 -l 127.0.0.1:1
+
+write_conf "$conf" '[asvalidation]\nprefer-racks = "a"\n'
+expect 1 "Invalid rack ID a in prefer-racks a" --only-config-file "$conf" \
+	"${base[@]}" -o "$out"
+
 # --max-records takes a count of at least 1, on the command line and in a
 # config file.
 for n in 0 -1 abc; do
@@ -189,6 +198,15 @@ expect 1 'Starting validation .* to \[stdout\]' --no-config-file "${base[@]}" -o
 expect 1 "Starting validation .* to $out" "${cli[@]}" --include-bin-data
 expect 1 "Starting validation .* to $out" "${cli[@]}" --max-records 10 --parallel 4
 expect 1 "Starting validation .* to $out" "${cli[@]}" --fail-on-invalid-keys
+
+# The options the documentation lists, in its spellings.
+expect 1 "Starting validation .* to $out" "${cli[@]}" --prefer-racks 2,1 \
+	--tls-name dflt --tls-log-session-info --tls-crl-checkall \
+	--tls-cert-blacklist /dev/null
+
+write_conf "$conf" "[cluster]\ntls-name = \"dflt\"\ntls-log-session-info = true\n[asvalidation]\nprefer-racks = \"2,1\"\n"
+expect 1 "Starting validation .* to $out" --only-config-file "$conf" \
+	"${base[@]}" -o "$out"
 
 write_conf "$conf" "[asvalidation]\noutput-file = \"$out\"\nrecords-per-second = 100\ninclude-bin-data = true\nmax-records = 3000000000\nparallel = 8\n"
 expect 1 "Starting validation .* to $out" --only-config-file "$conf" "${base[@]}"
