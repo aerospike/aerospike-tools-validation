@@ -203,3 +203,7 @@ server returns more than it, as in 2.x.
 * `--max-records` checks about N records, to sample the data before a full
   run. `--prefer-racks`, `--tls-name` and `--tls-log-session-info`, which the
   2.x documentation listed but 2.x rejected, now work.
+* `-s` and the `set` key take a comma-separated list of sets, as the 2.x
+  documentation said. 2.x looked for one set named by the whole list, so
+  `-s a,b` found no records. A set name longer than 63 characters now exits with
+  code 1; 2.x cut it short.
