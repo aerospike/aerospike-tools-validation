@@ -31,11 +31,17 @@
 # records without one are loaded. Only servers before 7.1 store a map key that
 # isn't an integer, string or blob, so only they get a vector map key.
 #
+# Server 8.2.1 and later refuse to store this data. In production, an older
+# server stored it before the upgrade, so here 8.2.0 loads it, including the
+# reloads, and the later server checks and fixes it. gencheck and the deep list
+# need the server under test to accept writes, so they run only on servers
+# before 8.2.1. test/e2e/lib.sh pins the images.
+#
 # Needs docker, plus bin/asvalidation and bin/test/gen_vector (make e2e builds
 # both).
 #
 # VECTOR_IMAGES  "image[,platform]" entries to test, space-separated (default:
-#                the 8.2.0, 8.1.2, 8.0.0 and 5.7.0 images below)
+#                the 8.2.0, 8.2.1, 8.1, 8.0, 7.2, 7.0 and 5.7 images below)
 # E2E_EXEC       command prefix to run the binaries with (default: none)
 # E2E_NETWORK    docker network to attach the server to instead of publishing
 #                port 3000 (default: none)
@@ -45,19 +51,24 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$repo"
 
+# shellcheck source=test/e2e/lib.sh
+. test/e2e/lib.sh
+
+# 8.2.0 comes first: the scan abort runs on the first image only. It also loads
+# the data for the servers that refuse to store it.
 default_images=(
-	aerospike/aerospike-server@sha256:84999457c37800f711b195f562504710f7150d02134bb0c741563168a8105365 # 8.2.0.0
-	aerospike/aerospike-server@sha256:951f971b520a8e5ea1604c84b0282e93c99efe349cd3cd16dd7d6d24c9af51e2 # 8.1.2.6
-	aerospike/aerospike-server@sha256:bc0639b623ea750335e7e7740488715ef4216592b0b6c017e13720192e27accd # 8.0.0.21
-	"aerospike/aerospike-server@sha256:8029585b8125f5806f184cc1ab17d421f54976d48c7c66d0250e96a8a346e12c,linux/amd64" # 5.7.0.32
+	"$image_820"
+	"$image_821"
+	"$image_81"
+	"$image_80"
+	"$image_72"
+	"$image_70"
+	"$image_57,linux/amd64"
 )
 read -r -a images <<<"${VECTOR_IMAGES:-${default_images[*]}}"
 
 work=out/e2e-vector
 mkdir -p "$work"
-
-# shellcheck source=test/e2e/lib.sh
-. test/e2e/lib.sh
 
 # test/e2e/aerospike.conf, with nsup set so records can have a TTL, and on
 # servers before 7.0, the memory size they need.
@@ -214,9 +225,20 @@ check_scan_abort() {
 	[ "$rc" = 1 ] || fail "scan abort: exit code $rc, expected 1"
 }
 
+# Runs gen_vector load. For a server that refuses the data, 8.2.0 loads it,
+# and the server restarts on the same data.
+load_data() {
+	local rc=0
+
+	[ -z "$load_image" ] || start_server "$load_image" "$conf"
+	run bin/test/gen_vector load -h "$host" -n test ${opts[@]+"${opts[@]}"} || rc=$?
+	[ -z "$load_image" ] || start_server "$image" "$conf" "$platform"
+	return "$rc"
+}
+
 test_image() {
 	local image=$1 platform=$2
-	local conf build major minor fixed
+	local conf build major minor fixed load_image=
 
 	opts=()
 	pull_image "$image" "$platform"
@@ -236,13 +258,20 @@ test_image() {
 		opts+=(--any-map-key)
 	fi
 
-	echo "===== $build${platform:+ ($platform)}"
+	# 8.2.1 and later refuse what the loader writes.
+	if [ "$(printf '%s\n8.2.1\n' "$build" | sort -V | head -1)" = 8.2.1 ]; then
+		load_image=$image_820
+		pull_image "$load_image"
+	fi
+
+	echo "===== $build${platform:+ ($platform)}${load_image:+, loaded on 8.2.0}"
 	new_volume
-	start_server "$image" "$conf" "$platform"
+
+	# load_data starts the server that loads the data.
+	[ -n "$load_image" ] || start_server "$image" "$conf" "$platform"
 
 	local load
-	load=$(run bin/test/gen_vector load -h "$host" -n test ${opts[@]+"${opts[@]}"}) ||
-		{ echo "$load"; fail "load"; return; }
+	load=$(load_data) || { echo "$load"; fail "load"; return; }
 	echo "$load" | grep "^load:" | sed 's/^/  /'
 	read -r _ bins valid malformed cdt flagged unfixable unfixable_recs \
 		<<<"$(echo "$load" | grep "^EXPECT ")"
@@ -286,10 +315,14 @@ test_image() {
 
 	# The other modes fix the same, from the data as loaded.
 	for mode in --vector-check-only --cdt-check-depth-only; do
-		run bin/test/gen_vector load -h "$host" -n test ${opts[@]+"${opts[@]}"} \
-			>/dev/null || fail "reload"
+		load_data >/dev/null || fail "reload"
 		fix_leg "vector fix, $mode" "$mode"
 	done
+
+	# The rest needs the server under test to store what it writes.
+	if [ -n "$load_image" ]; then
+		return
+	fi
 
 	run bin/test/gen_vector gencheck -h "$host" -n test ${opts[@]+"${opts[@]}"} 2>"$work/gencheck.err" |
 		sed 's/^/  /' || { cat "$work/gencheck.err"; fail "gencheck"; }

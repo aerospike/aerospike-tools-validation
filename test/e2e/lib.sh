@@ -20,6 +20,21 @@ if [ -n "$network" ]; then
 	host=$name
 fi
 
+# The server images, pinned by digest. 5.7 is amd64 only. 8.2.1 is the
+# Enterprise image, since no CE image of 8.2.1 is published yet: it runs a
+# single node with its bundled evaluation feature key. Switch to the CE image
+# once it's out.
+# shellcheck disable=SC2034
+{
+	image_57=aerospike/aerospike-server@sha256:8029585b8125f5806f184cc1ab17d421f54976d48c7c66d0250e96a8a346e12c   # 5.7.0.32
+	image_70=aerospike/aerospike-server@sha256:6b0e92d22dd3b57efeaa48527b29ac8e1ccd464c6a2d9b23563f527ea00d319e   # 7.0.0.26
+	image_72=aerospike/aerospike-server@sha256:9791a87e85d3d165d938e7961994bf3d28d9dea576eebbc4c60aaf6cac8192af   # 7.2.0.23
+	image_80=aerospike/aerospike-server@sha256:bc0639b623ea750335e7e7740488715ef4216592b0b6c017e13720192e27accd   # 8.0.0.21
+	image_81=aerospike/aerospike-server@sha256:951f971b520a8e5ea1604c84b0282e93c99efe349cd3cd16dd7d6d24c9af51e2   # 8.1.2.6
+	image_820=aerospike/aerospike-server@sha256:84999457c37800f711b195f562504710f7150d02134bb0c741563168a8105365  # 8.2.0.0
+	image_821=aerospike/aerospike-server-enterprise@sha256:62ff78b0d89f1a479ddec88361d053c4947ca735566ec98fbd9b682aa4c5eb9d # 8.2.1.0
+}
+
 cleanup() {
 	docker rm -f "$name" >/dev/null 2>&1 || true
 	docker volume rm -f "$volume" >/dev/null 2>&1 || true
@@ -66,6 +81,9 @@ start_server() {
 		args+=(--platform "$platform")
 	fi
 
+	# Stop a running server cleanly, so it flushes its write buffer to the data
+	# volume. Killed right after a load, it loses the records not yet flushed.
+	docker stop -t 60 "$name" >/dev/null 2>&1 || true
 	docker rm -f "$name" >/dev/null 2>&1 || true
 	docker run "${args[@]}" "$image" --config-file /opt/asval/aerospike.conf >/dev/null
 
