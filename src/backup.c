@@ -53,7 +53,7 @@ static void config_default(backup_config* conf);
 
 static bool parse_partition_range(char* str, as_partition_filter* range);
 static bool parse_digest(const char* str, as_partition_filter* filter);
-static bool parse_partition_list(char* partition_str, as_vector* filters_v);
+static bool parse_partition_list(const char* partition_str, as_vector* filters_v);
 
 ///
 /// Closes the output file and frees the associated I/O buffer.
@@ -716,9 +716,9 @@ parse_digest(const char* str, as_partition_filter* filter)
 		return false;
 	}
 
-	partition_id = as_partition_getid(filter->digest.value, MAX_PARTITIONS);
-	// used only when sorting partition ranges to verify no overlap, the c
-	// client will not use this value
+	// Only for sorting the filters and checking them for overlap: the client
+	// computes the partition from the digest itself.
+	partition_id = as_partition_getid(bytes, MAX_PARTITIONS);
 	as_partition_filter_set_id(filter, partition_id);
 	memcpy(filter->digest.value, bytes, size);
 	filter->digest.init = true;
@@ -741,17 +741,19 @@ parse_digest(const char* str, as_partition_filter* filter)
  * Example: 0-1000,1000-1000,2222,EjRWeJq83vEjRRI0VniavN7xI0U=
  */
 static bool
-parse_partition_list(char* partition_str, as_vector* filters_v)
+parse_partition_list(const char* partition_str, as_vector* filters_v)
 {
 	if (partition_str[0] == 0) {
 		err("Empty partition list");
 		return false;
 	}
 
+	// Split a copy, so the errors can quote the whole list.
+	char* clone = safe_strdup(partition_str);
 	as_vector f_strs_v;
 
 	as_vector_inita(&f_strs_v, sizeof(char*), 100);
-	split_string(partition_str, ',', true, &f_strs_v);
+	split_string(clone, ',', true, &f_strs_v);
 	as_vector_init(filters_v, sizeof(as_partition_filter), f_strs_v.size);
 
 	as_partition_filter filter;
@@ -770,12 +772,14 @@ parse_partition_list(char* partition_str, as_vector* filters_v)
 			err("partition count: 1-4096 Default: 1");
 			err("digest: base64 encoded string");
 			as_vector_destroy(&f_strs_v);
+			cf_free(clone);
 
 			return false;
 		}
 	}
 
 	as_vector_destroy(&f_strs_v);
+	cf_free(clone);
 
 	if (! sort_partition_filters(filters_v)) {
 		err("Range overlap in partition list '%s'", partition_str);

@@ -162,6 +162,15 @@ write_conf "$conf" '[asvalidation]\nprefer-racks = "a"\n'
 expect 1 "Invalid rack ID a in prefer-racks a" --only-config-file "$conf" \
 	"${base[@]}" -o "$out"
 
+# -X checks a digest against the ranges by the digest's own partition, 1042.
+digest=EjRWeJq83vEjRRI0VniavN7xI0U=
+expect 1 'Error while connecting to 127.0.0.1:1' "${cli[@]}" -X "0-1000,2222,$digest"
+expect 1 "Range overlap in partition list '1042,$digest'" "${cli[@]}" -X "1042,$digest"
+not_started
+expect 1 "Range overlap in partition list '$digest,1000-43'" "${cli[@]}" -X "$digest,1000-43"
+not_started
+expect 1 "Error while parsing partition-list '$digest,1000-43'" "${cli[@]}" -X "$digest,1000-43"
+
 # --max-records takes a count of at least 1, on the command line and in a
 # config file.
 for n in 0 -1 abc; do
