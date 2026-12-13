@@ -5,7 +5,7 @@
 # gen_vector loaded. Prints each problem and exits with 1 if there is one.
 #
 # check_report.py REPORT [--fix] [--data] [--expect FILE [--keys]]
-#                        [--digests] [--labels]
+#                        [--summary STDERR] [--digests] [--labels]
 #
 #   --fix      a fix run: findings may have a fix result
 #   --data     the run used --include-bin-data: every bin has data
@@ -13,6 +13,9 @@
 #              report must hold exactly the flagged records, by user key, and
 #              their findings. In a fix run, every fixable finding is fixed.
 #   --keys     the run checked map keys, so it reports the "keys" findings
+#   --summary  the run's standard error, redirected: each label has as many
+#              findings as the summary line counts, and so do the vector and
+#              language blob fixes
 #   --digests  prints each record's digest
 #   --labels   prints how many findings each label has: "<count> <label>"
 #
@@ -23,6 +26,8 @@ import collections
 import json
 import re
 import sys
+
+import summary as summary_line
 
 TYPES = {"list": {20}, "map": {19}, "vector": {16},
          "language_blob": set(range(7, 13))}
@@ -175,6 +180,63 @@ def check_expected(records, path, keys, fix_run, data):
         problem("missing finding", x)
 
 
+def check_summary(records, path):
+    s, _, _ = summary_line.load(path, lenient=True)
+
+    if s is None:
+        problem("summary", "no summary line")
+        return
+
+    findings = [f for r in records for b in r["bins"] for f in b["findings"]]
+    got = collections.Counter(f["label"] for f in findings)
+    got_fixed = collections.Counter(f["label"] for f in findings
+                                    if f.get("fix") == "fixed")
+    want = collections.Counter()
+    want_fixed = collections.Counter()
+
+    # The lists and maps are counted by their header, the report by particle
+    # type, so only their sum is compared.
+    for cdt in ("lists", "maps"):
+        for label, n in s[cdt]["reasons"].items():
+            want[label] += n
+
+    want["Rejected by server 8.2+"] = s["depth"]["rejected_by_server"]
+    want["Only via empty lists/maps"] = s["depth"]["only_via_empty"]
+    v = s["vectors"]
+
+    for rule, n in v["reasons"].items():
+        want[f"Malformed vector: {rule}"] = n
+
+    want["List/Map bins with vector bytes"] = v["cdt_bins"]
+    want_fixed["vector bins"] = v["fixed"]
+    want_fixed["List/Map bins with vector bytes"] = v["cdt_fixed"]
+    got_fixed["vector bins"] = sum(n for label, n in got_fixed.items()
+                                   if label.startswith("Malformed vector: "))
+
+    if "language_blobs" in s:
+        lb = s["language_blobs"]
+
+        for lang, n in lb["reasons"].items():
+            want[f"Language blob: {lang}"] = n
+
+        want["List/Map bins with language blobs"] = lb["cdt_bins"]
+        want_fixed["language blob bins"] = lb["fixed"]
+        want_fixed["List/Map bins with language blobs"] = lb["cdt_fixed"]
+        got_fixed["language blob bins"] = sum(
+            n for label, n in got_fixed.items()
+            if label.startswith("Language blob: "))
+
+    for label in sorted(set(got) | set(want)):
+        if got[label] != want[label]:
+            problem("summary", f"{label}: {got[label]} in the report, "
+                    f"{want[label]} in the summary")
+
+    for label in sorted(want_fixed):
+        if got_fixed[label] != want_fixed[label]:
+            problem("summary", f"{label} fixed: {got_fixed[label]} in the "
+                    f"report, {want_fixed[label]} in the summary")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("report")
@@ -182,6 +244,7 @@ def main():
     ap.add_argument("--data", action="store_true")
     ap.add_argument("--expect")
     ap.add_argument("--keys", action="store_true")
+    ap.add_argument("--summary")
     ap.add_argument("--digests", action="store_true")
     ap.add_argument("--labels", action="store_true")
     args = ap.parse_args()
@@ -210,6 +273,9 @@ def main():
 
     if args.expect:
         check_expected(records, args.expect, args.keys, args.fix, args.data)
+
+    if args.summary:
+        check_summary(records, args.summary)
 
     if args.digests:
         for r in records:

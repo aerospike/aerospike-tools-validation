@@ -194,7 +194,8 @@ options, or reading a config file that sets one of these keys, exits with
 code 1. Write the output to one file with `-o`. To limit the load, use
 `--records-per-second`, which caps the records each server returns, or a lower
 `--parallel`. `-C`/`--compact` and the `compact` key were removed too, since
-the report holds no bin values.
+the report holds no bin values, and so were `-m`/`--machine` and the `machine`
+key: redirect standard error to read the status and summary as JSON lines.
 
 ### TLS options
 
@@ -219,8 +220,7 @@ the report holds no bin values.
 
 | Option | Default | Description|
 |--------|---------|------------|
-| `-v` or `--verbose` | disabled | Output considerably more information about the running validation. |
-| `-m` or `--machine PATH` | - | Output machine-readable status updates to the given path, typically a FIFO. |
+| `-v` or `--verbose` | disabled | Write diagnostic log lines to standard error, such as each scan's start and end and each refused fix. |
 | `-L` or `--records-per-second RPS` | 0 | Available only for Aerospike Database 4.7 and later.<br /><br />Limit the records per second (RPS) that each server returns, divided among the scans running at once. If `RPS` is zero (the default), a records-per-second limit is not applied. |
 | -V or --version | - | Print ASVALIDATION version information. |
 
@@ -238,85 +238,94 @@ Default configuration files are read from the following files in the given order
 
 ## Output
 
-```
-> asvalidation -n test -o temp.bin
+Standard output carries only the findings report, and only with `-o -`.
+Progress and the summary go to standard error, which starts with a banner line
+naming what the run checks and where the report goes. On a terminal, a
+progress bar follows, then the summary tables:
 
-...
-2020-01-06 22:12:28 GMT [INF] [24662] Found 10 invalid record(s) from 1 node(s), 2620 byte(s) in total (~262 B/rec)
-2020-01-06 22:12:28 GMT [INF] [24662] CDT Mode: validate
-2020-01-06 22:12:28 GMT [INF] [24662]        100 Lists
-2020-01-06 22:12:28 GMT [INF] [24662]          0   Unfixable
-2020-01-06 22:12:28 GMT [INF] [24662]          0     Has non-storage
-2020-01-06 22:12:28 GMT [INF] [24662]          0     Corrupted
-2020-01-06 22:12:28 GMT [INF] [24662]          0     Invalid Keys
-2020-01-06 22:12:28 GMT [INF] [24662]         10   Need Fix
-2020-01-06 22:12:28 GMT [INF] [24662]          0     Fixed
-2020-01-06 22:12:28 GMT [INF] [24662]          0     Fix failed
-2020-01-06 22:12:28 GMT [INF] [24662]         10     Order
-2020-01-06 22:12:28 GMT [INF] [24662]          0     Padding
-2020-01-06 22:12:28 GMT [INF] [24662]          0 Maps
-2020-01-06 22:12:28 GMT [INF] [24662]          0   Unfixable
-2020-01-06 22:12:28 GMT [INF] [24662]          0     Has duplicate keys
-2020-01-06 22:12:28 GMT [INF] [24662]          0     Has non-storage
-2020-01-06 22:12:28 GMT [INF] [24662]          0     Corrupted
-2020-01-06 22:12:28 GMT [INF] [24662]          0     Invalid Keys
-2020-01-06 22:12:28 GMT [INF] [24662]          0   Need Fix
-2020-01-06 22:12:28 GMT [INF] [24662]          0     Fixed
-2020-01-06 22:12:28 GMT [INF] [24662]          0     Fix failed
-2020-01-06 22:12:28 GMT [INF] [24662]          0     Order
-2020-01-06 22:12:28 GMT [INF] [24662]          0     Padding
-2020-01-06 22:12:28 GMT [INF] [24662]          0 Nested deeper than 64 levels
-2020-01-06 22:12:28 GMT [INF] [24662]          0   Rejected by server 8.2+
-2020-01-06 22:12:28 GMT [INF] [24662]          0   Only via empty lists/maps (rejected by server 8.2.1+, client 7.6+ and UDFs)
-2020-01-06 22:12:28 GMT [INF] [24662] Deepest list/map nesting: 3 levels
-2020-01-06 22:12:28 GMT [INF] [24662] Vector Mode: validate
-2020-01-06 22:12:28 GMT [INF] [24662]          0 Vector bins
-2020-01-06 22:12:28 GMT [INF] [24662]          0   Valid
-2020-01-06 22:12:28 GMT [INF] [24662]          0   Malformed
-2020-01-06 22:12:28 GMT [INF] [24662]          0     Short
-2020-01-06 22:12:28 GMT [INF] [24662]          0     Version
-2020-01-06 22:12:28 GMT [INF] [24662]          0     Element type
-2020-01-06 22:12:28 GMT [INF] [24662]          0     No dimensions
-2020-01-06 22:12:28 GMT [INF] [24662]          0     Too many dimensions
-2020-01-06 22:12:28 GMT [INF] [24662]          0     Size
-2020-01-06 22:12:28 GMT [INF] [24662]          0     Non-finite
-2020-01-06 22:12:28 GMT [INF] [24662]          0     Fixed
-2020-01-06 22:12:28 GMT [INF] [24662]          0     Fix failed
-2020-01-06 22:12:28 GMT [INF] [24662]          0 List/Map bins with vector bytes
-2020-01-06 22:12:28 GMT [INF] [24662]          0   Fixed
-2020-01-06 22:12:28 GMT [INF] [24662]          0   Fix failed
-2020-01-06 22:12:28 GMT [INF] [24662] Language Blob Mode: validate
-2020-01-06 22:12:28 GMT [INF] [24662]          0 Language blob bins
-2020-01-06 22:12:28 GMT [INF] [24662]          0   Java
-2020-01-06 22:12:28 GMT [INF] [24662]          0   C#
-2020-01-06 22:12:28 GMT [INF] [24662]          0   Python
-2020-01-06 22:12:28 GMT [INF] [24662]          0   Ruby
-2020-01-06 22:12:28 GMT [INF] [24662]          0   PHP
-2020-01-06 22:12:28 GMT [INF] [24662]          0   Erlang
-2020-01-06 22:12:28 GMT [INF] [24662]          0   Fixed
-2020-01-06 22:12:28 GMT [INF] [24662]          0   Fix failed
-2020-01-06 22:12:28 GMT [INF] [24662]          0 List/Map bins with language blobs
-2020-01-06 22:12:28 GMT [INF] [24662]          0   Fixed
-2020-01-06 22:12:28 GMT [INF] [24662]          0   Fix failed
+```
+> asvalidation -n test -o report.ndjson
+
+validation of 127.0.0.1 (namespace: test, set: [all], bins: [all]) to report.ndjson
+Scanning [████████████████████████████████████████] 1000/1000 (100%) 842 rec/s
+
+Found 7 records with findings on 3 nodes, 2692 bytes written
+
+CDT mode: validate
+CDT    Total  Unfixable  Need fix  Fixed  Fix failed  Fix skipped  Order  Padding  Has duplicate keys  Has non-storage  Invalid Keys  Corrupted
+Lists     40          1         3      0           0            0      2        1                   -                0             1          0
+Maps      15          2         0      0           0            0      0        0                   1                0             1          0
+
+Nested deeper than 64 levels: 1 rejected by server 8.2+, 0 only via empty lists/maps. Deepest: more than 64 levels.
+
+Vector mode: validate
+Vector bins  Valid  Malformed  Fixed  Fix failed  List/Map bins with vector bytes  Fixed  Fix failed
+          3      2          1      0           0                                1      0           0
+Malformed: Short 0, Version 0, Element type 0, No dimensions 0, Too many dimensions 0, Size 1, Non-finite 0
+
+Language blob mode: validate
+Language blob bins  Fixed  Fix failed  List/Map bins with language blobs  Fixed  Fix failed
+                 1      0           0                                  0      0           0
+Language blob bins: Java 1, C# 0, Python 0, Ruby 0, PHP 0, Erlang 0
 ```
 
-* In this case, the tool was run in validation mode.
-* It found 100 lists (100 Lists) and no maps (0 Maps).
-* 10 of the lists were corrupted (10 Need Fix under Lists).
-* The reason for corruption is listed as out of order (10 Order).
-* Because it was in validation mode, no fixes were applied (0 Fixed).
-* NOTE: Numbers under a heading do not necessarily add up to the count of the line. For example, there could be (1 Need Fix) but it could have both an Order and Padding error.
-* No list or map was nested deeper than 64 levels; the deepest one had 3 levels. The depth counts are per bin. "Fix skipped" is added in fix mode: fixes not applied because the record has a bin nested too deep.
-* No bin was of particle type 16, and no list or map held vector bytes. A malformed vector bin counts under the first rule it fails. In fix mode, "List fixes skipped for vector findings" is added: list fixes not applied because the record still holds something server 8.2.1 refuses as a vector.
-* No bin was of particle type 7 to 12, and no list or map held a language blob. `--cdt-check-depth-only` and `--vector-check-only` skip this check and its lines.
+* While the scan runs, the bar shows the records checked, the percent of the
+  records expected, the rate, and the time left. The records expected come from
+  the servers' object counts: the namespace's, or the set's with `-s`, the
+  listed nodes' with `-l`, the share of the partitions with `-X`, and at most
+  `--max-records`.
+* Records with findings are the report's lines. The CDT counts are per bin,
+  and the counts under a heading needn't add up: a list can be both out of
+  order and padded. "Fix skipped" counts the bins whose list fix was skipped,
+  for any reason.
+* The depth counts are per bin. A fix run adds the list/map fixes skipped
+  because the record has a bin nested too deep, and "List fixes skipped for
+  vector findings": list fixes not applied because the record still holds
+  something server 8.2.1 refuses as a vector.
+* A malformed vector bin counts under the first rule it fails.
+* Without the map key check (`--no-cdt-check-map-keys`, `--vector-check-only`)
+  there is no Invalid Keys column, and `--cdt-check-depth-only` and
+  `--vector-check-only` leave out the language blob section.
+* When a `--fail-on` option sets the exit code, a last line says why.
 
-With `--machine`, the end of the run also writes
-`CDT_DEPTH:<limit>:<deepest>:<rejected by server>:<only via empty lists/maps>`.
-A `<deepest>` of `<limit> + 1` means deeper than the limit. It then writes
-`VECTOR:<vector bins>:<valid>:<malformed>:<list/map bins with vector bytes>:<fixed>:<fix failed>`,
-where the fixed and fix failed counts cover both kinds of bin, and
-`LANG_BLOB:<language blob bins>:<list/map bins with language blobs>:<fixed>:<fix failed>`,
-likewise.
+When standard error isn't a terminal, the banner is followed by a JSON status
+line about once a second, and one JSON summary line at the end:
+
+```
+validation of 127.0.0.1 (namespace: test, set: [all], bins: [all]) to report.ndjson
+{"version":1,"type":"status","ts":"2026-12-08T22:12:30Z","percent_complete":42,"records_scanned":420,"records_total":1000,"records_per_second":842,"records_with_findings":2,"output_bytes":713,"eta_seconds":1}
+{"version":1,"type":"summary","ts":"2026-12-08T22:12:40Z","mode":"validate","records_scanned":1000,"records_with_findings":7,"node_count":3,"output_bytes":2692,"lists":{"total":40,"unfixable":1,"need_fix":3,"fixed":0,"fix_failed":0,"fix_skipped":0,"reasons":{"Order":2,"Padding":1,"Has non-storage":0,"Invalid Keys":1,"Corrupted":0}},"maps":{"total":15,"unfixable":2,"need_fix":0,"fixed":0,"fix_failed":0,"fix_skipped":0,"reasons":{"Order":0,"Padding":0,"Has duplicate keys":1,"Has non-storage":0,"Invalid Keys":1,"Corrupted":0}},"depth":{"rejected_by_server":1,"only_via_empty":0,"deepest":65,"fix_skipped":0},"vectors":{"mode":"validate","bins":3,"valid":2,"malformed":1,"reasons":{"Short":0,"Version":0,"Element type":0,"No dimensions":0,"Too many dimensions":0,"Size":1,"Non-finite":0},"fixed":0,"fix_failed":0,"cdt_bins":1,"cdt_fixed":0,"cdt_fix_failed":0,"list_fixes_skipped":0},"language_blobs":{"mode":"validate","bins":1,"reasons":{"Java":1,"C#":0,"Python":0,"Ruby":0,"PHP":0,"Erlang":0},"fixed":0,"fix_failed":0,"cdt_bins":0,"cdt_fixed":0,"cdt_fix_failed":0}}
+```
+
+The status line's fields:
+
+| Field | Content |
+|-------|---------|
+| `version`, `type`, `ts` | 1, `status`, and the UTC time, ISO 8601. |
+| `percent_complete` | 0 to 100, of the records expected. It stays at 99 until the scan ends, since the count is an estimate. |
+| `records_scanned` | Records checked so far. |
+| `records_total` | Records expected. Left out when unknown. |
+| `records_per_second` | The rate over the last second. |
+| `records_with_findings`, `output_bytes` | Report lines and bytes written so far. |
+| `eta_seconds` | Time left. Left out when unknown. |
+
+The summary line has the counts the tables show, and `node_count`, the nodes
+scanned. `mode` is `fix` if any fix option is set, and `vectors` and
+`language_blobs` each have their fix option's mode. Each `reasons` object has
+a count for each label of the [findings report](#findings-report), so the
+report's findings add up to them. `lists` has no "Has duplicate keys", the
+map key check leaves out "Invalid Keys" when it doesn't run, and so do
+`--cdt-check-depth-only` and `--vector-check-only` with `language_blobs`.
+`deepest` is in levels, and a value of 65 means deeper than 64.
+
+To read the summary in a script:
+
+    asvalidation -n test -o report.ndjson 2> status.ndjson
+    grep '^{' status.ndjson | jq 'select(.type == "summary") | .vectors.malformed + .vectors.cdt_bins'
+
+Error lines, and with `-v` the diagnostic log lines, go to standard error as
+timestamped text in both forms. A script that reads standard error skips the
+lines that aren't JSON objects.
 
 Exit codes: 0 when the run completed, 1 on errors (including a scan that
 stopped before checking every record), 3 with `--fail-on-cdt-depth` when any

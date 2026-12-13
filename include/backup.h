@@ -60,6 +60,7 @@ typedef struct cdt_stats_s {
 	uint64_t nf_failed;
 	uint64_t nf_order;
 	uint64_t nf_padding;
+	uint64_t fix_skipped; // bins whose list fix was skipped, for any reason
 
 	uint64_t cannot_fix;
 	uint64_t cf_dupkey; // map top level only
@@ -95,7 +96,6 @@ typedef struct {
 	                                    ///  until set, then the mode's default.
 	uint64_t max_records;               ///< Check at most this many records in all. 0
 	                                    ///  for no limit.
-	char* machine;                      ///< The path for the machine-readable output.
 	uint64_t rec_count_estimate;        ///< The number of objects to be backed up. This can change
 	                                    ///  during the backup, so it's just treated as an estimate.
 	uint64_t rec_count_total;        ///< The number of report lines written so far.

@@ -37,11 +37,12 @@ expect() {
 	fi
 }
 
-# not_started: the last run stopped before it connected.
+# not_started: the last run stopped before it connected, which the banner
+# precedes.
 not_started() {
 	checks=$((checks + 1))
 
-	if grep -q 'Starting validation' "$work/stderr"; then
+	if grep -q '^validation of ' "$work/stderr"; then
 		echo "  FAIL: the run went on to connect:"
 		sed 's/^/    /' "$work/stderr" | head -5
 		failures=$((failures + 1))
@@ -83,6 +84,31 @@ write_conf "$conf" '[asvalidation]\ncompact = true\n'
 expect 1 "Error in config file \[0:$conf\]: \`compact\` .*$removed, because the report holds no bin values" \
 	--only-config-file "$conf" "${base[@]}" -o "$out"
 not_started
+
+# --machine says to redirect standard error instead, as does its config key.
+for opt in -m --machine; do
+	expect 1 "$removed\. Redirect standard error" "${cli[@]}" "$opt" "$work/fifo"
+	expect 1 "$removed\. Redirect standard error" "${cli[@]}" "$opt"
+done
+
+expect 1 "$removed\. Redirect standard error" "${cli[@]}" --machine=/tmp/x
+
+write_conf "$conf" '[asvalidation]\nmachine = "/tmp/x"\n'
+expect 1 "Error in config file \[0:$conf\]: \`machine\` .*$removed\. Redirect standard error" \
+	--only-config-file "$conf" "${base[@]}" -o "$out"
+not_started
+
+# A run writes nothing to standard output but the report with -o -, and its
+# standard error starts with the banner.
+expect 1 'Error while connecting to 127.0.0.1:1' "${cli[@]}"
+checks=$((checks + 1))
+
+if [ -s "$work/stdout" ] || [ "$(head -1 "$work/stderr")" != \
+		"validation of 127.0.0.1 (namespace: test, set: [all], bins: [all]) to $out" ]; then
+	echo "  FAIL: standard output isn't empty, or no banner:"
+	head -3 "$work/stdout" "$work/stderr" | sed 's/^/    /'
+	failures=$((failures + 1))
+fi
 
 # --fail-on-invalid-keys needs the map key check.
 for opt in --no-cdt-check-map-keys --vector-check-only; do
@@ -195,27 +221,27 @@ expect 1 'mutually exclusive' --no-config-file --only-config-file "$conf" \
 rm -r "$work/conf.d/sub"
 write_conf "$work/conf.d/bad.conf" '[asvalidation]\nno-such-key = 1\n'
 write_conf "$conf" "[include]\ndirectory = \"$work/conf.d\"\n"
-expect 1 "Starting validation .* to $out" --only-config-file "$conf" "${base[@]}" -o "$out"
+expect 1 "^validation of .* to $out" --only-config-file "$conf" "${base[@]}" -o "$out"
 
 # What stays is still accepted: the run gets as far as connecting.
-expect 1 "Starting validation .* to $out" "${cli[@]}" -r -L 100
-expect 1 'Starting validation .* to \[stdout\]' --no-config-file "${base[@]}" -o -
+expect 1 "^validation of .* to $out" "${cli[@]}" -r -L 100
+expect 1 '^validation of .* to \[stdout\]' --no-config-file "${base[@]}" -o -
 
-expect 1 "Starting validation .* to $out" "${cli[@]}" --include-bin-data
-expect 1 "Starting validation .* to $out" "${cli[@]}" --max-records 10 --parallel 4
-expect 1 "Starting validation .* to $out" "${cli[@]}" --fail-on-invalid-keys
+expect 1 "^validation of .* to $out" "${cli[@]}" --include-bin-data
+expect 1 "^validation of .* to $out" "${cli[@]}" --max-records 10 --parallel 4
+expect 1 "^validation of .* to $out" "${cli[@]}" --fail-on-invalid-keys
 
 # The options the documentation lists, in its spellings.
-expect 1 "Starting validation .* to $out" "${cli[@]}" --prefer-racks 2,1 \
+expect 1 "^validation of .* to $out" "${cli[@]}" --prefer-racks 2,1 \
 	--tls-name dflt --tls-log-session-info --tls-crl-checkall \
 	--tls-cert-blacklist /dev/null
 
 write_conf "$conf" "[cluster]\ntls-name = \"dflt\"\ntls-log-session-info = true\n[asvalidation]\nprefer-racks = \"2,1\"\n"
-expect 1 "Starting validation .* to $out" --only-config-file "$conf" \
+expect 1 "^validation of .* to $out" --only-config-file "$conf" \
 	"${base[@]}" -o "$out"
 
 write_conf "$conf" "[asvalidation]\noutput-file = \"$out\"\nrecords-per-second = 100\ninclude-bin-data = true\nmax-records = 3000000000\nparallel = 8\n"
-expect 1 "Starting validation .* to $out" --only-config-file "$conf" "${base[@]}"
+expect 1 "^validation of .* to $out" --only-config-file "$conf" "${base[@]}"
 
 echo "test_options: $checks checks, $failures failures"
 [ "$failures" -eq 0 ]

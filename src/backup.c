@@ -20,12 +20,14 @@
 //
 
 #include <stdbool.h>
+#include <sys/ioctl.h>
 
 #include <backup.h>
 #include <conf.h>
 #include <report.h>
 #include <scan_plan.h>
 #include <record_check.h>
+#include <summary.h>
 #include <utils.h>
 #include <vector_check.h>
 
@@ -150,7 +152,9 @@ open_file(const char *file_path, FILE **fd, void **fd_buf)
 			return false;
 		}
 
-		inf("Created new output file %s", file_path);
+		if (verbose) {
+			ver("Created new output file %s", file_path);
+		}
 	}
 
 	*fd_buf = safe_malloc(IO_BUF_SIZE);
@@ -343,7 +347,9 @@ backup_thread_func(void *cont)
 		pnc.cdt_deepest = 0;
 		pnc.failed = false;
 
-		inf("Starting validation of %s", args.label);
+		if (verbose) {
+			ver("Starting validation of %s", args.label);
+		}
 
 		as_policy_scan policy = *pnc.conf->policy;
 
@@ -386,10 +392,10 @@ backup_thread_func(void *cont)
 			continue;
 		}
 
-		inf("Completed validation of %s, records: %" PRIu64 ", size: %" PRIu64 " "
-				"(~%" PRIu64 " B/rec)", args.label, pnc.rec_count_node,
-				pnc.byte_count_node,
-				pnc.rec_count_node == 0 ? 0 : pnc.byte_count_node / pnc.rec_count_node);
+		if (verbose) {
+			ver("Completed validation of %s, report lines: %" PRIu64 ", size: %"
+					PRIu64, args.label, pnc.rec_count_node, pnc.byte_count_node);
+		}
 	}
 
 	if (! finished) {
@@ -408,9 +414,49 @@ backup_thread_func(void *cont)
 }
 
 ///
-/// Main counter thread function.
+/// Shows the scan's progress: the bar on a terminal, a status line otherwise.
 ///
-///   - Outputs human-readable and machine-readable progress information.
+static void
+show_progress(const progress *p)
+{
+	char line[PROGRESS_LINE_SZ];
+
+	if (log_tty) {
+		struct winsize ws;
+		// The terminal can be resized while the scan runs.
+		uint32_t cols = ioctl(STDERR_FILENO, TIOCGWINSZ, &ws) == 0 ?
+				ws.ws_col : 0;
+
+		progress_bar(line, sizeof(line), p, cols);
+		log_bar(line);
+		return;
+	}
+
+	char ts[REPORT_TIME_SZ];
+
+	report_time(ts);
+	progress_status(line, sizeof(line), p, ts);
+	log_raw(line);
+}
+
+///
+/// The scan's progress so far, at the rate given.
+///
+static progress
+current_progress(const backup_config *conf, uint64_t rate)
+{
+	return (progress){
+		.scanned = atomic_load(&conf->rec_count_checked),
+		.total = conf->rec_count_estimate,
+		.rate = rate,
+		.with_findings = atomic_load(&conf->rec_count_total),
+		.output_bytes = atomic_load(&conf->byte_count_total)
+	};
+}
+
+///
+/// Main counter thread function. Shows the progress about once a second, at
+/// the rate of the last second, until the scan stops.
 ///
 /// @param cont  The arguments for the thread, passed as a counter_thread_args.
 ///
@@ -425,185 +471,34 @@ counter_thread_func(void *cont)
 
 	counter_thread_args *args = (counter_thread_args *)cont;
 	backup_config *conf = args->conf;
-	uint32_t iter = 0;
 	cf_clock prev_ms = cf_getms();
 	uint64_t prev_recs = atomic_load(&conf->rec_count_checked);
 
-	while (true) {
-		sleep(1);
+	if (log_tty) {
+		progress p = current_progress(conf, 0);
 
-		cf_clock now_ms = cf_getms();
-		uint32_t ms = (uint32_t)(now_ms - prev_ms);
-		prev_ms = now_ms;
+		show_progress(&p);
+	}
 
-		if (conf->rec_count_estimate > 0) {
-			uint64_t now_recs = atomic_load(&conf->rec_count_checked);
-
-			int32_t percent = (int32_t)(now_recs * 100 / conf->rec_count_estimate);
-			uint64_t recs = now_recs - prev_recs;
-
-			int32_t eta = recs == 0 ? -1 :
-					(int32_t)(((uint64_t)conf->rec_count_estimate - now_recs) * ms / recs / 1000);
-			char eta_buff[ETA_BUF_SIZE];
-			format_eta(eta, eta_buff, sizeof eta_buff);
-
-			prev_recs = now_recs;
-
-			// rec_count_estimate may be a little off, make sure that we only print up to 99%
-			if (percent < 100) {
-				if (iter++ % 10 == 0) {
-					inf("%d%% complete (~%" PRIu64 " rec/s)", percent, ms == 0 ? 0 : recs * 1000 / ms);
-
-					if (eta >= 0) {
-						inf("~%s remaining", eta_buff);
-					}
-				}
-
-				if (args->mach_fd != NULL) {
-					if ((fprintf(args->mach_fd, "PROGRESS:%d\n", percent) < 0 ||
-							fflush(args->mach_fd) == EOF)) {
-						err_code("Error while writing machine-readable progress");
-					}
-
-					if (eta >= 0 && (fprintf(args->mach_fd, "REMAINING:%s\n", eta_buff) < 0 ||
-							fflush(args->mach_fd) == EOF)) {
-						err_code("Error while writing machine-readable remaining time");
-					}
-				}
-			}
+	while (! stop) {
+		// Wake often, so the run ends soon after the scan.
+		for (uint32_t i = 0; i < 10 && ! stop; i++) {
+			usleep(100 * 1000);
 		}
 
 		if (stop) {
 			break;
 		}
-	}
 
-	uint64_t records = atomic_load(&conf->rec_count_total);
-	uint64_t bytes = atomic_load(&conf->byte_count_total);
-	const vector_stats *vs = &conf->vector;
+		cf_clock now_ms = cf_getms();
+		uint64_t now_recs = atomic_load(&conf->rec_count_checked);
+		uint64_t ms = now_ms - prev_ms;
+		progress p = current_progress(conf,
+				ms == 0 ? 0 : (now_recs - prev_recs) * 1000 / ms);
 
-	inf("Checked %" PRIu64 " record(s)", atomic_load(&conf->rec_count_checked));
-	uint64_t vector_malformed = vector_stats_malformed(vs);
-	inf("Found %" PRIu64 " invalid record(s) from %u node(s), "
-			"%" PRIu64 " byte(s) in total (~%" PRIu64 " B/rec)", records,
-			args->n_node_names, bytes, records == 0 ? 0 : bytes / records);
-
-	if (args->mach_fd != NULL && (fprintf(args->mach_fd,
-			"SUMMARY:%" PRIu64 ":%" PRIu64 ":%" PRIu64 "\n", records,
-			bytes, records == 0 ? 0 : bytes / records) < 0 ||
-			fflush(args->mach_fd) == EOF)) {
-		err_code("Error while writing machine-readable summary");
-	}
-
-	if (args->mach_fd != NULL && (fprintf(args->mach_fd,
-			"CDT_DEPTH:%u:%u:%" PRIu64 ":%" PRIu64 "\n", conf->cdt_max_depth,
-			conf->cdt_deepest,
-			conf->cdt_depth_over, conf->cdt_depth_over_strict) < 0 ||
-			fflush(args->mach_fd) == EOF)) {
-		err_code("Error while writing machine-readable depth summary");
-	}
-
-	if (args->mach_fd != NULL && (fprintf(args->mach_fd,
-			"VECTOR:%" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%" PRIu64
-			":%" PRIu64 "\n", vs->bins, vs->results[VECTOR_OK],
-			vector_malformed, vs->cdt_bins, vs->fixed + vs->cdt_fixed,
-			vs->fix_failed + vs->cdt_fix_failed) < 0 ||
-			fflush(args->mach_fd) == EOF)) {
-		err_code("Error while writing machine-readable vector summary");
-	}
-
-	const lang_stats *ls = &conf->lang;
-
-	if (args->mach_fd != NULL && (fprintf(args->mach_fd,
-			"LANG_BLOB:%" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%" PRIu64 "\n",
-			ls->bins, ls->cdt_bins, ls->fixed + ls->cdt_fixed,
-			ls->fix_failed + ls->cdt_fix_failed) < 0 ||
-			fflush(args->mach_fd) == EOF)) {
-		err_code("Error while writing machine-readable language blob summary");
-	}
-
-	inf("CDT Mode: %s", conf->cdt_fix ? "fix" : "validate");
-	if (conf->check_map_keys) {
-		inf("check-map-keys = True");
-	}
-	inf("%10" PRIu64 " Lists", conf->cdt_list.count);
-	inf("%10" PRIu64 "   Unfixable", conf->cdt_list.cannot_fix);
-	inf("%10" PRIu64 "     Has non-storage", conf->cdt_list.cf_nonstorage);
-	inf("%10" PRIu64 "     Corrupted", conf->cdt_list.cf_corrupt);
-	if (conf->check_map_keys) {
-		inf("%10" PRIu64 "     Invalid Keys", conf->cdt_list.cf_invalidkey);
-	}
-	inf("%10" PRIu64 "   Need Fix", conf->cdt_list.need_fix);
-	inf("%10" PRIu64 "     Fixed", conf->cdt_list.fixed);
-	inf("%10" PRIu64 "     Fix failed", conf->cdt_list.nf_failed);
-	inf("%10" PRIu64 "     Order", conf->cdt_list.nf_order);
-	inf("%10" PRIu64 "     Padding", conf->cdt_list.nf_padding);
-
-	inf("%10" PRIu64 " Maps", conf->cdt_map.count);
-	inf("%10" PRIu64 "   Unfixable", conf->cdt_map.cannot_fix);
-	inf("%10" PRIu64 "     Has duplicate keys", conf->cdt_map.cf_dupkey);
-	inf("%10" PRIu64 "     Has non-storage", conf->cdt_map.cf_nonstorage);
-	inf("%10" PRIu64 "     Corrupted", conf->cdt_map.cf_corrupt);
-	if (conf->check_map_keys) {
-		inf("%10" PRIu64 "     Invalid Keys", conf->cdt_map.cf_invalidkey);
-	}
-	inf("%10" PRIu64 "   Need Fix", conf->cdt_map.need_fix);
-	inf("%10" PRIu64 "     Fixed", conf->cdt_map.fixed);
-	inf("%10" PRIu64 "     Fix failed", conf->cdt_map.nf_failed);
-	inf("%10" PRIu64 "     Order", conf->cdt_map.nf_order);
-	inf("%10" PRIu64 "     Padding", conf->cdt_map.nf_padding);
-
-	inf("%10" PRIu64 " Nested deeper than %u levels", conf->cdt_depth_over +
-			conf->cdt_depth_over_strict, conf->cdt_max_depth);
-	inf("%10" PRIu64 "   Rejected by server 8.2+", conf->cdt_depth_over);
-	inf("%10" PRIu64 "   Only via empty lists/maps "
-			"(rejected by server 8.2.1+, client 7.6+ and UDFs)",
-			conf->cdt_depth_over_strict);
-	if (conf->cdt_fix) {
-		inf("%10" PRIu64 "   Fix skipped", conf->cdt_fix_skipped_depth);
-	}
-
-	if (conf->cdt_deepest > conf->cdt_max_depth) {
-		inf("Deepest list/map nesting: more than %u levels", conf->cdt_max_depth);
-	}
-	else {
-		inf("Deepest list/map nesting: %u levels", conf->cdt_deepest);
-	}
-
-	inf("Vector Mode: %s", conf->vector_fix ? "fix" : "validate");
-	inf("%10" PRIu64 " Vector bins", vs->bins);
-	inf("%10" PRIu64 "   Valid", vs->results[VECTOR_OK]);
-	inf("%10" PRIu64 "   Malformed", vector_malformed);
-
-	for (int r = VECTOR_OK + 1; r < VECTOR_N_RESULTS; r++) {
-		inf("%10" PRIu64 "     %s", vs->results[r],
-				vector_result_str((vector_result)r));
-	}
-
-	inf("%10" PRIu64 "     Fixed", vs->fixed);
-	inf("%10" PRIu64 "     Fix failed", vs->fix_failed);
-	inf("%10" PRIu64 " List/Map bins with vector bytes", vs->cdt_bins);
-	inf("%10" PRIu64 "   Fixed", vs->cdt_fixed);
-	inf("%10" PRIu64 "   Fix failed", vs->cdt_fix_failed);
-	if (conf->cdt_fix) {
-		inf("%10" PRIu64 " List fixes skipped for vector findings",
-				conf->cdt_fix_skipped_vector);
-	}
-
-	// The depth-only and vector-only modes skip language blobs.
-	if (! conf->cdt_depth_only && ! conf->vector_only) {
-		inf("Language Blob Mode: %s", conf->lang_fix ? "fix" : "validate");
-		inf("%10" PRIu64 " Language blob bins", ls->bins);
-
-		for (int l = 0; l < N_LANGS; l++) {
-			inf("%10" PRIu64 "   %s", ls->results[l], lang_blob_str((lang_blob)l));
-		}
-
-		inf("%10" PRIu64 "   Fixed", ls->fixed);
-		inf("%10" PRIu64 "   Fix failed", ls->fix_failed);
-		inf("%10" PRIu64 " List/Map bins with language blobs", ls->cdt_bins);
-		inf("%10" PRIu64 "   Fixed", ls->cdt_fixed);
-		inf("%10" PRIu64 "   Fix failed", ls->cdt_fix_failed);
+		prev_ms = now_ms;
+		prev_recs = now_recs;
+		show_progress(&p);
 	}
 
 	if (verbose) {
@@ -611,6 +506,68 @@ counter_thread_func(void *cont)
 	}
 
 	return (void *)EXIT_SUCCESS;
+}
+
+///
+/// Ends the progress and shows the summary: the final bar and the tables on a
+/// terminal, and the summary line otherwise. Call it after the worker threads
+/// and the counter thread finished.
+///
+/// @param conf         The run's configuration and counts.
+/// @param node_count   The nodes scanned.
+/// @param completed    The scan checked every record in scope.
+/// @param ms           The scan's duration.
+/// @param exit_reason  Why a --fail-on option sets the exit code, or "".
+///
+static void
+print_summary(const backup_config *conf, uint32_t node_count, bool completed,
+		uint64_t ms, const char *exit_reason)
+{
+	run_summary sum;
+
+	summary_init(&sum, conf, node_count);
+
+	if (! log_tty) {
+		char ts[REPORT_TIME_SZ];
+
+		report_time(ts);
+
+		char *line = summary_json(&sum, ts);
+
+		log_raw(line);
+		free(line);
+
+		if (verbose && exit_reason[0] != 0) {
+			ver("%s", exit_reason);
+		}
+
+		return;
+	}
+
+	progress p = current_progress(conf,
+			ms == 0 ? 0 : sum.records_scanned * 1000 / ms);
+
+	p.done = completed;
+	show_progress(&p);
+	log_bar_end();
+
+	char *text = summary_text(&sum);
+	size_t len = strlen(text);
+
+	// log_raw() adds the last line feed, and the blank line sets the tables
+	// apart from the bar.
+	if (len != 0 && text[len - 1] == '\n') {
+		text[len - 1] = 0;
+	}
+
+	log_raw("");
+	log_raw(text);
+	free(text);
+
+	if (exit_reason[0] != 0) {
+		log_raw("");
+		log_raw(exit_reason);
+	}
 }
 
 ///
@@ -1154,7 +1111,10 @@ get_object_count(aerospike *as, const char *namespace, const char *set,
 	size_t value_size = sizeof "namespace/" - 1 + strlen(namespace) + 1;
 	char value[value_size];
 	snprintf(value, value_size, "namespace/%s", namespace);
-	inf("%-20s%-15s%-15s", "Node ID", "Objects", "Replication");
+	if (verbose) {
+		ver("%-20s%-15s%-15s", "Node ID", "Objects", "Replication");
+	}
+
 	ns_count_context ns_context = { 0, 0 };
 
 	for (uint32_t i = 0; i < n_node_names; ++i) {
@@ -1189,7 +1149,11 @@ get_object_count(aerospike *as, const char *namespace, const char *set,
 			count = set_context.count;
 		}
 
-		inf("%-20s%-15" PRIu64 "%-15d", (*node_names)[i], count, ns_context.factor);
+		if (verbose) {
+			ver("%-20s%-15" PRIu64 "%-15d", (*node_names)[i], count,
+					ns_context.factor);
+		}
+
 		*obj_count += count;
 	}
 
@@ -1482,9 +1446,6 @@ usage(const char *name)
 	fprintf(stderr, "                      digest: base64 encoded string\n");
 	fprintf(stderr, "                      Examples: 0-1000, 1000-1000, 2222, EjRWeJq83vEjRRI0VniavN7xI0U=\n");
 	fprintf(stderr, "                      Default: 0-4096 (all partitions)\n");
-	fprintf(stderr, "  -m, --machine <path>\n");
-	fprintf(stderr, "                      Output machine-readable status updates to the given path, \n");
-	fprintf(stderr,"                       typically a FIFO.\n");
 
 	fprintf(stderr, "\n\n");
 	fprintf(stderr, "Default configuration files are read from the following files in the given order:\n");
@@ -1580,11 +1541,11 @@ main(int32_t argc, char **argv)
 		{ "partition-list", required_argument, NULL, 'X' },
 		{ "node-list", required_argument, NULL, 'l' },
 		{ "records-per-second", required_argument, NULL, 'L' },
-		{ "machine", required_argument, NULL, 'm' },
 
 		// Removed in 3.0. Their handlers exit with an error that names the
 		// replacement, or for --compact, the reason. The arguments are
 		// optional, so that the error shows without one too.
+		{ "machine", optional_argument, NULL, 'm' },
 		{ "directory", optional_argument, NULL, 'd' },
 		{ "file-limit", optional_argument, NULL, 'F' },
 		{ "nice", optional_argument, NULL, 'N' },
@@ -1595,6 +1556,7 @@ main(int32_t argc, char **argv)
 
 	int32_t res = EXIT_FAILURE;
 
+	log_init();
 	enable_client_log();
 
 	backup_config conf;
@@ -1614,7 +1576,7 @@ main(int32_t argc, char **argv)
 
 	int32_t opt;
 	uint64_t tmp;
-	const char *optstring = "-h:Sp:A:U:P::n:s:d::o:F::rvCB:w:l:m:N::VZL:X:";
+	const char *optstring = "-h:Sp:A:U:P::n:s:d::o:F::rvCB:w:l:m::N::VZL:X:";
 
 	// option string should start with '-' to avoid argv permutation
 	// we need same argv sequence in third check to support space separated optional argument value
@@ -1789,8 +1751,9 @@ main(int32_t argc, char **argv)
 			break;
 
 		case 'm':
-			conf.machine = optarg;
-			break;
+			err("--machine (-m) was removed in asvalidation 3.0. Redirect "
+					"standard error to read the JSON status and summary lines.");
+			goto cleanup1;
 
 		case 'N':
 			err("--nice (-N) was removed in asvalidation 3.0. Limit the scan "
@@ -2067,20 +2030,18 @@ main(int32_t argc, char **argv)
 	signal(SIGINT, sig_hand);
 	signal(SIGTERM, sig_hand);
 
-	inf("Starting validation of %s (namespace: %s, set: %s, bins: %s) to %s",
+	// The banner, the one plain line before the status lines.
+	char banner[1024];
+
+	snprintf(banner, sizeof(banner),
+			"validation of %s (namespace: %s, set: %s, bins: %s) to %s",
 			conf.host, scan.ns, scan.set[0] == 0 ? "[all]" : scan.set,
 			conf.bin_list == NULL ? "[all]" : conf.bin_list,
 			strcmp(conf.output_file, "-") == 0 ? "[stdout]" : conf.output_file);
+	log_raw(banner);
 
 	if (conf.bin_list != NULL && !init_scan_bins(conf.bin_list, &scan)) {
 		err("Error while setting scan bin list");
-		goto cleanup2;
-	}
-
-	FILE *mach_fd = NULL;
-
-	if (conf.machine != NULL && (mach_fd = fopen(conf.machine, "a")) == NULL) {
-		err_code("Error while opening machine-readable file %s", conf.machine);
 		goto cleanup2;
 	}
 
@@ -2120,7 +2081,7 @@ main(int32_t argc, char **argv)
 		}
 
 		if (! as_config_set_user(&as_conf, conf.user, conf.password)) {
-			printf("Invalid password for user name `%s`\n", conf.user);
+			err("Invalid password for user name `%s`", conf.user);
 			goto cleanup2;
 		}
 	}
@@ -2164,7 +2125,10 @@ main(int32_t argc, char **argv)
 		goto cleanup5;
 	}
 
-	inf("Processing %u node(s)", n_node_names);
+	if (verbose) {
+		ver("Processing %u node(s)", n_node_names);
+	}
+
 	atomic_store(&conf.rec_count_total, 0);
 	atomic_store(&conf.byte_count_total, 0);
 	atomic_store(&conf.rec_count_checked, 0);
@@ -2176,11 +2140,25 @@ main(int32_t argc, char **argv)
 		goto cleanup5;
 	}
 
+	// -X scans part of the namespace: expect that share of its records.
+	if (conf.node_list == NULL && conf.filters_v.size > 0) {
+		uint64_t n_partitions = 0;
+
+		for (uint32_t i = 0; i < conf.filters_v.size; i++) {
+			n_partitions += ((as_partition_filter *)
+					as_vector_get(&conf.filters_v, i))->count;
+		}
+
+		rec_count_estimate = rec_count_estimate * n_partitions / MAX_PARTITIONS;
+	}
+
 	conf.rec_count_estimate = conf.max_records != 0 &&
 			rec_count_estimate > conf.max_records ?
 			conf.max_records : rec_count_estimate;
 
-	inf("Namespace contains %" PRIu64 " record(s)", conf.rec_count_estimate);
+	if (verbose) {
+		ver("Expecting %" PRIu64 " record(s)", conf.rec_count_estimate);
+	}
 
 	if (! clean_output_file(conf.output_file, conf.remove_files)) {
 		goto cleanup5;
@@ -2188,10 +2166,11 @@ main(int32_t argc, char **argv)
 
 	pthread_t counter_thread;
 	counter_thread_args counter_args;
+	cf_clock scan_start_ms = cf_getms();
+	char exit_reason[160] = "";
 	counter_args.conf = &conf;
 	counter_args.node_names = node_names;
 	counter_args.n_node_names = n_node_names;
-	counter_args.mach_fd = mach_fd;
 
 	if (verbose) {
 		ver("Creating counter thread");
@@ -2375,8 +2354,9 @@ cleanup9:
 	if (res == EXIT_SUCCESS && conf.fail_on_cdt_depth &&
 			atomic_load(&conf.cdt_depth_over) +
 					atomic_load(&conf.cdt_depth_over_strict) != 0) {
-		inf("Found lists/maps nested deeper than %u levels, exiting with code %d",
-				conf.cdt_max_depth, EXIT_CDT_DEPTH);
+		snprintf(exit_reason, sizeof(exit_reason), "Exiting with code %d: "
+				"lists or maps are nested deeper than %u levels.", EXIT_CDT_DEPTH,
+				conf.cdt_max_depth);
 		res = EXIT_CDT_DEPTH;
 	}
 
@@ -2390,16 +2370,18 @@ cleanup9:
 	}
 
 	if (res == EXIT_SUCCESS && conf.fail_on_vector && n_vector_findings != 0) {
-		inf("Found malformed vectors or vector bytes in lists/maps, exiting "
-				"with code %d", EXIT_VECTOR);
+		snprintf(exit_reason, sizeof(exit_reason), "Exiting with code %d: "
+				"malformed vectors or vector bytes in lists/maps are left.",
+				EXIT_VECTOR);
 		res = EXIT_VECTOR;
 	}
 
 	if (res == EXIT_SUCCESS && conf.fail_on_invalid_keys &&
 			atomic_load(&conf.cdt_list.cf_invalidkey) +
 					atomic_load(&conf.cdt_map.cf_invalidkey) != 0) {
-		inf("Found map keys that Aerospike Database 7.1 and later refuse, "
-				"exiting with code %d", EXIT_INVALID_KEYS);
+		snprintf(exit_reason, sizeof(exit_reason), "Exiting with code %d: "
+				"map keys that Aerospike Database 7.1 and later refuse.",
+				EXIT_INVALID_KEYS);
 		res = EXIT_INVALID_KEYS;
 	}
 
@@ -2424,6 +2406,9 @@ cleanup6:
 		res = EXIT_FAILURE;
 	}
 
+	print_summary(&conf, n_node_names, res != EXIT_FAILURE,
+			cf_getms() - scan_start_ms, exit_reason);
+
 cleanup5:
 	if (node_names != NULL) {
 		cf_free(node_names);
@@ -2435,10 +2420,6 @@ cleanup4:
 	aerospike_destroy(&as);
 
 cleanup3:
-	if (mach_fd != NULL) {
-		fclose(mach_fd);
-	}
-
 cleanup2:
 	if (node_specs != NULL) {
 		cf_free(node_specs);
@@ -2522,7 +2503,6 @@ config_default(backup_config *conf)
 	conf->include_bin_data = false;
 	conf->parallel = 0;
 	conf->max_records = 0;
-	conf->machine = NULL;
 
 	conf->check_map_keys = true;
 	conf->cdt_depth_only = false;

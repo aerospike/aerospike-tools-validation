@@ -267,8 +267,10 @@ write_set(aerospike *as, as_record *rec, fix_value *const *set, uint32_t n,
 		char names[BIN_NAMES_SZ];
 
 		bin_names(set, n, names, sizeof(names));
-		inf("Record %s: server refused the vector fix of %s: %d - %s", dig,
-				names, error->code, error->message);
+		if (verbose) {
+			ver("Record %s: server refused the vector fix of %s: %d - %s", dig,
+					names, error->code, error->message);
+		}
 	}
 
 	as_record_destroy(op_rec);
@@ -357,9 +359,11 @@ done:
 
 	if (status == AEROSPIKE_ERR_RECORD_GENERATION ||
 			status == AEROSPIKE_ERR_RECORD_NOT_FOUND) {
-		ver("Record %s: updated or deleted since it was read, vector or "
-				"language blob fix %s",
-				dig, partly ? "only partly applied" : "not applied");
+		if (verbose) {
+			ver("Record %s: updated or deleted since it was read, vector or "
+					"language blob fix %s", dig,
+					partly ? "only partly applied" : "not applied");
+		}
 	}
 	else {
 		err("Record %s: vector or language blob fix failed%s: %d - %s", dig,
@@ -433,7 +437,7 @@ vector_fix_record(aerospike *as, as_record *rec, as_vector *findings,
 		}
 	}
 
-	if (n_unfixable != 0) {
+	if (n_unfixable != 0 && verbose) {
 		ver("Record %s: %u list/map finding(s) not fixed: vector or language "
 				"blob bytes in an ordered list or a map key, or nested too "
 				"deep, or corrupt", dig, n_unfixable);

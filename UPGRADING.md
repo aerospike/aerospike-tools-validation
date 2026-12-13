@@ -72,11 +72,11 @@ and if it reaches the generation it was read at before the fix writes, it is
 overwritten. The record's TTL is kept, and garbage bytes after a list or map
 are dropped. If the server refuses a list or map for another reason, the write
 is retried without the lists and maps that hold other findings, then with only
-the type-16 bins, and each list or map left is then written on its own. Each
-refusal is logged with the record's digest. Vector bytes in a map key, or
-inside an ordered list, are not changed,
-since that could reorder the map or the list; nor are vector bytes in a list or
-map nested too deep or corrupted. They count under "Fix failed".
+the type-16 bins, and each list or map left is then written on its own. With
+`-v`, each refusal is logged with the record's digest. Vector bytes in a map
+key, or inside an ordered list, are not changed, since that could reorder the
+map or the list; nor are vector bytes in a list or map nested too deep or
+corrupted. They count under "Fix failed".
 
 Recommended procedure:
 

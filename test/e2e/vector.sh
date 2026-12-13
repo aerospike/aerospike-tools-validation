@@ -87,34 +87,48 @@ write_conf() {
 		}' test/e2e/aerospike.conf >"$conf"
 }
 
-# Runs asvalidation with the given options, and sets rc, vector (the VECTOR
-# machine line), depth (the CDT_DEPTH line) and records (the SUMMARY record
-# count).
-validate() {
-	rc=0
-	rm -f "$work/machine"
-	run bin/asvalidation -h "$host" -n test -o "$work/report.ndjson" -r \
-		-m "$work/machine" "$@" >"$work/log" 2>&1 || rc=$?
-	vector=$(grep "^VECTOR:" "$work/machine" | tail -1 || true)
-	depth=$(grep "^CDT_DEPTH:" "$work/machine" | tail -1 || true)
-	records=$(grep "^SUMMARY:" "$work/machine" | tail -1 | cut -d: -f2 || true)
+# The last run's summary line fields, joined with ":": field path...
+field() {
+	python3 test/e2e/summary.py "$work/log" --lenient "$@" 2>/dev/null || true
 }
 
-# The vector summary lines other than the per-rule ones, joined with "|", each
-# as its count, the indent, and its label.
+# Runs asvalidation with the given options, checks that standard output is
+# empty and standard error is the banner and JSON lines, and sets rc, and from
+# the summary line:
+#   vector  vector bins:valid:malformed:list/map bins:fixed:fix failed, the
+#           last two counting both kinds of bin
+#   depth   deepest:rejected by server 8.2+:only via empty lists/maps
+#   records records with findings
+#   lang    language blob bins:list/map bins:fixed:fix failed, likewise
+validate() {
+	rc=0
+	run bin/asvalidation -h "$host" -n test -o "$work/report.ndjson" -r \
+		"$@" >"$work/out" 2>"$work/log" || rc=$?
+	python3 test/e2e/summary.py "$work/log" || fail "standard error with $*"
+	[ ! -s "$work/out" ] || fail "standard output with $* isn't empty"
+	vector=$(field vectors.bins vectors.valid vectors.malformed \
+		vectors.cdt_bins vectors.fixed+vectors.cdt_fixed \
+		vectors.fix_failed+vectors.cdt_fix_failed)
+	depth=$(field depth.deepest depth.rejected_by_server depth.only_via_empty)
+	records=$(field records_with_findings)
+	lang=$(field language_blobs.bins language_blobs.cdt_bins \
+		language_blobs.fixed+language_blobs.cdt_fixed \
+		language_blobs.fix_failed+language_blobs.cdt_fix_failed)
+}
+
+# The summary line's vector counts other than the per-rule ones: mode, bins,
+# valid, malformed, fixed, fix failed, list/map bins, their fixed and fix
+# failed, and list fixes skipped.
 vector_summary() {
-	sed -n '/\] Vector Mode: /,/\] Language Blob Mode: /p' "$work/log" |
-		sed -E 's/^.*\] +//' |
-		grep -E '^(Vector Mode: .*|[0-9]+ +(Vector bins|Valid|Malformed|Fixed|Fix failed|List/Map bins with vector bytes|List fixes skipped for vector findings))$' |
-		paste -sd '|' -
+	field vectors.mode vectors.bins vectors.valid vectors.malformed \
+		vectors.fixed vectors.fix_failed vectors.cdt_bins vectors.cdt_fixed \
+		vectors.cdt_fix_failed vectors.list_fixes_skipped
 }
 
 # What vector_summary should print for the loaded data: want_summary mode
 # fixed fix_failed list_map_fixed list_map_fix_failed [list_fixes_skipped]
 want_summary() {
-	printf 'Vector Mode: %s|%s Vector bins|%s   Valid|%s   Malformed|%s     Fixed|%s     Fix failed|%s List/Map bins with vector bytes|%s   Fixed|%s   Fix failed' \
-		"$1" "$bins" "$valid" "$malformed" "$2" "$3" "$cdt" "$4" "$5"
-	[ -z "${6:-}" ] || printf '|%s List fixes skipped for vector findings' "$6"
+	echo "$1:$bins:$valid:$malformed:$2:$3:$cdt:$4:$5:${6:-0}"
 }
 
 check_summary() {
@@ -126,14 +140,12 @@ check_summary() {
 		fail "$label: summary \"$(vector_summary)\", expected \"$want\""
 }
 
-# The count on each malformed vector line of the summary, in order.
+# The summary line's malformed vector count for each rule, in order.
 rule_counts() {
-	local rule
-
-	for rule in "Short" "Version" "Element type" "No dimensions" \
-			"Too many dimensions" "Size" "Non-finite"; do
-		sed -nE "s/.*\] +([0-9]+)     $rule\$/\1/p" "$work/log"
-	done | tr '\n' ' ' | sed 's/ $//'
+	field "vectors.reasons.Short" "vectors.reasons.Version" \
+		"vectors.reasons.Element type" "vectors.reasons.No dimensions" \
+		"vectors.reasons.Too many dimensions" "vectors.reasons.Size" \
+		"vectors.reasons.Non-finite" | tr ':' ' '
 }
 
 # Checks the report against what the loader expects: check_report label
@@ -144,7 +156,8 @@ check_report() {
 	[ "$keys" = no ] || set -- "$@" --keys
 
 	python3 test/e2e/check_report.py "$work/report.ndjson" \
-		--expect "$work/load.txt" "$@" || fail "$label: report"
+		--expect "$work/load.txt" --summary "$work/log" "$@" ||
+		fail "$label: report"
 }
 
 # check_mode label keys_checked options...
@@ -155,15 +168,15 @@ check_mode() {
 	validate --fail-on-vector "$@"
 	echo "  $label: exit $rc, $vector, $records records"
 	[ "$rc" = 4 ] || fail "$label: exit code $rc, expected 4"
-	[ "$vector" = "VECTOR:$bins:$valid:$malformed:$cdt:0:0" ] ||
-		fail "$label: expected VECTOR:$bins:$valid:$malformed:$cdt:0:0"
+	[ "$vector" = "$bins:$valid:$malformed:$cdt:0:0" ] ||
+		fail "$label: expected $bins:$valid:$malformed:$cdt:0:0"
 	[ "$records" = "$flagged" ] || fail "$label: $records records written, expected $flagged"
 	[ "$(rule_counts)" = "$rules" ] ||
 		fail "$label: malformed vectors by rule $(rule_counts), expected $rules"
 	check_summary "$label" validate 0 0 0 0
 	check_report "$label" "$keys"
 
-	if grep -q "check-map-keys = True" "$work/log"; then
+	if [ "$(field "lists.reasons.Invalid Keys")" != absent ]; then
 		[ "$keys" = yes ] || fail "$label: map keys checked"
 	else
 		[ "$keys" = no ] || fail "$label: map keys not checked"
@@ -186,8 +199,8 @@ fix_leg() {
 	validate --vector-fix --fail-on-vector --include-bin-data "$@"
 	echo "  $label: exit $rc, $vector"
 	[ "$rc" = "$want_rc" ] || fail "$label: exit code $rc, expected $want_rc"
-	[ "$vector" = "VECTOR:$bins:$valid:$malformed:$cdt:$fixed:$unfixable" ] ||
-		fail "$label: expected VECTOR:$bins:$valid:$malformed:$cdt:$fixed:$unfixable"
+	[ "$vector" = "$bins:$valid:$malformed:$cdt:$fixed:$unfixable" ] ||
+		fail "$label: expected $bins:$valid:$malformed:$cdt:$fixed:$unfixable"
 	check_summary "$label" fix "$malformed" 0 "$((cdt - unfixable))" "$unfixable" $skipped
 	check_report "$label" "$keys" --fix --data
 	run bin/test/gen_vector verify -h "$host" -n test ${opts[@]+"${opts[@]}"} --fixed |
@@ -227,26 +240,25 @@ check_lang() {
 	read -r _ lang_bins lang_cdt lang_fixable <<<"$(echo "$load" | grep "^LANG ")"
 
 	validate -s lang
-	lang=$(grep "^LANG_BLOB:" "$work/machine" | tail -1)
 	echo "  language blobs: exit $rc, $lang"
-	[ "$lang" = "LANG_BLOB:$lang_bins:$lang_cdt:0:0" ] ||
-		fail "language blobs: expected LANG_BLOB:$lang_bins:$lang_cdt:0:0"
+	[ "$lang" = "$lang_bins:$lang_cdt:0:0" ] ||
+		fail "language blobs: expected $lang_bins:$lang_cdt:0:0"
 	python3 test/e2e/check_report.py "$work/report.ndjson" --expect "$work/lang.txt" \
-		--keys || fail "language blobs: report"
+		--keys --summary "$work/log" || fail "language blobs: report"
 
+	# The vector-only mode skips them, and the summary leaves them out.
 	validate -s lang --vector-check-only
-	lang=$(grep "^LANG_BLOB:" "$work/machine" | tail -1)
-	[ "$lang" = "LANG_BLOB:0:0:0:0" ] || fail "language blobs, vector only: $lang"
+	[ "$lang" = "absent:absent:absent:absent" ] ||
+		fail "language blobs, vector only: $lang"
 
 	local n_failed=$((lang_bins + lang_cdt - lang_fixable))
 
 	validate -s lang --language-blob-fix --vector-fix --include-bin-data
-	lang=$(grep "^LANG_BLOB:" "$work/machine" | tail -1)
 	echo "  language blob fix: exit $rc, $lang"
-	[ "$lang" = "LANG_BLOB:$lang_bins:$lang_cdt:$lang_fixable:$n_failed" ] ||
-		fail "language blob fix: expected LANG_BLOB:$lang_bins:$lang_cdt:$lang_fixable:$n_failed"
+	[ "$lang" = "$lang_bins:$lang_cdt:$lang_fixable:$n_failed" ] ||
+		fail "language blob fix: expected $lang_bins:$lang_cdt:$lang_fixable:$n_failed"
 	python3 test/e2e/check_report.py "$work/report.ndjson" --expect "$work/lang.txt" \
-		--keys --fix --data || fail "language blob fix: report"
+		--keys --fix --data --summary "$work/log" || fail "language blob fix: report"
 	run bin/test/gen_vector lang-verify -h "$host" -n test ${opts[@]+"${opts[@]}"} --fixed |
 		sed 's/^/  /' || fail "language blobs not fixed as expected"
 }
@@ -333,8 +345,8 @@ test_image() {
 		validate --fail-on-vector -B v,ok
 		echo "  type-16 bins only: exit $rc, $vector"
 		[ "$rc" = 4 ] || fail "type-16 bins only: exit code $rc, expected 4"
-		[ "$vector" = "VECTOR:$bins:$valid:$malformed:0:0:0" ] ||
-			fail "type-16 bins only: expected VECTOR:$bins:$valid:$malformed:0:0:0"
+		[ "$vector" = "$bins:$valid:$malformed:0:0:0" ] ||
+			fail "type-16 bins only: expected $bins:$valid:$malformed:0:0:0"
 	fi
 
 	run bin/test/gen_vector verify -h "$host" -n test ${opts[@]+"${opts[@]}"} --unfixed |
@@ -350,8 +362,8 @@ test_image() {
 	validate --fail-on-vector
 	echo "  after the fix: exit $rc, $vector, $records records"
 	[ "$rc" = "$want_rc" ] || fail "after the fix: exit code $rc, expected $want_rc"
-	[ "$vector" = "VECTOR:$valid:$valid:0:$unfixable:0:0" ] ||
-		fail "after the fix: expected VECTOR:$valid:$valid:0:$unfixable:0:0"
+	[ "$vector" = "$valid:$valid:0:$unfixable:0:0" ] ||
+		fail "after the fix: expected $valid:$valid:0:$unfixable:0:0"
 	[ "$records" = "$unfixable_recs" ] ||
 		fail "after the fix: $records records written, expected $unfixable_recs"
 
@@ -361,8 +373,8 @@ test_image() {
 	validate --vector-fix --max-records 3
 	local checked n_fixed lines reported_fixed
 
-	checked=$(sed -nE 's/.*Checked ([0-9]+) record\(s\)$/\1/p' "$work/log")
-	n_fixed=$(echo "$vector" | cut -d: -f6)
+	checked=$(field records_scanned)
+	n_fixed=$(echo "$vector" | cut -d: -f5)
 	lines=$(wc -l <"$work/report.ndjson" | tr -d ' ')
 	reported_fixed=$(python3 -c 'import json, sys
 print(sum(f.get("fix") == "fixed" for line in open(sys.argv[1])
@@ -399,12 +411,12 @@ print(sum(f.get("fix") == "fixed" for line in open(sys.argv[1])
 	validate --vector-fix --fail-on-vector
 	echo "  fix after gencheck: exit $rc, $vector, $records records"
 	[ "$rc" = 4 ] || fail "fix after gencheck: exit code $rc, expected 4"
-	[ "$vector" = "VECTOR:$valid:$valid:0:$left:0:$left" ] ||
-		fail "fix after gencheck: expected VECTOR:$valid:$valid:0:$left:0:$left"
+	[ "$vector" = "$valid:$valid:0:$left:0:$left" ] ||
+		fail "fix after gencheck: expected $valid:$valid:0:$left:0:$left"
 	[ "$records" = $((unfixable_recs + 1)) ] ||
 		fail "fix after gencheck: $records records written, expected $((unfixable_recs + 1))"
-	grep -qE "\] +$left   Fix failed\$" "$work/log" ||
-		fail "fix after gencheck: no list/map Fix failed line of $left"
+	[ "$(field vectors.cdt_fix_failed)" = "$left" ] ||
+		fail "fix after gencheck: list/map fix failed $(field vectors.cdt_fix_failed), expected $left"
 
 	# A list nested too deep as well: exit code 3 takes precedence over 4 and
 	# 5.

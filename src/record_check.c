@@ -344,6 +344,7 @@ check_cdt_bin(as_bin *bin, backup_config *bc, uint32_t *deepest,
 
 	// A rewrite would carry the invalid key or the damage along.
 	if ((walk_flags & (CDT_WALK_INVALID_KEY | CDT_WALK_CORRUPT)) != 0) {
+		atomic_incr(&st->fix_skipped);
 		set_list_fix(rr, bin, FIX_SKIPPED, walk_corrupt ?
 				"bin is corrupted" : "bin has an invalid map key");
 		return;
@@ -467,6 +468,8 @@ fix_record(aerospike *as, as_record *rec, backup_config *bc, record_state *rs)
 
 		if (rs->too_deep) {
 			atomic_incr(&bc->cdt_fix_skipped_depth);
+			atomic_incr(lf->type == AS_BYTES_LIST ?
+					&bc->cdt_list.fix_skipped : &bc->cdt_map.fix_skipped);
 			set_list_fix(rs->report, lf->bin, FIX_SKIPPED,
 					"record has a bin nested too deep");
 			continue;
@@ -486,6 +489,7 @@ fix_record(aerospike *as, as_record *rec, backup_config *bc, record_state *rs)
 		if (vo == VECTOR_FIX_UNKNOWN || (vo == VECTOR_FIX_LEFT &&
 				(holds_vectors || ! single_bin_fix(lf)))) {
 			atomic_incr(&bc->cdt_fix_skipped_vector);
+			atomic_incr(&bc->cdt_list.fix_skipped);
 			set_list_fix(rs->report, lf->bin, FIX_SKIPPED,
 					vo == VECTOR_FIX_UNKNOWN ?
 					"the record's vector or language blob fix failed" :
