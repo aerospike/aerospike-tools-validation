@@ -158,7 +158,7 @@ E2E_CFLAGS := -std=gnu99 -g -O2 -fno-strict-aliasing -Wall -Wextra \
 		-Wconversion -Wsign-conversion -Wmissing-declarations -D_GNU_SOURCE \
 		-pthread
 
-.PHONY: all clean test e2e
+.PHONY: all clean test e2e bench
 
 all: $(BINS)
 
@@ -256,6 +256,10 @@ $(DIR_TEST_BIN)/test_msgpack_in: $(DIR_TEST)/test_msgpack_in.c \
 	$(CC) $(TEST_CFLAGS) -fno-sanitize=alignment $(TEST_INCLUDES) -o $@ \
 		$(DIR_TEST)/test_msgpack_in.c $(DIR_SRC)/msgpack_in.c $(TEST_LIBRARIES)
 
+$(DIR_TEST_BIN)/bench_load: test/bench/load.c $(DIR_TEST)/test_buf.h | $(DIR_TEST_BIN)
+	$(CC) $(E2E_CFLAGS) $(TEST_INCLUDES) -I$(DIR_TEST) -o $@ test/bench/load.c \
+		$(TEST_LIBRARIES)
+
 $(DIR_TEST_BIN)/gen_cdt: test/e2e/gen_cdt.c test/e2e/ref_walk.c test/e2e/ref_walk.h \
 		| $(DIR_TEST_BIN)
 	$(CC) $(E2E_CFLAGS) $(TEST_INCLUDES) -o $@ test/e2e/gen_cdt.c test/e2e/ref_walk.c \
@@ -275,6 +279,10 @@ $(DIR_TEST_BIN)/gen_vector: $(GEN_VECTOR_SRC) $(DIR_TEST)/test_buf.h $(INCS) \
 e2e: all $(DIR_TEST_BIN)/gen_cdt $(DIR_TEST_BIN)/gen_vector
 	test/e2e/run.sh
 	test/e2e/vector.sh
+
+# Compares this tree's scan speed with a release's: make bench BENCH_ARGS="-b 2.4.0"
+bench: all $(DIR_TEST_BIN)/bench_load
+	test/bench/run.sh $(BENCH_ARGS)
 
 $(BACKUP): $(BACKUP_OBJ) | $(DIR_BIN)
 	$(CC) $(LDFLAGS) -o $(BACKUP) $(BACKUP_OBJ) $(LIBRARIES)

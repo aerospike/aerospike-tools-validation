@@ -437,6 +437,23 @@ feature key. The other servers run from the CE images.
 
     make e2e
 
+To compare this tree's scan speed with a release's (needs Docker and python3):
+
+    make bench BENCH_ARGS="-b 2.4.0"
+
+It builds the release from that git tag, starts Aerospike CE 8.1, and loads
+valid records of six shapes: scalar bins, lists, unordered maps of 50 and 500
+string keys, key-ordered maps of 500, and lists beside maps. It then validates
+each set with the release, with this tree, and with this tree's
+`--cdt-check-depth-only`, five times each, alternating which runs first. It
+prints the median records per second and CPU time per record of each, as a
+Markdown table. `test/bench/run.sh` describes the options.
+
+Records per second are given two ways. One uses the server's run time for each
+scan job, which leaves out each tool's startup and exit. The other uses the
+wall clock. A full run loads about 6.8 million records, about 1.4 GB, and takes
+about 15 minutes.
+
 ### Version
 
 The `VERSION` file at the top of the repository holds the release version, as
