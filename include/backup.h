@@ -42,6 +42,7 @@
                                                     ///  deeper than this.
 #define EXIT_CDT_DEPTH 3                            ///< Exit code for --fail-on-cdt-depth.
 #define EXIT_VECTOR 4                               ///< Exit code for --fail-on-vector.
+#define EXIT_INVALID_KEYS 5                         ///< Exit code for --fail-on-invalid-keys.
 
 // Only used for counters: nothing else is ordered by them, and final values
 // are read after the worker threads are joined.
@@ -120,6 +121,8 @@ typedef struct {
 	bool vector_fix;                    ///< Rewrite what server 8.2.1 refuses as a vector.
 	bool vector_only;                   ///< Only run the vector and depth checks.
 	bool fail_on_vector;                ///< Exit with EXIT_VECTOR on a vector finding.
+	bool fail_on_invalid_keys;          ///< Exit with EXIT_INVALID_KEYS on an Invalid Keys
+	                                    ///  finding.
 
 	vector_stats vector;
 	uint64_t cdt_fix_skipped_vector;    ///< List fixes skipped because the record

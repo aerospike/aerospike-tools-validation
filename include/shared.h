@@ -124,6 +124,7 @@ typedef enum {
 #define VECTOR_FAIL_OPT 3008
 #define INCLUDE_BIN_DATA_OPT 3009
 #define MAX_RECORDS_OPT 3010
+#define INVALID_KEYS_FAIL_OPT 3011
 
 typedef struct {
 	void *conf;                                 ///< The global configuration and stats.

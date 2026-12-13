@@ -1303,6 +1303,14 @@ usage(const char *name)
 	fprintf(stderr, "                      --vector-fix, only those left unfixed count. Exit\n");
 	fprintf(stderr, "                      code %d from --fail-on-cdt-depth takes precedence.\n",
 			EXIT_CDT_DEPTH);
+	fprintf(stderr, " --fail-on-invalid-keys\n");
+	fprintf(stderr, "                      Exit with code %d if any map key is one Aerospike\n",
+			EXIT_INVALID_KEYS);
+	fprintf(stderr, "                      Database 7.1 and later refuse: anything but an\n");
+	fprintf(stderr, "                      integer, a non-empty string or a non-empty blob.\n");
+	fprintf(stderr, "                      Exit codes %d and %d take precedence. Cannot be used\n",
+			EXIT_CDT_DEPTH, EXIT_VECTOR);
+	fprintf(stderr, "                      with --no-cdt-check-map-keys or --vector-check-only.\n");
 
 	fprintf(stderr, "\n");
 	fprintf(stderr, "Configuration File Allowed Options\n");
@@ -1475,6 +1483,7 @@ main(int32_t argc, char **argv)
 		{ "vector-fix", no_argument, NULL, VECTOR_FIX_OPT },
 		{ "vector-check-only", no_argument, NULL, VECTOR_ONLY_OPT },
 		{ "fail-on-vector", no_argument, NULL, VECTOR_FAIL_OPT },
+		{ "fail-on-invalid-keys", no_argument, NULL, INVALID_KEYS_FAIL_OPT },
 
 		// Config options
 		{ "host", required_argument, 0, 'h'},
@@ -1837,6 +1846,10 @@ main(int32_t argc, char **argv)
 			conf.fail_on_vector = true;
 			break;
 
+		case INVALID_KEYS_FAIL_OPT:
+			conf.fail_on_invalid_keys = true;
+			break;
+
 		case INCLUDE_BIN_DATA_OPT:
 			conf.include_bin_data = true;
 			break;
@@ -1909,6 +1922,12 @@ main(int32_t argc, char **argv)
 	// key counts.
 	if (conf.vector_only) {
 		conf.check_map_keys = false;
+	}
+
+	if (conf.fail_on_invalid_keys && ! conf.check_map_keys) {
+		err("Invalid options: --fail-on-invalid-keys needs the map key check, "
+				"which --no-cdt-check-map-keys and --vector-check-only skip.");
+		goto cleanup1;
 	}
 
 	if (conf.node_list != NULL && conf.partition_str != NULL) {
@@ -2288,6 +2307,14 @@ cleanup9:
 		res = EXIT_VECTOR;
 	}
 
+	if (res == EXIT_SUCCESS && conf.fail_on_invalid_keys &&
+			atomic_load(&conf.cdt_list.cf_invalidkey) +
+					atomic_load(&conf.cdt_map.cf_invalidkey) != 0) {
+		inf("Found map keys that Aerospike Database 7.1 and later refuse, "
+				"exiting with code %d", EXIT_INVALID_KEYS);
+		res = EXIT_INVALID_KEYS;
+	}
+
 cleanup8:
 	if (! close_file(&backup_args.shared_fd, &fd_buf)) {
 		err("Error while closing shared output file");
@@ -2407,6 +2434,7 @@ config_default(backup_config *conf)
 	conf->vector_fix = false;
 	conf->vector_only = false;
 	conf->fail_on_vector = false;
+	conf->fail_on_invalid_keys = false;
 
 	memset(&conf->tls, 0, sizeof(as_config_tls));
 }

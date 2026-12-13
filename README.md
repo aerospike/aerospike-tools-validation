@@ -60,6 +60,7 @@ A minimal set of options to run this tool.
 |--vector-fix | Rewrite what server 8.2.1 refuses as a vector: a malformed type-16 bin as a blob with the same bytes, and bytes with subtype 16 in a list or map as subtype 4 (blob). Only those bins are written, with a generation check. Valid vector bins are left alone. Vector bytes in a map key or an ordered list are not changed and count as fix failed.|
 |--vector-check-only | Only run the vector checks, and the depth check that shares their walk. Faster; cannot be combined with `--cdt-check-depth-only` or `--cdt-fix-ordered-list-unique`.|
 |--fail-on-vector | Exit with code 4 if any bin is a malformed vector or a list or map holds vector bytes. With `--vector-fix`, only those left unfixed count. Exit code 3 from `--fail-on-cdt-depth` takes precedence.|
+|--fail-on-invalid-keys | Exit with code 5 if any map key is one Aerospike Database 7.1 and later refuse: anything but an integer, a non-empty string, or a non-empty blob of the generic blob type. Run it before an upgrade to 7.1. Exit codes 3 and 4 take precedence. Cannot be combined with `--no-cdt-check-map-keys` or `--vector-check-only`, which skip the map key check.|
 | -n | Namespace |
 | -o | The findings report file, or `-` for stdout |
 | `-Z` or `--usage` | Get a comprehensive list of options for tool |
@@ -286,7 +287,9 @@ list or map is nested too deep, and 4 with `--fail-on-vector` when any bin is a
 malformed vector or a list or map holds vector bytes. With `--vector-fix`, code
 4 counts only those the fix left behind, so it also catches a fix run whose
 writes fail, such as one by a user without write permission; without
-`--fail-on-vector`, that run exits with code 0. Code 3 takes precedence.
+`--fail-on-vector`, that run exits with code 0. With `--fail-on-invalid-keys`,
+code 5 when any map key is one Aerospike Database 7.1 and later refuse. Code 3
+takes precedence over 4, and 4 over 5.
 
 Other corruption reasons:
 * Has non-storage -- The bin contains an infinite or wildcard element which are not allowed as storage (unfixable).
