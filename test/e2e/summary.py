@@ -159,7 +159,8 @@ def main():
     ap.add_argument("--lenient", action="store_true")
     ap.add_argument("--min-status", type=int, default=0)
     ap.add_argument("fields", nargs="*")
-    args = ap.parse_args()
+    # Before Python 3.12, parse_args() can't take fields after an option.
+    args = ap.parse_intermixed_args()
 
     summary, _, problems = load(args.stderr, args.lenient, args.min_status)
 

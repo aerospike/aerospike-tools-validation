@@ -146,14 +146,8 @@ check_terminal() {
 		depth.rejected_by_server depth.only_via_empty lists.total maps.total) ||
 		fail "terminal: standard error"
 
-	# What the terminal shows: each line without its escape sequences, from
-	# its last carriage return on. The terminal ends lines in \r\n.
-	python3 -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' \
-		$exec_prefix bin/asvalidation -h "$host" -n test -o "$work/report.ndjson" \
-		-r </dev/null 2>&1 | python3 -c 'import sys
-for line in sys.stdin:
-    print(line.rstrip("\r\n").replace("\x1b[K", "").rsplit("\r", 1)[-1])' \
-		>"$work/tty" || true
+	python3 test/e2e/on_tty.py $exec_prefix bin/asvalidation -h "$host" -n test \
+		-o "$work/report.ndjson" -r >"$work/tty" || true
 
 	found=$(sed -nE 's/^Found ([0-9]+) records? with findings on .*/\1/p' "$work/tty")
 	depth=$(sed -nE 's/^Nested deeper than 64 levels: ([0-9]+) rejected by server 8.2\+, ([0-9]+) only via empty lists\/maps.*/\1:\2/p' "$work/tty")
