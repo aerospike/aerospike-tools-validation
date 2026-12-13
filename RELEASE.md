@@ -1,11 +1,26 @@
+## Breaking Changes
+asvalidation 3.0.0 changes its output. Scripts that read the 2.x output file,
+the summary log lines or the `--machine` file need changes, and a few options
+were removed. The checks, the fixes and exit codes 0, 1, 3 and 4 are unchanged.
+See [UPGRADING.md](https://github.com/aerospike/aerospike-tools-validation/blob/3.0.0/UPGRADING.md#upgrading-asvalidation-from-2x-to-30).
+
 ## New Features
-* [TOOLS-4711] - (ASVALIDATION) Find and fix data that server 8.2.1 refuses as a vector: a malformed bin of particle type 16, or bytes with subtype 16 in a list or map. Adds `--vector-fix`, `--vector-check-only` and `--fail-on-vector`. See [UPGRADING.md](https://github.com/aerospike/aerospike-tools-validation/blob/2.4.0/UPGRADING.md).
+* [TOOLS-4716] - (ASVALIDATION) The output file is now a findings report: one JSON line for each record with a finding, naming the record, each affected bin, its findings, and in a fix run each fix's result. It replaces the record dump, which held whole records and couldn't be restored. `--include-bin-data` adds each affected bin's stored bytes.
+* [TOOLS-4727] - (ASVALIDATION) On a terminal, a progress bar shows the records checked, the rate and the time left, and the summary is a set of tables. When standard error is redirected, asvalidation writes a JSON status line about once a second and one JSON summary line at the end. Standard output carries only the report, with `-o -`.
+* [TOOLS-3117] - (ASVALIDATION) Add `--max-records` and the `max-records` config key, to check about N records, in a validation or a fix run, with or without `--partition-list` or `--node-list`.
+* [TOOLS-4736] - (ASVALIDATION) Find language-specific blobs: bins of particle types 7 to 12, which old Java, C#, Python, Ruby, PHP and Erlang clients serialized, and lists and maps that hold them. Add `--language-blob-fix`, which rewrites them as blobs with the same bytes.
+* [TOOLS-4737] - (ASVALIDATION) Add `--fail-on-invalid-keys`, which exits with code 5 when a map key is one that Aerospike Database 7.1 and later refuse.
 
 ## Improvements
-* [TOOLS-3672] - (ASVALIDATION) Build with C client 7.6.2.
-* [TOOLS-3877] - (ASVALIDATION) The packages are now named `aerospike-asvalidation` and replace `asvalidation`: `dnf upgrade` swaps them, and with apt run `apt install aerospike-asvalidation` once. They are built and released with GitHub Actions and JFrog.
+* [TOOLS-3117] - (ASVALIDATION) Scan by partition, in `--parallel` ranges, so `--max-records` caps the whole run and `--prefer-racks` applies. `--node-list` still scans node by node. `--records-per-second` is divided among the scans running at once.
+* [TOOLS-4740] - (ASVALIDATION) Find duplicate map keys by sorting the keys. Scans of unordered maps of 50 to 500 keys are 5 to 50 times faster.
+* [TOOLS-4728] - (ASVALIDATION) Accept `--prefer-racks`, `--tls-name` and `--tls-log-session-info`, and their config keys, which the documentation listed but 2.4.0 rejected.
+* [TOOLS-4739] - (ASVALIDATION) Remove the options left over from asbackup: `-d`/`--directory`, `-F`/`--file-limit` and `-N`/`--nice`, and the `directory`, `file-limit`, `bandwidth` and `no-bins` config keys. `no-bins` made a run check nothing. Each now exits with code 1 and names its replacement.
+* [TOOLS-4716] - (ASVALIDATION) Remove `-C`/`--compact` and the `compact` config key, since the report holds no bin values.
+* [TOOLS-4727] - (ASVALIDATION) Remove `-m`/`--machine` and the `machine` config key. Redirect standard error to read the JSON status and summary lines.
+* [TOOLS-4738] - (ASVALIDATION) Test against Aerospike Database 5.7, 7.0, 7.2, 8.0, 8.1, 8.2.0 and 8.2.1, and add `make bench`, which compares the scan speed with a release.
 
 ## Bug Fixes
-* [TOOLS-4711] - (ASVALIDATION) Write HLL bins (label `Y`) and boolean bins (label `Z`, then `T` or `F`) to the output file, as asbackup does. A flagged record holding one stopped the scan.
-* [TOOLS-4711] - (ASVALIDATION) Exit with code 1 when a node scan fails or stops early. The run exited 0, with counts from part of the data.
-* [TOOLS-4711] - (ASVALIDATION) Fix a double free after each order fix by `--cdt-fix-ordered-list-unique`.
+* [TOOLS-4744] - (ASVALIDATION) A list or map bin holding a corrupt extension-type element or key could crash the scan. A list or map bin whose header is cut short is now reported as Corrupted; it was skipped.
+* [TOOLS-4741] - (ASVALIDATION) A list or map whose header claims more elements than its bytes can hold is now reported as Corrupted. A map count of 2^31 or more wrapped, and the map was checked against the wrong number of elements.
+* [TOOLS-4742] - (ASVALIDATION) Don't read one byte past the end of a list or map bin that ends in an empty string or blob.

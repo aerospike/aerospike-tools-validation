@@ -238,6 +238,9 @@ Default configuration files are read from the following files in the given order
 
 ## Output
 
+Moving scripts from asvalidation 2.x? [UPGRADING.md](UPGRADING.md#upgrading-asvalidation-from-2x-to-30)
+maps the 2.x output and options to these.
+
 Standard output carries only the findings report, and only with `-o -`.
 Progress and the summary go to standard error, which starts with a banner line
 naming what the run checks and where the report goes. On a terminal, a
