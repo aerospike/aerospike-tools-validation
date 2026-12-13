@@ -721,7 +721,8 @@ jobs:
   # platform on a native runner, pushes by digest, stitches one manifest list,
   # publishes the docker build-info and attests the index. At least v4.1.0,
   # for gh-context-artifacts-json, which puts the signed .deb inside the build
-  # context.
+  # context. Not v5.x yet: it pulls moby/buildkit from database-docker-virtual
+  # in JFrog, which this repo's OIDC grant can't read (manifest unknown).
   docker-build:
     name: Docker build & publish
     needs: [get-version, organize-signed-artifacts, docker-verify]
@@ -730,7 +731,7 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-    uses: aerospike/shared-workflows/.github/workflows/reusable_docker-build-deploy.yaml@v5.2.0
+    uses: aerospike/shared-workflows/.github/workflows/reusable_docker-build-deploy.yaml@v4.1.0
     with:
       # RELEASE, not BUILD_VERSION: rcN belongs in the package iteration,
       # never in an image tag.
