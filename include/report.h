@@ -30,6 +30,8 @@
 #include <stdint.h>
 
 #include <aerospike/as_bin.h>
+
+#include <textbuf.h>
 #include <aerospike/as_record.h>
 #include <aerospike/as_status.h>
 
@@ -106,11 +108,7 @@ typedef struct record_report_s {
 } record_report;
 
 // A report line, built before it's written.
-typedef struct report_line_s {
-	char *buf;
-	size_t len;
-	size_t cap;
-} report_line;
+typedef textbuf report_line;
 
 
 //==========================================================

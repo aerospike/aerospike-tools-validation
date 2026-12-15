@@ -20,6 +20,7 @@
 //
 
 #include <report.h>
+#include <scan_plan.h>
 
 #include <inttypes.h>
 #include <math.h>
@@ -43,7 +44,6 @@
 // Typedefs & constants.
 //
 
-#define N_PARTITIONS 4096
 
 
 //==========================================================
@@ -87,63 +87,6 @@ checked_realloc(void *p, size_t sz)
 	}
 
 	return q;
-}
-
-static void
-line_reserve(report_line *line, size_t n)
-{
-	if (line->len + n <= line->cap) {
-		return;
-	}
-
-	size_t cap = line->cap == 0 ? 512 : line->cap;
-
-	while (cap < line->len + n) {
-		cap *= 2;
-	}
-
-	line->buf = checked_realloc(line->buf, cap);
-	line->cap = cap;
-}
-
-static void
-line_append(report_line *line, const char *s, size_t n)
-{
-	line_reserve(line, n);
-	memcpy(line->buf + line->len, s, n);
-	line->len += n;
-}
-
-static void
-line_str(report_line *line, const char *s)
-{
-	line_append(line, s, strlen(s));
-}
-
-static void __attribute__ ((format (printf, 2, 3)))
-line_printf(report_line *line, const char *format, ...)
-{
-	char tmp[64];
-	va_list args;
-
-	va_start(args, format);
-	int n = vsnprintf(tmp, sizeof(tmp), format, args);
-	va_end(args);
-
-	if (n < 0) {
-		return;
-	}
-
-	if ((size_t)n < sizeof(tmp)) {
-		line_append(line, tmp, (size_t)n);
-		return;
-	}
-
-	line_reserve(line, (size_t)n + 1);
-	va_start(args, format);
-	vsnprintf(line->buf + line->len, (size_t)n + 1, format, args);
-	va_end(args);
-	line->len += (size_t)n;
 }
 
 // The length of the well-formed UTF-8 sequence at s, or 0 if there is none.
@@ -193,7 +136,7 @@ line_json_str(report_line *line, const char *s, size_t n)
 	const uint8_t *p = (const uint8_t *)s;
 	const uint8_t *end = p + n;
 
-	line_append(line, "\"", 1);
+	textbuf_append(line, "\"", 1);
 
 	while (p < end) {
 		uint8_t c = *p;
@@ -202,11 +145,11 @@ line_json_str(report_line *line, const char *s, size_t n)
 			size_t len = utf8_len(p, (size_t)(end - p));
 
 			if (len == 0) {
-				line_str(line, "\\ufffd");
+				textbuf_str(line, "\\ufffd");
 				p++;
 			}
 			else {
-				line_append(line, (const char *)p, len);
+				textbuf_append(line, (const char *)p, len);
 				p += len;
 			}
 
@@ -215,32 +158,32 @@ line_json_str(report_line *line, const char *s, size_t n)
 
 		switch (c) {
 		case '"':
-			line_str(line, "\\\"");
+			textbuf_str(line, "\\\"");
 			break;
 		case '\\':
-			line_str(line, "\\\\");
+			textbuf_str(line, "\\\\");
 			break;
 		case '\b':
-			line_str(line, "\\b");
+			textbuf_str(line, "\\b");
 			break;
 		case '\f':
-			line_str(line, "\\f");
+			textbuf_str(line, "\\f");
 			break;
 		case '\n':
-			line_str(line, "\\n");
+			textbuf_str(line, "\\n");
 			break;
 		case '\r':
-			line_str(line, "\\r");
+			textbuf_str(line, "\\r");
 			break;
 		case '\t':
-			line_str(line, "\\t");
+			textbuf_str(line, "\\t");
 			break;
 		default:
 			if (c < 0x20) {
-				line_printf(line, "\\u%04x", c);
+				textbuf_printf(line, "\\u%04x", c);
 			}
 			else {
-				line_append(line, (const char *)p, 1);
+				textbuf_append(line, (const char *)p, 1);
 			}
 			break;
 		}
@@ -248,7 +191,7 @@ line_json_str(report_line *line, const char *s, size_t n)
 		p++;
 	}
 
-	line_append(line, "\"", 1);
+	textbuf_append(line, "\"", 1);
 }
 
 // Base64, RFC 4648 standard alphabet with padding, in quotes.
@@ -257,15 +200,15 @@ line_b64(report_line *line, const uint8_t *data, uint32_t sz)
 {
 	uint32_t enc_sz = cf_b64_encoded_len(sz);
 
-	line_append(line, "\"", 1);
-	line_reserve(line, enc_sz);
+	textbuf_append(line, "\"", 1);
+
+	char *dst = textbuf_extend(line, enc_sz);
 
 	if (sz != 0) {
-		cf_b64_encode(data, sz, line->buf + line->len);
+		cf_b64_encode(data, sz, dst);
 	}
 
-	line->len += enc_sz;
-	line_append(line, "\"", 1);
+	textbuf_append(line, "\"", 1);
 }
 
 static const char *
@@ -295,37 +238,37 @@ line_user_key(report_line *line, const as_record *rec)
 
 	switch (as_val_type(v)) {
 	case AS_INTEGER:
-		line_printf(line, ",\"user_key\":{\"type\":\"integer\",\"value\":%" PRId64 "}",
+		textbuf_printf(line, ",\"user_key\":{\"type\":\"integer\",\"value\":%" PRId64 "}",
 				as_integer_get((const as_integer *)v));
 		break;
 	case AS_DOUBLE: {
 		double d = as_double_get((const as_double *)v);
 
-		line_str(line, ",\"user_key\":{\"type\":\"float\",\"value\":");
+		textbuf_str(line, ",\"user_key\":{\"type\":\"float\",\"value\":");
 
 		// JSON has no infinity or NaN.
 		if (isfinite(d)) {
-			line_printf(line, "%.17g}", d);
+			textbuf_printf(line, "%.17g}", d);
 		}
 		else {
-			line_str(line, "null}");
+			textbuf_str(line, "null}");
 		}
 		break;
 	}
 	case AS_STRING: {
 		const as_string *s = (const as_string *)v;
 
-		line_str(line, ",\"user_key\":{\"type\":\"string\",\"value\":");
+		textbuf_str(line, ",\"user_key\":{\"type\":\"string\",\"value\":");
 		line_json_str(line, s->value, as_string_len((as_string *)s));
-		line_str(line, "}");
+		textbuf_str(line, "}");
 		break;
 	}
 	case AS_BYTES: {
 		const as_bytes *b = (const as_bytes *)v;
 
-		line_str(line, ",\"user_key\":{\"type\":\"bytes\",\"value\":");
+		textbuf_str(line, ",\"user_key\":{\"type\":\"bytes\",\"value\":");
 		line_b64(line, b->value, b->size);
-		line_str(line, "}");
+		textbuf_str(line, "}");
 		break;
 	}
 	default:
@@ -483,33 +426,33 @@ report_format(report_line *line, const as_record *rec,
 {
 	const uint8_t *digest = rec->key.digest.value;
 
-	line_printf(line, "{\"version\":%d,\"detected_at\":", REPORT_VERSION);
+	textbuf_printf(line, "{\"version\":%d,\"detected_at\":", REPORT_VERSION);
 	line_json_str(line, detected_at, strlen(detected_at));
-	line_str(line, ",\"namespace\":");
+	textbuf_str(line, ",\"namespace\":");
 	line_json_str(line, rec->key.ns, strlen(rec->key.ns));
 
 	if (rec->key.set[0] != 0) {
-		line_str(line, ",\"set\":");
+		textbuf_str(line, ",\"set\":");
 		line_json_str(line, rec->key.set, strlen(rec->key.set));
 	}
 
-	line_printf(line, ",\"partition\":%u,\"digest\":\"",
+	textbuf_printf(line, ",\"partition\":%u,\"digest\":\"",
 			as_partition_getid(digest, N_PARTITIONS));
 
 	for (uint32_t i = 0; i < AS_DIGEST_VALUE_SIZE; i++) {
-		line_printf(line, "%02x", digest[i]);
+		textbuf_printf(line, "%02x", digest[i]);
 	}
 
-	line_str(line, "\"");
+	textbuf_str(line, "\"");
 	line_user_key(line, rec);
-	line_printf(line, ",\"generation\":%u,\"bins\":[", rr->gen);
+	textbuf_printf(line, ",\"generation\":%u,\"bins\":[", rr->gen);
 
 	for (uint32_t i = 0; i < rr->n_bins; i++) {
 		const bin_report *br = &rr->bins[i];
 
-		line_str(line, i == 0 ? "{\"name\":" : ",{\"name\":");
+		textbuf_str(line, i == 0 ? "{\"name\":" : ",{\"name\":");
 		line_json_str(line, br->bin->name, strlen(br->bin->name));
-		line_printf(line, ",\"type\":\"%s\",\"particle_type\":%u,\"size\":%u,"
+		textbuf_printf(line, ",\"type\":\"%s\",\"particle_type\":%u,\"size\":%u,"
 				"\"findings\":[", type_str(br->particle_type), br->particle_type,
 				br->size);
 
@@ -519,42 +462,38 @@ report_format(report_line *line, const as_record *rec,
 
 			const char *s = report_label(f, label, sizeof(label));
 
-			line_str(line, j == 0 ? "{\"label\":" : ",{\"label\":");
+			textbuf_str(line, j == 0 ? "{\"label\":" : ",{\"label\":");
 			line_json_str(line, s, strlen(s));
-			line_str(line, f->fixable ? ",\"fixable\":true" : ",\"fixable\":false");
+			textbuf_str(line, f->fixable ? ",\"fixable\":true" : ",\"fixable\":false");
 
 			if (f->fix != FIX_NONE) {
-				line_printf(line, ",\"fix\":\"%s\"", FIXES[f->fix]);
+				textbuf_printf(line, ",\"fix\":\"%s\"", FIXES[f->fix]);
 
 				if (f->fix != FIX_FIXED) {
-					line_str(line, ",\"reason\":");
+					textbuf_str(line, ",\"reason\":");
 					line_json_str(line, f->reason, strlen(f->reason));
 				}
 			}
 
-			line_str(line, "}");
+			textbuf_str(line, "}");
 		}
 
-		line_str(line, "]");
+		textbuf_str(line, "]");
 
 		if (include_data) {
-			line_str(line, ",\"data\":");
+			textbuf_str(line, ",\"data\":");
 			line_b64(line, br->data, br->data != NULL ? br->size : 0);
 		}
 
-		line_str(line, "}");
+		textbuf_str(line, "}");
 	}
 
-	line_str(line, "]}\n");
-
-	// A NUL after the line, not counted in its length.
-	line_reserve(line, 1);
-	line->buf[line->len] = 0;
+	// The buffer keeps a NUL after the line, not counted in its length.
+	textbuf_str(line, "]}\n");
 }
 
 void
 report_line_free(report_line *line)
 {
-	free(line->buf);
-	*line = (report_line){ 0 };
+	textbuf_free(line);
 }

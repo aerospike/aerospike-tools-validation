@@ -257,10 +257,10 @@ check_record(per_node_context *pnc, as_record *rec)
 
 	// With a concurrent partition scan, the client's node threads share pnc.
 	atomic_incr(&pnc->rec_count_node);
-	atomic_incr(&pnc->conf->rec_count_total);
+	atomic_incr(&pnc->conf->rec_count_reported);
 
 	atomic_add(&pnc->byte_count_node, bytes);
-	atomic_add(&pnc->conf->byte_count_total, bytes);
+	atomic_add(&pnc->conf->report_bytes, bytes);
 
 	return true;
 }
@@ -562,8 +562,8 @@ current_progress(const backup_config *conf, uint64_t rate)
 		.scanned = atomic_load(&conf->rec_count_checked),
 		.total = conf->rec_count_estimate,
 		.rate = rate,
-		.with_findings = atomic_load(&conf->rec_count_total),
-		.output_bytes = atomic_load(&conf->byte_count_total)
+		.with_findings = atomic_load(&conf->rec_count_reported),
+		.output_bytes = atomic_load(&conf->report_bytes)
 	};
 }
 
@@ -783,10 +783,10 @@ parse_partition_range(char *str, as_partition_filter *range)
 		*p++ = 0;
 	}
 
-	if (better_atoi(str, &begin) && begin < MAX_PARTITIONS) {
+	if (better_atoi(str, &begin) && begin < N_PARTITIONS) {
 		if (p != NULL) {
 			rv = better_atoi(p, &count) && count >= 1 &&
-					count <= MAX_PARTITIONS - begin;
+					count <= N_PARTITIONS - begin;
 		}
 		else {
 			rv = true;
@@ -830,7 +830,7 @@ parse_digest(const char* str, as_partition_filter* filter)
 
 	// Only for sorting the filters and checking them for overlap: the client
 	// computes the partition from the digest itself.
-	partition_id = as_partition_getid(bytes, MAX_PARTITIONS);
+	partition_id = as_partition_getid(bytes, N_PARTITIONS);
 	as_partition_filter_set_id(filter, partition_id);
 	memcpy(filter->digest.value, bytes, size);
 	filter->digest.init = true;
@@ -2296,6 +2296,13 @@ main(int32_t argc, char **argv)
 	memcpy(&as_conf.tls, &conf.tls, sizeof(as_config_tls));
 	memset(&conf.tls, 0, sizeof(conf.tls));
 
+	if (verbose) {
+		ver("TLS: %s, session info %s, CRL check %s", as_conf.tls.enable ?
+				"enabled" : "disabled", as_conf.tls.log_session_info ?
+				"logged" : "not logged", as_conf.tls.crl_check_all ? "all" :
+				as_conf.tls.crl_check ? "leaf" : "off");
+	}
+
 	aerospike as;
 	aerospike_init(&as, &as_conf);
 	conf.as = &as;
@@ -2326,8 +2333,8 @@ main(int32_t argc, char **argv)
 		ver("Processing %u node(s)", n_node_names);
 	}
 
-	atomic_store(&conf.rec_count_total, 0);
-	atomic_store(&conf.byte_count_total, 0);
+	atomic_store(&conf.rec_count_reported, 0);
+	atomic_store(&conf.report_bytes, 0);
 	atomic_store(&conf.rec_count_checked, 0);
 	uint64_t rec_count_estimate;
 
@@ -2349,7 +2356,7 @@ main(int32_t argc, char **argv)
 					as_vector_get(&conf.filters_v, i))->count;
 		}
 
-		rec_count_estimate = rec_count_estimate * n_partitions / MAX_PARTITIONS;
+		rec_count_estimate = rec_count_estimate * n_partitions / N_PARTITIONS;
 	}
 
 	conf.rec_count_estimate = conf.max_records != 0 &&
@@ -2389,7 +2396,7 @@ main(int32_t argc, char **argv)
 	bool by_node = conf.node_list != NULL;
 	as_vector *filters = &conf.filters_v;
 	uint32_t first = 0;
-	uint32_t count = SCAN_PLAN_N_PARTITIONS;
+	uint32_t count = N_PARTITIONS;
 	bool recheck = conf.recheck_file != NULL;
 	bool split = ! by_node && ! recheck && filters->size == 0;
 

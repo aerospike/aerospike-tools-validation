@@ -340,6 +340,17 @@ write_conf "$conf" "[cluster]\ntls-name = \"dflt\"\ntls-log-session-info = true\
 expect 1 "^validation of .* to $out" --only-config-file "$conf" \
 	"${base[@]}" -o "$out"
 
+# They reach the client config: -v logs the TLS settings the run will use.
+expect 1 "TLS: disabled, session info not logged, CRL check off" "${cli[@]}" -v
+expect 1 "TLS: enabled, session info logged, CRL check all" "${cli[@]}" -v \
+	--tls-enable --tls-log-session-info --tls-crl-checkall
+expect 1 "TLS: enabled, session info not logged, CRL check leaf" "${cli[@]}" -v \
+	--tls-enable --tls-crl-check
+
+write_conf "$conf" "[cluster]\ntls-enable = true\ntls-log-session-info = true\n"
+expect 1 "TLS: enabled, session info logged, CRL check off" --only-config-file \
+	"$conf" "${base[@]}" -o "$out" -v
+
 write_conf "$conf" "[asvalidation]\noutput-file = \"$out\"\nrecords-per-second = 100\ninclude-bin-data = true\nmax-records = 3000000000\nparallel = 8\n"
 expect 1 "^validation of .* to $out" --only-config-file "$conf" "${base[@]}"
 
