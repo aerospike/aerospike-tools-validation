@@ -403,15 +403,28 @@ vector_fix_record(aerospike *as, as_record *rec, as_vector *findings,
 	cf_free(vals);
 
 	// Each kind of each finding the run fixes counts once, as fixed or
-	// failed, under its kind's counters.
+	// failed, under its kind's counters: [0] for a bin of that kind, [1] for
+	// a list or map that holds it.
+	const struct {
+		uint32_t kind;
+		uint64_t *fixed[2];
+		uint64_t *failed[2];
+	} kinds[] = {
+		{ CDT_WALK_VECTOR, { &vst->fixed, &vst->cdt_fixed },
+				{ &vst->fix_failed, &vst->cdt_fix_failed } },
+		{ CDT_WALK_LANG, { &lst->fixed, &lst->cdt_fixed },
+				{ &lst->fix_failed, &lst->cdt_fix_failed } }
+	};
 	bool vector_left = false;
 
 	for (uint32_t i = 0; i < findings->size; i++) {
 		const vector_finding *f = as_vector_get(findings, i);
-		bool cdt = is_cdt_type(as_bytes_get_type((as_bytes *)f->bin->valuep));
+		as_bytes_type type = as_bytes_get_type((as_bytes *)f->bin->valuep);
+		uint32_t cdt = is_cdt_type(type) ? 1 : 0;
 
-		for (uint32_t kind = CDT_WALK_VECTOR; kind != 0;
-				kind = kind == CDT_WALK_VECTOR ? CDT_WALK_LANG : 0) {
+		for (uint32_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); k++) {
+			uint32_t kind = kinds[k].kind;
+
 			if ((f->kinds & kind) == 0) {
 				continue;
 			}
@@ -422,18 +435,9 @@ vector_fix_record(aerospike *as, as_record *rec, as_vector *findings,
 				vector_left = vector_left || ! fixed;
 			}
 
-			if ((enabled & kind) == 0) {
-				continue;
+			if ((enabled & kind) != 0) {
+				stat_add(fixed ? kinds[k].fixed[cdt] : kinds[k].failed[cdt], 1);
 			}
-
-			uint64_t *done = kind == CDT_WALK_VECTOR ?
-					(cdt ? &vst->cdt_fixed : &vst->fixed) :
-					(cdt ? &lst->cdt_fixed : &lst->fixed);
-			uint64_t *failed = kind == CDT_WALK_VECTOR ?
-					(cdt ? &vst->cdt_fix_failed : &vst->fix_failed) :
-					(cdt ? &lst->cdt_fix_failed : &lst->fix_failed);
-
-			stat_add(fixed ? done : failed, 1);
 		}
 	}
 

@@ -27,6 +27,7 @@
 #include <string.h>
 
 #include <lang_blob.h>
+#include <textbuf.h>
 #include <utils.h>
 #include <vector_check.h>
 
@@ -34,12 +35,6 @@
 //==========================================================
 // Typedefs & constants.
 //
-
-typedef struct strbuf_s {
-	char *buf;
-	size_t len;
-	size_t cap;
-} strbuf;
 
 // The widest table: the CDT one.
 #define MAX_COLS 13
@@ -59,13 +54,11 @@ typedef struct table_s {
 // Forward declarations.
 //
 
-static void sb_printf(strbuf *sb, const char *format, ...)
-		__attribute__ ((format (printf, 2, 3)));
 static void fit(char *line, size_t max_len);
 static const char *plural(uint64_t n, const char *one, const char *many);
-static void cdt_table(strbuf *sb, const run_summary *s);
-static void vector_section(strbuf *sb, const run_summary *s);
-static void lang_section(strbuf *sb, const run_summary *s);
+static void cdt_table(textbuf *sb, const run_summary *s);
+static void vector_section(textbuf *sb, const run_summary *s);
+static void lang_section(textbuf *sb, const run_summary *s);
 
 
 //==========================================================
@@ -82,9 +75,9 @@ summary_init(run_summary *s, const backup_config *conf, uint32_t node_count)
 		.check_map_keys = conf->check_map_keys,
 		.lang_checked = ! conf->cdt_depth_only && ! conf->vector_only,
 		.records_scanned = conf->rec_count_checked,
-		.records_with_findings = conf->rec_count_total,
+		.records_with_findings = conf->rec_count_reported,
 		.node_count = node_count,
-		.output_bytes = conf->byte_count_total,
+		.output_bytes = conf->report_bytes,
 		.lists = conf->cdt_list,
 		.maps = conf->cdt_map,
 		.max_depth = conf->cdt_max_depth,
@@ -217,11 +210,11 @@ progress_bar(char *out, size_t out_sz, const progress *p, uint32_t cols)
 char *
 summary_json(const run_summary *s, const char *ts)
 {
-	strbuf sb = { 0 };
+	textbuf sb = { 0 };
 	const cdt_stats *cdts[] = { &s->lists, &s->maps };
 	const char *cdt_names[] = { "lists", "maps" };
 
-	sb_printf(&sb, "{\"version\":%d,\"type\":\"summary\",\"ts\":\"%s\","
+	textbuf_printf(&sb, "{\"version\":%d,\"type\":\"summary\",\"ts\":\"%s\","
 			"\"mode\":\"%s\",\"records_scanned\":%" PRIu64 ","
 			"\"records_with_findings\":%" PRIu64 ",\"node_count\":%u,"
 			"\"output_bytes\":%" PRIu64, STATUS_VERSION, ts,
@@ -232,7 +225,7 @@ summary_json(const run_summary *s, const char *ts)
 	for (uint32_t i = 0; i < 2; i++) {
 		const cdt_stats *st = cdts[i];
 
-		sb_printf(&sb, ",\"%s\":{\"total\":%" PRIu64 ",\"unfixable\":%" PRIu64
+		textbuf_printf(&sb, ",\"%s\":{\"total\":%" PRIu64 ",\"unfixable\":%" PRIu64
 				",\"need_fix\":%" PRIu64 ",\"fixed\":%" PRIu64 ",\"fix_failed\":%"
 				PRIu64 ",\"fix_skipped\":%" PRIu64 ",\"reasons\":{\"Order\":%"
 				PRIu64 ",\"Padding\":%" PRIu64, cdt_names[i], st->count,
@@ -241,36 +234,36 @@ summary_json(const run_summary *s, const char *ts)
 
 		// Only maps have duplicate keys.
 		if (st == &s->maps) {
-			sb_printf(&sb, ",\"Has duplicate keys\":%" PRIu64, st->cf_dupkey);
+			textbuf_printf(&sb, ",\"Has duplicate keys\":%" PRIu64, st->cf_dupkey);
 		}
 
-		sb_printf(&sb, ",\"Has non-storage\":%" PRIu64, st->cf_nonstorage);
+		textbuf_printf(&sb, ",\"Has non-storage\":%" PRIu64, st->cf_nonstorage);
 
 		if (s->check_map_keys) {
-			sb_printf(&sb, ",\"Invalid Keys\":%" PRIu64, st->cf_invalidkey);
+			textbuf_printf(&sb, ",\"Invalid Keys\":%" PRIu64, st->cf_invalidkey);
 		}
 
-		sb_printf(&sb, ",\"Corrupted\":%" PRIu64 "}}", st->cf_corrupt);
+		textbuf_printf(&sb, ",\"Corrupted\":%" PRIu64 "}}", st->cf_corrupt);
 	}
 
-	sb_printf(&sb, ",\"depth\":{\"rejected_by_server\":%" PRIu64
+	textbuf_printf(&sb, ",\"depth\":{\"rejected_by_server\":%" PRIu64
 			",\"only_via_empty\":%" PRIu64 ",\"deepest\":%u,\"fix_skipped\":%"
 			PRIu64 "}", s->depth_over, s->depth_over_strict, s->deepest,
 			s->depth_fix_skipped);
 
 	const vector_stats *vs = &s->vectors;
 
-	sb_printf(&sb, ",\"vectors\":{\"mode\":\"%s\",\"bins\":%" PRIu64
+	textbuf_printf(&sb, ",\"vectors\":{\"mode\":\"%s\",\"bins\":%" PRIu64
 			",\"valid\":%" PRIu64 ",\"malformed\":%" PRIu64 ",\"reasons\":{",
 			s->vector_fix ? "fix" : "validate", vs->bins,
 			vs->results[VECTOR_OK], vector_stats_malformed(vs));
 
 	for (int r = VECTOR_OK + 1; r < VECTOR_N_RESULTS; r++) {
-		sb_printf(&sb, "%s\"%s\":%" PRIu64, r == VECTOR_OK + 1 ? "" : ",",
+		textbuf_printf(&sb, "%s\"%s\":%" PRIu64, r == VECTOR_OK + 1 ? "" : ",",
 				vector_result_str((vector_result)r), vs->results[r]);
 	}
 
-	sb_printf(&sb, "},\"fixed\":%" PRIu64 ",\"fix_failed\":%" PRIu64
+	textbuf_printf(&sb, "},\"fixed\":%" PRIu64 ",\"fix_failed\":%" PRIu64
 			",\"cdt_bins\":%" PRIu64 ",\"cdt_fixed\":%" PRIu64
 			",\"cdt_fix_failed\":%" PRIu64 ",\"list_fixes_skipped\":%" PRIu64 "}",
 			vs->fixed, vs->fix_failed, vs->cdt_bins, vs->cdt_fixed,
@@ -279,27 +272,27 @@ summary_json(const run_summary *s, const char *ts)
 	if (s->lang_checked) {
 		const lang_stats *ls = &s->langs;
 
-		sb_printf(&sb, ",\"language_blobs\":{\"mode\":\"%s\",\"bins\":%" PRIu64
+		textbuf_printf(&sb, ",\"language_blobs\":{\"mode\":\"%s\",\"bins\":%" PRIu64
 				",\"reasons\":{", s->lang_fix ? "fix" : "validate", ls->bins);
 
 		for (int l = 0; l < N_LANGS; l++) {
-			sb_printf(&sb, "%s\"%s\":%" PRIu64, l == 0 ? "" : ",",
+			textbuf_printf(&sb, "%s\"%s\":%" PRIu64, l == 0 ? "" : ",",
 					lang_blob_str((lang_blob)l), ls->results[l]);
 		}
 
-		sb_printf(&sb, "},\"fixed\":%" PRIu64 ",\"fix_failed\":%" PRIu64
+		textbuf_printf(&sb, "},\"fixed\":%" PRIu64 ",\"fix_failed\":%" PRIu64
 				",\"cdt_bins\":%" PRIu64 ",\"cdt_fixed\":%" PRIu64
 				",\"cdt_fix_failed\":%" PRIu64 "}", ls->fixed, ls->fix_failed,
 				ls->cdt_bins, ls->cdt_fixed, ls->cdt_fix_failed);
 	}
 
 	if (s->recheck) {
-		sb_printf(&sb, ",\"records_requested\":%" PRIu64 ",\"records_not_found\":%"
+		textbuf_printf(&sb, ",\"records_requested\":%" PRIu64 ",\"records_not_found\":%"
 				PRIu64 ",\"records_changed\":%" PRIu64, s->records_requested,
 				s->records_not_found, s->records_changed);
 	}
 
-	sb_printf(&sb, "}");
+	textbuf_printf(&sb, "}");
 
 	return sb.buf;
 }
@@ -307,39 +300,39 @@ summary_json(const run_summary *s, const char *ts)
 char *
 summary_text(const run_summary *s)
 {
-	strbuf sb = { 0 };
+	textbuf sb = { 0 };
 
 	if (s->recheck) {
-		sb_printf(&sb, "Rechecked %" PRIu64 " %s from the report: %" PRIu64
+		textbuf_printf(&sb, "Rechecked %" PRIu64 " %s from the report: %" PRIu64
 				" not found, %" PRIu64 " changed since it was written\n",
 				s->records_requested,
 				plural(s->records_requested, "record", "records"),
 				s->records_not_found, s->records_changed);
 	}
 
-	sb_printf(&sb, "Found %" PRIu64 " %s with findings on %u %s, %" PRIu64
+	textbuf_printf(&sb, "Found %" PRIu64 " %s with findings on %u %s, %" PRIu64
 			" %s written\n", s->records_with_findings,
 			plural(s->records_with_findings, "record", "records"), s->node_count,
 			plural(s->node_count, "node", "nodes"), s->output_bytes,
 			plural(s->output_bytes, "byte", "bytes"));
 
-	sb_printf(&sb, "\nCDT mode: %s\n", s->cdt_fix ? "fix" : "validate");
+	textbuf_printf(&sb, "\nCDT mode: %s\n", s->cdt_fix ? "fix" : "validate");
 	cdt_table(&sb, s);
 
-	sb_printf(&sb, "\nNested deeper than %u levels: %" PRIu64 " rejected by "
+	textbuf_printf(&sb, "\nNested deeper than %u levels: %" PRIu64 " rejected by "
 			"server 8.2+, %" PRIu64 " only via empty lists/maps", s->max_depth,
 			s->depth_over, s->depth_over_strict);
 
 	if (s->cdt_fix) {
-		sb_printf(&sb, ", %" PRIu64 " list/map %s skipped", s->depth_fix_skipped,
+		textbuf_printf(&sb, ", %" PRIu64 " list/map %s skipped", s->depth_fix_skipped,
 				plural(s->depth_fix_skipped, "fix", "fixes"));
 	}
 
 	if (s->deepest > s->max_depth) {
-		sb_printf(&sb, ". Deepest: more than %u levels.\n", s->max_depth);
+		textbuf_printf(&sb, ". Deepest: more than %u levels.\n", s->max_depth);
 	}
 	else {
-		sb_printf(&sb, ". Deepest: %u %s.\n", s->deepest,
+		textbuf_printf(&sb, ". Deepest: %u %s.\n", s->deepest,
 				plural(s->deepest, "level", "levels"));
 	}
 
@@ -357,39 +350,6 @@ summary_text(const run_summary *s)
 // Local helpers.
 //
 
-static void
-sb_printf(strbuf *sb, const char *format, ...)
-{
-	va_list args;
-
-	va_start(args, format);
-
-	int n = vsnprintf(NULL, 0, format, args);
-
-	va_end(args);
-
-	if (n < 0) {
-		err("Error while formatting the summary");
-		exit(EXIT_FAILURE);
-	}
-
-	size_t need = sb->len + (size_t)n + 1;
-
-	if (need > sb->cap) {
-		sb->cap = need * 2;
-		sb->buf = realloc(sb->buf, sb->cap);
-
-		if (sb->buf == NULL) {
-			err("Error while allocating %zu bytes for the summary", sb->cap);
-			exit(EXIT_FAILURE);
-		}
-	}
-
-	va_start(args, format);
-	vsnprintf(sb->buf + sb->len, sb->cap - sb->len, format, args);
-	va_end(args);
-	sb->len += (size_t)n;
-}
 
 // Cuts an ASCII line to max_len characters.
 static void
@@ -415,7 +375,7 @@ cell(table *t, uint32_t row, uint32_t col, uint64_t v)
 // Each column as wide as its widest entry, two spaces apart. Numbers are
 // right-aligned, and so are the headers above them.
 static void
-print_table(strbuf *sb, const table *t)
+print_table(textbuf *sb, const table *t)
 {
 	size_t width[MAX_COLS];
 
@@ -434,16 +394,16 @@ print_table(strbuf *sb, const table *t)
 			const char *s = r == 0 ? t->head[c] : t->cells[r - 1][c];
 			bool left = t->label_col && c == 0;
 
-			sb_printf(sb, "%s%*s", c == 0 ? "" : "  ",
+			textbuf_printf(sb, "%s%*s", c == 0 ? "" : "  ",
 					left ? -(int)width[c] : (int)width[c], s);
 		}
 
-		sb_printf(sb, "\n");
+		textbuf_printf(sb, "\n");
 	}
 }
 
 static void
-cdt_table(strbuf *sb, const run_summary *s)
+cdt_table(textbuf *sb, const run_summary *s)
 {
 	table t = { .label_col = true };
 	const cdt_stats *cdts[] = { &s->lists, &s->maps };
@@ -505,7 +465,7 @@ cdt_table(strbuf *sb, const run_summary *s)
 }
 
 static void
-vector_section(strbuf *sb, const run_summary *s)
+vector_section(textbuf *sb, const run_summary *s)
 {
 	const vector_stats *vs = &s->vectors;
 	table t = { .n_cols = 8, .n_rows = 1, .head = { "Vector bins", "Valid",
@@ -521,25 +481,25 @@ vector_section(strbuf *sb, const run_summary *s)
 	cell(&t, 0, 6, vs->cdt_fixed);
 	cell(&t, 0, 7, vs->cdt_fix_failed);
 
-	sb_printf(sb, "\nVector mode: %s\n", s->vector_fix ? "fix" : "validate");
+	textbuf_printf(sb, "\nVector mode: %s\n", s->vector_fix ? "fix" : "validate");
 	print_table(sb, &t);
-	sb_printf(sb, "Malformed: ");
+	textbuf_printf(sb, "Malformed: ");
 
 	for (int r = VECTOR_OK + 1; r < VECTOR_N_RESULTS; r++) {
-		sb_printf(sb, "%s%s %" PRIu64, r == VECTOR_OK + 1 ? "" : ", ",
+		textbuf_printf(sb, "%s%s %" PRIu64, r == VECTOR_OK + 1 ? "" : ", ",
 				vector_result_str((vector_result)r), vs->results[r]);
 	}
 
-	sb_printf(sb, "\n");
+	textbuf_printf(sb, "\n");
 
 	if (s->cdt_fix) {
-		sb_printf(sb, "List fixes skipped for vector findings: %" PRIu64 "\n",
+		textbuf_printf(sb, "List fixes skipped for vector findings: %" PRIu64 "\n",
 				s->list_fixes_skipped_vector);
 	}
 }
 
 static void
-lang_section(strbuf *sb, const run_summary *s)
+lang_section(textbuf *sb, const run_summary *s)
 {
 	const lang_stats *ls = &s->langs;
 	table t = { .n_cols = 6, .n_rows = 1, .head = { "Language blob bins",
@@ -553,14 +513,14 @@ lang_section(strbuf *sb, const run_summary *s)
 	cell(&t, 0, 4, ls->cdt_fixed);
 	cell(&t, 0, 5, ls->cdt_fix_failed);
 
-	sb_printf(sb, "\nLanguage blob mode: %s\n", s->lang_fix ? "fix" : "validate");
+	textbuf_printf(sb, "\nLanguage blob mode: %s\n", s->lang_fix ? "fix" : "validate");
 	print_table(sb, &t);
-	sb_printf(sb, "Language blob bins: ");
+	textbuf_printf(sb, "Language blob bins: ");
 
 	for (int l = 0; l < N_LANGS; l++) {
-		sb_printf(sb, "%s%s %" PRIu64, l == 0 ? "" : ", ",
+		textbuf_printf(sb, "%s%s %" PRIu64, l == 0 ? "" : ", ",
 				lang_blob_str((lang_blob)l), ls->results[l]);
 	}
 
-	sb_printf(sb, "\n");
+	textbuf_printf(sb, "\n");
 }

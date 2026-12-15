@@ -28,6 +28,7 @@
 
 #include <shared.h>
 #include <lang_blob.h>
+#include <scan_plan.h>
 #include <vector_check.h>
 
 #define DEFAULT_PARALLEL 10                         ///< With --node-list, scan up to this many nodes
@@ -37,7 +38,6 @@
                                                     ///  node at once.
 #define MAX_PARALLEL 100                            ///< Allow up to this many scans at once.
 
-#define MAX_PARTITIONS 4096
 
 #define DEFAULT_CDT_MAX_DEPTH 64                    ///< Server 8.2 rejects lists/maps nested
                                                     ///  deeper than this.
@@ -114,9 +114,9 @@ typedef struct {
 	                                    ///  for no limit.
 	uint64_t rec_count_estimate;        ///< The number of objects to be backed up. This can change
 	                                    ///  during the backup, so it's just treated as an estimate.
-	uint64_t rec_count_total;        ///< The number of report lines written so far.
-	uint64_t rec_count_checked;      ///< The total number of records checked so far.
-	uint64_t byte_count_total;       ///< The number of bytes written to the report so far.
+	uint64_t rec_count_reported;        ///< The report lines written so far.
+	uint64_t rec_count_checked;         ///< The records checked so far.
+	uint64_t report_bytes;              ///< The bytes written to the report so far.
 	char* auth_mode;					///< Authentication mode
 
 	char* partition_str;

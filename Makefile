@@ -110,8 +110,8 @@ src_to_obj = $(1:$(DIR_SRC)/%.c=$(DIR_OBJ)/%.o)
 obj_to_dep = $(1:%.o=%.d)
 src_to_lib =
 
-BACKUP_INC := $(DIR_INC)/backup.h $(DIR_INC)/cdt_check.h $(DIR_INC)/cdt_walk.h $(DIR_INC)/shared.h $(DIR_INC)/utils.h $(DIR_INC)/msgpack_in.h $(DIR_INC)/vector_check.h $(DIR_INC)/vector_fix.h $(DIR_INC)/record_check.h $(DIR_INC)/report.h $(DIR_INC)/scan_plan.h $(DIR_INC)/lang_blob.h $(DIR_INC)/summary.h $(DIR_INC)/recheck.h
-BACKUP_SRC := $(DIR_SRC)/backup.c $(DIR_SRC)/cdt_check.c $(DIR_SRC)/cdt_walk.c $(DIR_SRC)/conf.c $(DIR_SRC)/utils.c $(DIR_SRC)/msgpack_in.c $(DIR_SRC)/vector_check.c $(DIR_SRC)/vector_fix.c $(DIR_SRC)/record_check.c $(DIR_SRC)/report.c $(DIR_SRC)/scan_plan.c $(DIR_SRC)/summary.c $(DIR_SRC)/recheck.c
+BACKUP_INC := $(DIR_INC)/backup.h $(DIR_INC)/cdt_check.h $(DIR_INC)/cdt_walk.h $(DIR_INC)/shared.h $(DIR_INC)/utils.h $(DIR_INC)/msgpack_in.h $(DIR_INC)/vector_check.h $(DIR_INC)/vector_fix.h $(DIR_INC)/record_check.h $(DIR_INC)/report.h $(DIR_INC)/scan_plan.h $(DIR_INC)/lang_blob.h $(DIR_INC)/summary.h $(DIR_INC)/recheck.h $(DIR_INC)/textbuf.h
+BACKUP_SRC := $(DIR_SRC)/backup.c $(DIR_SRC)/cdt_check.c $(DIR_SRC)/cdt_walk.c $(DIR_SRC)/conf.c $(DIR_SRC)/utils.c $(DIR_SRC)/msgpack_in.c $(DIR_SRC)/vector_check.c $(DIR_SRC)/vector_fix.c $(DIR_SRC)/record_check.c $(DIR_SRC)/report.c $(DIR_SRC)/scan_plan.c $(DIR_SRC)/summary.c $(DIR_SRC)/recheck.c $(DIR_SRC)/textbuf.c
 BACKUP_OBJ := $(call src_to_obj, $(BACKUP_SRC))
 BACKUP_DEP := $(call obj_to_dep, $(BACKUP_OBJ))
 
@@ -223,24 +223,27 @@ $(DIR_TEST_BIN)/test_cdt_check: $(DIR_TEST)/test_cdt_check.c $(DIR_SRC)/cdt_chec
 $(DIR_TEST_BIN)/test_record_check: $(DIR_TEST)/test_record_check.c \
 		$(DIR_SRC)/record_check.c $(DIR_SRC)/cdt_check.c $(DIR_SRC)/cdt_walk.c \
 		$(DIR_SRC)/msgpack_in.c $(DIR_SRC)/vector_check.c $(DIR_SRC)/vector_fix.c \
-		$(DIR_SRC)/report.c $(DIR_SRC)/utils.c $(INCS) | $(DIR_TEST_BIN)
+		$(DIR_SRC)/report.c $(DIR_SRC)/textbuf.c $(DIR_SRC)/utils.c $(INCS) \
+		| $(DIR_TEST_BIN)
 	$(CC) $(TEST_CFLAGS) -fno-sanitize=alignment $(TEST_INCLUDES) -o $@ \
 		$(DIR_TEST)/test_record_check.c $(DIR_SRC)/record_check.c \
 		$(DIR_SRC)/cdt_check.c $(DIR_SRC)/cdt_walk.c $(DIR_SRC)/msgpack_in.c \
 		$(DIR_SRC)/vector_check.c $(DIR_SRC)/vector_fix.c $(DIR_SRC)/report.c \
-		$(DIR_SRC)/utils.c $(TEST_LIBRARIES)
+		$(DIR_SRC)/textbuf.c $(DIR_SRC)/utils.c $(TEST_LIBRARIES)
 
 $(DIR_TEST_BIN)/test_report: $(DIR_TEST)/test_report.c $(DIR_SRC)/report.c \
-		$(DIR_SRC)/vector_check.c $(DIR_SRC)/utils.c $(INCS) | $(DIR_TEST_BIN)
+		$(DIR_SRC)/textbuf.c $(DIR_SRC)/vector_check.c $(DIR_SRC)/utils.c $(INCS) \
+		| $(DIR_TEST_BIN)
 	$(CC) $(TEST_CFLAGS) -fno-sanitize=alignment $(TEST_INCLUDES) -o $@ \
-		$(DIR_TEST)/test_report.c $(DIR_SRC)/report.c $(DIR_SRC)/vector_check.c \
-		$(DIR_SRC)/utils.c $(TEST_LIBRARIES)
+		$(DIR_TEST)/test_report.c $(DIR_SRC)/report.c $(DIR_SRC)/textbuf.c \
+		$(DIR_SRC)/vector_check.c $(DIR_SRC)/utils.c $(TEST_LIBRARIES)
 
 $(DIR_TEST_BIN)/test_summary: $(DIR_TEST)/test_summary.c $(DIR_SRC)/summary.c \
-		$(DIR_SRC)/vector_check.c $(DIR_SRC)/utils.c $(INCS) | $(DIR_TEST_BIN)
+		$(DIR_SRC)/textbuf.c $(DIR_SRC)/vector_check.c $(DIR_SRC)/utils.c $(INCS) \
+		| $(DIR_TEST_BIN)
 	$(CC) $(TEST_CFLAGS) -fno-sanitize=alignment $(TEST_INCLUDES) -o $@ \
-		$(DIR_TEST)/test_summary.c $(DIR_SRC)/summary.c $(DIR_SRC)/vector_check.c \
-		$(DIR_SRC)/utils.c $(TEST_LIBRARIES)
+		$(DIR_TEST)/test_summary.c $(DIR_SRC)/summary.c $(DIR_SRC)/textbuf.c \
+		$(DIR_SRC)/vector_check.c $(DIR_SRC)/utils.c $(TEST_LIBRARIES)
 
 $(DIR_TEST_BIN)/test_scan_plan: $(DIR_TEST)/test_scan_plan.c $(DIR_SRC)/scan_plan.c \
 		$(DIR_INC)/scan_plan.h | $(DIR_TEST_BIN)
@@ -280,7 +283,7 @@ $(DIR_TEST_BIN)/gen_cdt: test/e2e/gen_cdt.c test/e2e/ref_walk.c test/e2e/ref_wal
 GEN_VECTOR_SRC := test/e2e/gen_vector.c $(DIR_SRC)/record_check.c \
 		$(DIR_SRC)/vector_fix.c $(DIR_SRC)/vector_check.c $(DIR_SRC)/cdt_walk.c \
 		$(DIR_SRC)/cdt_check.c $(DIR_SRC)/msgpack_in.c $(DIR_SRC)/report.c \
-		$(DIR_SRC)/utils.c
+		$(DIR_SRC)/textbuf.c $(DIR_SRC)/utils.c
 
 $(DIR_TEST_BIN)/gen_vector: $(GEN_VECTOR_SRC) $(DIR_TEST)/test_buf.h $(INCS) \
 		| $(DIR_TEST_BIN)

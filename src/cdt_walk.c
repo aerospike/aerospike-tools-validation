@@ -22,6 +22,7 @@
 #include <stddef.h>
 
 #include <cdt_walk.h>
+#include <lang_blob.h>
 
 
 //==========================================================
@@ -31,8 +32,6 @@
 #define AS_STRING_TYPE 3
 #define AS_BLOB_TYPE 4
 #define AS_VECTOR_TYPE 16
-#define AS_LANG_FIRST_TYPE 7 // Java; through 12, Erlang
-#define AS_LANG_LAST_TYPE 12
 
 // Per-level state. ORDERED and IN_KEY are inherited by every level below.
 #define LVL_MAP 0x01u // a map; elements alternate key, value
@@ -324,8 +323,7 @@ walk(const uint8_t *buf, uint32_t buf_sz, uint32_t max_depth, bool check_keys,
 			if (n_open != 0 && type == AS_VECTOR_TYPE) {
 				found = CDT_WALK_VECTOR;
 			}
-			else if (n_open != 0 && type >= AS_LANG_FIRST_TYPE &&
-					type <= AS_LANG_LAST_TYPE) {
+			else if (n_open != 0 && is_lang_blob_type(type)) {
 				found = CDT_WALK_LANG;
 			}
 

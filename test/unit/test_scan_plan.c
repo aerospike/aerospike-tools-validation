@@ -46,7 +46,7 @@ check_split(uint32_t first, uint32_t count)
 {
 	for (uint32_t n = 1; n <= count; n++) {
 		uint32_t next = first;
-		uint32_t min = SCAN_PLAN_N_PARTITIONS;
+		uint32_t min = N_PARTITIONS;
 		uint32_t max = 0;
 		bool ok = true;
 
@@ -69,7 +69,7 @@ check_split(uint32_t first, uint32_t count)
 static void
 test_ranges(void)
 {
-	check_split(0, SCAN_PLAN_N_PARTITIONS);
+	check_split(0, N_PARTITIONS);
 	check_split(361, 10);
 	check_split(4095, 1);
 	check_split(1000, 3000);

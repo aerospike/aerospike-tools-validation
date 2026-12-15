@@ -32,7 +32,8 @@
 // Typedefs & constants.
 //
 
-#define SCAN_PLAN_N_PARTITIONS 4096
+// A namespace's partitions.
+#define N_PARTITIONS 4096
 
 
 //==========================================================
