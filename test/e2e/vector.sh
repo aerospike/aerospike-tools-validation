@@ -29,12 +29,13 @@
 #   with the counts of the records checked so far. This runs on the first image
 #   only, since the exit code comes from the tool, not the server.
 #
-# Servers before 7.0 have no particle type 16 and refuse it, so on 5.7 only the
-# records without one are loaded. Only servers before 7.1 store a map key that
+# Servers before 7.0 have no particle type 16 and refuse it, so on 4.9, 5.7 and
+# 6.4 only the records without one are loaded. Likewise, 4.9 has no boolean
+# particle type, so it gets no record with a boolean bin. Only servers before 7.1 store a map key that
 # isn't an integer, string or blob, so only they get a vector map key.
 #
 # Server 8.2.1 and later refuse to store this data. In production, an older
-# server stored it before the upgrade, so here 8.2.0 loads it, including the
+# server stored it before the upgrade, so here 8.1 loads it, including the
 # reloads, and the later server checks and fixes it. gencheck and the deep list
 # need the server under test to accept writes, so they run only on servers
 # before 8.2.1. test/e2e/lib.sh pins the images.
@@ -43,7 +44,7 @@
 # both).
 #
 # VECTOR_IMAGES  "image[,platform]" entries to test, space-separated (default:
-#                the 8.2.0, 8.2.1, 8.1, 8.0, 7.2, 7.0 and 5.7 images below)
+#                the 8.2.1, 8.1, 8.0, 7.2, 6.4, 5.7 and 4.9 images below)
 # E2E_EXEC       command prefix to run the binaries with (default: none)
 # E2E_NETWORK    docker network to attach the server to instead of publishing
 #                port 3000 (default: none)
@@ -56,16 +57,15 @@ cd "$repo"
 # shellcheck source=test/e2e/lib.sh
 . test/e2e/lib.sh
 
-# 8.2.0 comes first: the scan abort runs on the first image only. It also loads
-# the data for the servers that refuse to store it.
+# The newest comes first: the scan abort runs on the first image only.
 default_images=(
-	"$image_820"
 	"$image_821"
 	"$image_81"
 	"$image_80"
 	"$image_72"
-	"$image_70"
+	"$image_64"
 	"$image_57,linux/amd64"
+	"$image_49,linux/amd64"
 )
 read -r -a images <<<"${VECTOR_IMAGES:-${default_images[*]}}"
 
@@ -247,22 +247,34 @@ check_lang() {
 		--keys --summary "$work/log" || fail "language blobs: report"
 
 	# -s takes a list of sets: a scan of lang and vec checks the records of
-	# both, and only theirs.
+	# both, and only theirs. Servers before 5.2 have no filter expressions,
+	# so there it exits with code 1 and says so.
 	local n_lang n_vec n_both
 	n_lang=$(field records_scanned)
-	validate -s vec
-	n_vec=$(field records_scanned)
-	validate -s lang,vec
-	n_both=$(field records_scanned)
-	echo "  -s lang,vec: exit $rc, $n_both records, lang $n_lang, vec $n_vec"
-	[ -n "$n_both" ] && [ "$n_both" = $((n_lang + n_vec)) ] ||
-		fail "-s lang,vec: $n_both records, expected $((n_lang + n_vec))"
-	head -1 "$work/log" | grep -q ", set: lang,vec, bins: " ||
-		fail "-s lang,vec: the banner doesn't name both sets"
-	python3 -c 'import json, sys
+
+	if [ "$major" -lt 5 ] || { [ "$major" = 5 ] && [ "$minor" -lt 2 ]; }; then
+		rc=0
+		run bin/asvalidation -h "$host" -n test -s lang,vec \
+			-o "$work/report.ndjson" -r 2>"$work/log" || rc=$?
+		echo "  -s lang,vec: exit $rc"
+		[ "$rc" = 1 ] || fail "-s lang,vec: exit code $rc, expected 1"
+		grep -q -- "-s with more than one set needs Aerospike Database 5.2 or later" \
+			"$work/log" || { tail -2 "$work/log"; fail "-s lang,vec: no error that names 5.2"; }
+	else
+		validate -s vec
+		n_vec=$(field records_scanned)
+		validate -s lang,vec
+		n_both=$(field records_scanned)
+		echo "  -s lang,vec: exit $rc, $n_both records, lang $n_lang, vec $n_vec"
+		[ -n "$n_both" ] && [ "$n_both" = $((n_lang + n_vec)) ] ||
+			fail "-s lang,vec: $n_both records, expected $((n_lang + n_vec))"
+		head -1 "$work/log" | grep -q ", set: lang,vec, bins: " ||
+			fail "-s lang,vec: the banner doesn't name both sets"
+		python3 -c 'import json, sys
 sets = {json.loads(line).get("set") for line in open(sys.argv[1])}
 sys.exit(not sets or not sets <= {"lang", "vec"})' "$work/report.ndjson" ||
-		fail "-s lang,vec: the report has records of other sets, or none"
+			fail "-s lang,vec: the report has records of other sets, or none"
+	fi
 
 	# The vector-only mode skips them, and the summary leaves them out.
 	validate -s lang --vector-check-only
@@ -318,7 +330,7 @@ print(sum(any(f.get("fix") == "fixed" for b in json.loads(l)["bins"]
 }
 
 # Runs gen_vector load, or the given loader. For a server that refuses the
-# data, 8.2.0 loads it, and the server restarts on the same data.
+# data, 8.1 loads it, and the server restarts on the same data.
 load_data() {
 	local rc=0
 
@@ -346,17 +358,21 @@ test_image() {
 		opts+=(--no-type16)
 	fi
 
+	if [ "$major" -lt 5 ] || { [ "$major" = 5 ] && [ "$minor" -lt 6 ]; }; then
+		opts+=(--no-bool)
+	fi
+
 	if [ "$major" -lt 7 ] || { [ "$major" = 7 ] && [ "$minor" = 0 ]; }; then
 		opts+=(--any-map-key)
 	fi
 
 	# 8.2.1 and later refuse what the loader writes.
 	if [ "$(printf '%s\n8.2.1\n' "$build" | sort -V | head -1)" = 8.2.1 ]; then
-		load_image=$image_820
+		load_image=$image_81
 		pull_image "$load_image"
 	fi
 
-	echo "===== $build${platform:+ ($platform)}${load_image:+, loaded on 8.2.0}"
+	echo "===== $build${platform:+ ($platform)}${load_image:+, loaded on 8.1}"
 	new_volume
 
 	# load_data starts the server that loads the data.

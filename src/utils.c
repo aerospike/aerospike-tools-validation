@@ -1003,6 +1003,70 @@ format_set_list(const as_vector *sets, char *buf, size_t size)
 }
 
 ///
+/// Whether a server build string, such as "5.2.0.7", is at least major.minor.
+/// An unparsable build counts as too old.
+///
+bool
+build_at_least(const char *build, uint32_t major, uint32_t minor)
+{
+	char *end;
+	unsigned long b_major = strtoul(build, &end, 10);
+
+	if (end == build || *end != '.') {
+		return false;
+	}
+
+	const char *p = end + 1;
+	unsigned long b_minor = strtoul(p, &end, 10);
+
+	if (end == p) {
+		return false;
+	}
+
+	return b_major > major || (b_major == major && b_minor >= minor);
+}
+
+static bool
+build_callback(void *context, const char *key, const char *value)
+{
+	(void)key;
+	as_strncpy(context, value, BUILD_SIZE);
+	return true;
+}
+
+///
+/// Checks that every node runs Aerospike Database 5.2 or later, the first
+/// with filter expressions, which a scan of more than one set needs.
+///
+/// @result  `false` and an error logged if a node is older, or its build
+///          can't be read.
+///
+bool
+check_set_list_servers(aerospike *as, char (*node_names)[][AS_NODE_NAME_SIZE],
+		uint32_t n_node_names)
+{
+	for (uint32_t i = 0; i < n_node_names; i++) {
+		char build[BUILD_SIZE] = { 0 };
+
+		if (! get_info(as, "build", (*node_names)[i], build, build_callback,
+				false)) {
+			err("Error while getting the build of node %s", (*node_names)[i]);
+			return false;
+		}
+
+		if (! build_at_least(build, 5, 2)) {
+			err("-s with more than one set needs Aerospike Database 5.2 or "
+					"later, and node %s runs %s. Validate one set at a time, "
+					"or leave out -s to validate every set.",
+					(*node_names)[i], build);
+			return false;
+		}
+	}
+
+	return true;
+}
+
+///
 /// A filter expression that passes the records of any of the sets: set_name()
 /// == set for one set, an "or" of those for more. Returns NULL for no sets.
 /// The caller destroys it with as_exp_destroy().

@@ -1529,6 +1529,7 @@ usage(const char *name)
 	fprintf(stderr, "                      The namespace to be validated. Required.\n");
 	fprintf(stderr, "  -s, --set <set 1>[,<set 2>[,...]]\n");
 	fprintf(stderr, "                      The sets to be validated. Default: all sets.\n");
+	fprintf(stderr, "                      More than one set needs server 5.2 or later.\n");
 	fprintf(stderr, "  -o, --output-file <file>\n");
 	fprintf(stderr, "                      The findings report: one JSON line for each record\n");
 	fprintf(stderr, "                      with a finding. Use - for stdout. Required.\n");
@@ -2331,6 +2332,11 @@ main(int32_t argc, char **argv)
 
 	if (verbose) {
 		ver("Processing %u node(s)", n_node_names);
+	}
+
+	if (conf.sets_v.size > 1 &&
+			! check_set_list_servers(&as, node_names, n_node_names)) {
+		goto cleanup5;
 	}
 
 	atomic_store(&conf.rec_count_reported, 0);

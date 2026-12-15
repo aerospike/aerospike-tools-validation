@@ -22,8 +22,11 @@
 # SOFTWARE.
 #
 
+# make e2e-images builds nothing, so it doesn't need the C client.
+ifneq ($(MAKECMDGOALS),e2e-images)
 ifndef CLIENTREPO
 $(error Please set the CLIENTREPO environment variable)
+endif
 endif
 
 OS := $(shell uname -s)
@@ -159,7 +162,7 @@ E2E_CFLAGS := -std=gnu99 -g -O2 -fno-strict-aliasing -Wall -Wextra \
 		-Wconversion -Wsign-conversion -Wmissing-declarations -D_GNU_SOURCE \
 		-pthread
 
-.PHONY: all clean test e2e bench
+.PHONY: all clean test e2e e2e-images bench
 
 all: $(BINS)
 
@@ -294,6 +297,10 @@ $(DIR_TEST_BIN)/gen_vector: $(GEN_VECTOR_SRC) $(DIR_TEST)/test_buf.h $(INCS) \
 e2e: all $(DIR_TEST_BIN)/gen_cdt $(DIR_TEST_BIN)/gen_vector
 	test/e2e/run.sh
 	test/e2e/vector.sh
+
+# Lists the e2e server images with a newer release; see test/e2e/check_images.py.
+e2e-images:
+	python3 test/e2e/check_images.py
 
 # Compares this tree's scan speed with a release's: make bench BENCH_ARGS="-b 2.4.0"
 bench: all $(DIR_TEST_BIN)/bench_load

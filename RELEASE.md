@@ -24,10 +24,10 @@ See [UPGRADING.md](https://github.com/aerospike/aerospike-tools-validation/blob/
 * [TOOLS-4739] - (ASVALIDATION) Remove the options left over from asbackup: `-d`/`--directory`, `-F`/`--file-limit` and `-N`/`--nice`, and the `directory`, `file-limit`, `bandwidth` and `no-bins` config keys. `no-bins` made a run check nothing. Each now exits with code 1 and names its replacement.
 * [TOOLS-4716] - (ASVALIDATION) Remove `-C`/`--compact` and the `compact` config key: the report holds bin values only with `--include-bin-data`, which base64-encodes them.
 * [TOOLS-4727] - (ASVALIDATION) Remove `-m`/`--machine` and the `machine` config key. Redirect standard error to read the JSON status and summary lines.
-* [TOOLS-4738] - (ASVALIDATION) Test against Aerospike Database 5.7, 7.0, 7.2, 8.0, 8.1, 8.2.0 and 8.2.1, and add `make bench`, which compares the scan speed with a release.
+* [TOOLS-4738] - (ASVALIDATION) Test against Aerospike Database 4.9.0, 5.7.0, 6.4.0, 7.2.0, 8.0.0, 8.1.2 and 8.2.1, and add `make bench`, which compares the scan speed with a release.
 
 ## Bug Fixes
-* [TOOLS-4743] - (ASVALIDATION) `-s` and the `set` config key take a comma-separated list of sets, as the documentation says. 2.4.0 looked for one set named by the whole list. A set name longer than 63 characters is now refused; it was cut short.
+* [TOOLS-4743] - (ASVALIDATION) `-s` and the `set` config key take a comma-separated list of sets, as the documentation says. 2.4.0 looked for one set named by the whole list. A set name longer than 63 characters is now refused; it was cut short. More than one set needs Aerospike Database 5.2 or later.
 * [TOOLS-4744] - (ASVALIDATION) A list or map bin holding a corrupt extension-type element or key could crash the scan. A list or map bin whose header is cut short is now reported as Corrupted; it was skipped.
 * [TOOLS-4741] - (ASVALIDATION) A list or map whose header claims more elements than its bytes can hold is now reported as Corrupted. A map count of 2^31 or more wrapped, and the map was checked against the wrong number of elements.
 * [TOOLS-4742] - (ASVALIDATION) Don't read one byte past the end of a list or map bin that ends in an empty string or blob.
