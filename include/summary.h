@@ -78,6 +78,11 @@ typedef struct run_summary_s {
 	uint64_t list_fixes_skipped_vector;
 
 	lang_stats langs;
+
+	bool recheck; // --recheck: the three counts below exist
+	uint64_t records_requested; // the report's records, each digest once
+	uint64_t records_not_found;
+	uint64_t records_changed; // read at another generation than the report's
 } run_summary;
 
 

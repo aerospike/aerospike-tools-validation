@@ -297,6 +297,24 @@ sys.exit(not sets or not sets <= {"lang", "vec"})' "$work/report.ndjson" ||
 		--keys --fix --data --summary "$work/log" || fail "language blob fix: report"
 	run bin/test/gen_vector lang-verify -h "$host" -n test ${opts[@]+"${opts[@]}"} --fixed |
 		sed 's/^/  /' || fail "language blobs not fixed as expected"
+
+	# A recheck of the fix run's report reads those records again: the ones
+	# whose findings weren't all fixed are still flagged, and the ones the
+	# fix wrote are at a new generation.
+	cp "$work/report.ndjson" "$work/fix.ndjson"
+	local left wrote
+	left=$(python3 -c 'import json, sys
+print(sum(any(f.get("fix") != "fixed" for b in json.loads(l)["bins"]
+              for f in b["findings"]) for l in open(sys.argv[1])))' "$work/fix.ndjson")
+	wrote=$(python3 -c 'import json, sys
+print(sum(any(f.get("fix") == "fixed" for b in json.loads(l)["bins"]
+              for f in b["findings"]) for l in open(sys.argv[1])))' "$work/fix.ndjson")
+	validate --recheck "$work/fix.ndjson"
+	echo "  recheck of the fix report: exit $rc, $records still flagged, $(field records_changed) changed"
+	[ "$records" = "$left" ] ||
+		fail "recheck of the fix report: $records flagged, expected $left"
+	[ "$(field records_changed)" = "$wrote" ] ||
+		fail "recheck of the fix report: $(field records_changed) changed, expected $wrote"
 }
 
 # Runs gen_vector load, or the given loader. For a server that refuses the

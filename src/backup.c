@@ -22,12 +22,14 @@
 #include <stdbool.h>
 #include <sys/ioctl.h>
 
+#include <aerospike/aerospike_batch.h>
 #include <aerospike/as_exp.h>
 
 #include <backup.h>
 #include <conf.h>
 #include <report.h>
 #include <scan_plan.h>
+#include <recheck.h>
 #include <record_check.h>
 #include <summary.h>
 #include <utils.h>
@@ -50,6 +52,7 @@ static volatile bool stop = false;  ///< Makes background threads exit.
 //
 
 static void config_default(backup_config* conf);
+static bool check_record(per_node_context *pnc, as_record *rec);
 
 static bool parse_partition_range(char* str, as_partition_filter* range);
 static bool parse_digest(const char* str, as_partition_filter* filter);
@@ -198,6 +201,18 @@ scan_record(per_node_context *pnc, const as_val *val)
 		return false;
 	}
 
+	return check_record(pnc, rec);
+}
+
+///
+/// Checks one record, scanned or read by --recheck, and writes its report line
+/// to the output file if it has a finding.
+///
+/// @result      `false` to stop the run.
+///
+static bool
+check_record(per_node_context *pnc, as_record *rec)
+{
 	uint64_t max = pnc->conf->max_records;
 
 	// Each job's scan stops at its share of --max-records, so this only holds
@@ -281,6 +296,105 @@ scan_callback(const as_val *val, void *cont)
 	return true;
 }
 
+// Keys per batch read, and so per --recheck job.
+#define RECHECK_BATCH 1000
+
+///
+/// Reads one --recheck job's records by digest, in batches of at most
+/// RECHECK_BATCH, and checks each as a scanned record is checked. With
+/// --records-per-second, the reads of this job are paced to its share.
+///
+/// @result  The first batch read's error, or AEROSPIKE_OK.
+///
+static as_status
+recheck_batch(per_node_context *pnc, const backup_thread_args *args,
+		as_error *ae)
+{
+	backup_config *conf = pnc->conf;
+	const recheck_rec *recs = (const recheck_rec *)conf->recheck_v.list +
+			args->batch_start;
+	uint32_t n = args->batch_count;
+	uint32_t rps = args->records_per_second;
+	uint32_t step = rps != 0 && rps < RECHECK_BATCH ? rps : RECHECK_BATCH;
+	as_policy_batch policy;
+
+	as_policy_batch_init(&policy);
+	// The list and map bins come as their stored bytes, as a scan's do.
+	policy.deserialize = false;
+	policy.base.socket_timeout = conf->policy->base.socket_timeout;
+	policy.base.total_timeout = 0;
+
+	for (uint32_t off = 0; off < n && ! stop; off += step) {
+		uint32_t k = n - off < step ? n - off : step;
+		cf_clock start = cf_getms();
+		as_batch_records *batch = as_batch_records_create(k);
+
+		for (uint32_t i = 0; i < k; i++) {
+			as_batch_read_record *r = as_batch_read_reserve(batch);
+
+			as_key_init_digest(&r->key, conf->scan->ns, recs[off + i].set,
+					recs[off + i].digest);
+			r->read_all_bins = true;
+		}
+
+		as_status status = aerospike_batch_read(conf->as, ae, &policy, batch);
+
+		if (status != AEROSPIKE_OK) {
+			as_batch_records_destroy(batch);
+			return status;
+		}
+
+		for (uint32_t i = 0; i < k && ! atomic_load(&pnc->failed); i++) {
+			as_batch_read_record *r = as_vector_get(&batch->list, i);
+			const recheck_rec *want = &recs[off + i];
+
+			if (r->result == AEROSPIKE_ERR_RECORD_NOT_FOUND) {
+				atomic_incr(&conf->recheck_not_found);
+				continue;
+			}
+
+			if (r->result != AEROSPIKE_OK) {
+				as_batch_records_destroy(batch);
+				return as_error_update(ae, r->result, "batch read of a record");
+			}
+
+			if (want->has_gen && r->record.gen != want->gen) {
+				atomic_incr(&conf->recheck_changed);
+			}
+
+			// The record's key: its namespace, set and digest, and the user
+			// key the report had, so its report line can repeat it.
+			as_key saved = r->record.key;
+
+			recheck_key(want, conf->scan->ns, &r->record.key);
+
+			if (! check_record(pnc, &r->record)) {
+				atomic_store(&pnc->failed, true);
+			}
+
+			r->record.key = saved;
+		}
+
+		as_batch_records_destroy(batch);
+
+		if (atomic_load(&pnc->failed)) {
+			break;
+		}
+
+		// k records at rps a second take k * 1000 / rps ms.
+		if (rps != 0) {
+			uint64_t want_ms = (uint64_t)k * 1000 / rps;
+			uint64_t took_ms = cf_getms() - start;
+
+			if (took_ms < want_ms) {
+				usleep((useconds_t)((want_ms - took_ms) * 1000));
+			}
+		}
+	}
+
+	return AEROSPIKE_OK;
+}
+
 ///
 /// Main backup worker thread function.
 ///
@@ -354,7 +468,11 @@ backup_thread_func(void *cont)
 		as_error ae;
 		as_status status;
 
-		if (args.use_partition_filter) {
+		if (args.recheck) {
+			as_error_reset(&ae);
+			status = recheck_batch(&pnc, &args, &ae);
+		}
+		else if (args.use_partition_filter) {
 			status = aerospike_scan_partitions(pnc.conf->as, &ae, &policy,
 					pnc.conf->scan, &args.filter, scan_callback, &pnc);
 		}
@@ -1437,6 +1555,11 @@ usage(const char *name)
 	fprintf(stderr, "                      Read each partition from a node on these racks,\n");
 	fprintf(stderr, "                      in this order of preference, when one holds it.\n");
 	fprintf(stderr, "                      Cannot be used with --node-list.\n");
+	fprintf(stderr, "  --recheck <file>\n");
+	fprintf(stderr, "                      Read the records a findings report names, by digest,\n");
+	fprintf(stderr, "                      instead of scanning, and check and fix them as a scan\n");
+	fprintf(stderr, "                      would. - reads the report from stdin. Cannot be used\n");
+	fprintf(stderr, "                      with -s, -X, -l, -B, --max-records or --prefer-racks.\n");
 	fprintf(stderr, "  --max-records <n>\n");
 	fprintf(stderr, "                      Check at most about n records, divided among the\n");
 	fprintf(stderr, "                      scans, then among the nodes. Default: all records.\n");
@@ -1546,6 +1669,7 @@ main(int32_t argc, char **argv)
 		{ "include-bin-data", no_argument, NULL, INCLUDE_BIN_DATA_OPT },
 		{ "prefer-racks", required_argument, NULL, PREFER_RACKS_OPT },
 		{ "max-records", required_argument, NULL, MAX_RECORDS_OPT },
+		{ "recheck", required_argument, NULL, RECHECK_OPT },
 		{ "remove-files", no_argument, NULL, 'r' },
 		{ "partition-list", required_argument, NULL, 'X' },
 		{ "node-list", required_argument, NULL, 'l' },
@@ -1899,6 +2023,11 @@ main(int32_t argc, char **argv)
 			conf.max_records = tmp;
 			break;
 
+		case RECHECK_OPT:
+			cf_free(conf.recheck_file);
+			conf.recheck_file = safe_strdup(optarg);
+			break;
+
 		default:
 			usage(argv[0]);
 			goto cleanup1;
@@ -2001,6 +2130,42 @@ main(int32_t argc, char **argv)
 		goto cleanup1;
 	}
 
+	// --recheck reads the records a report names, so the options that choose
+	// what a scan reads don't apply.
+	if (conf.recheck_file != NULL) {
+		const char *other = conf.set_list != NULL ? "--set" :
+				conf.partition_str != NULL ? "--partition-list" :
+				conf.node_list != NULL ? "--node-list" :
+				conf.max_records != 0 ? "--max-records" :
+				conf.prefer_racks != NULL ? "--prefer-racks" :
+				conf.bin_list != NULL ? "--bin-list" : NULL;
+
+		if (other != NULL) {
+			err("--recheck reads the records a report names, so it can't be "
+					"used with %s", other);
+			goto cleanup1;
+		}
+
+		bool from_stdin = strcmp(conf.recheck_file, "-") == 0;
+		FILE *in = from_stdin ? stdin : fopen(conf.recheck_file, "r");
+
+		if (in == NULL) {
+			err_code("Error while opening %s", conf.recheck_file);
+			goto cleanup1;
+		}
+
+		bool loaded = recheck_load(in, from_stdin ? "standard input" :
+				conf.recheck_file, scan.ns, &conf.recheck_v);
+
+		if (! from_stdin) {
+			fclose(in);
+		}
+
+		if (! loaded) {
+			goto cleanup1;
+		}
+	}
+
 	// --parallel counts the nodes scanned at once with -l, and the partition
 	// ranges otherwise, each of which reads from every node at once.
 	if (conf.parallel == 0) {
@@ -2060,7 +2225,13 @@ main(int32_t argc, char **argv)
 	char banner[1024];
 	char sets_str[512];
 
-	format_set_list(&conf.sets_v, sets_str, sizeof(sets_str));
+	if (conf.recheck_file != NULL) {
+		snprintf(sets_str, sizeof(sets_str), "[from %s]",
+				strcmp(conf.recheck_file, "-") == 0 ? "stdin" : conf.recheck_file);
+	}
+	else {
+		format_set_list(&conf.sets_v, sets_str, sizeof(sets_str));
+	}
 	snprintf(banner, sizeof(banner),
 			"validation of %s (namespace: %s, set: %s, bins: %s) to %s",
 			conf.host, scan.ns, sets_str,
@@ -2160,7 +2331,10 @@ main(int32_t argc, char **argv)
 	atomic_store(&conf.rec_count_checked, 0);
 	uint64_t rec_count_estimate;
 
-	if (!get_object_count(&as, scan.ns, &conf.sets_v, node_names, n_node_names,
+	if (conf.recheck_file != NULL) {
+		rec_count_estimate = conf.recheck_v.size;
+	}
+	else if (!get_object_count(&as, scan.ns, &conf.sets_v, node_names, n_node_names,
 			&rec_count_estimate)) {
 		err("Error while counting cluster objects");
 		goto cleanup5;
@@ -2216,7 +2390,8 @@ main(int32_t argc, char **argv)
 	as_vector *filters = &conf.filters_v;
 	uint32_t first = 0;
 	uint32_t count = SCAN_PLAN_N_PARTITIONS;
-	bool split = ! by_node && filters->size == 0;
+	bool recheck = conf.recheck_file != NULL;
+	bool split = ! by_node && ! recheck && filters->size == 0;
 
 	if (! by_node && filters->size == 1) {
 		as_partition_filter *f = as_vector_get(filters, 0);
@@ -2247,12 +2422,18 @@ main(int32_t argc, char **argv)
 		}
 	}
 
-	uint32_t n_jobs = by_node ? n_node_names : filters->size;
+	uint32_t n_jobs = recheck ?
+			(conf.recheck_v.size + RECHECK_BATCH - 1) / RECHECK_BATCH :
+			by_node ? n_node_names : filters->size;
 	uint32_t n_threads = (uint32_t)conf.parallel > n_jobs ? n_jobs :
 			(uint32_t)conf.parallel;
 	uint32_t job_rps = policy.records_per_second;
 
-	if (! by_node) {
+	if (recheck) {
+		// Each batch job reads at its share of --records-per-second.
+		job_rps = scan_plan_rps(policy.records_per_second, &n_threads);
+	}
+	else if (! by_node) {
 		scan.concurrent = true;
 
 		// Each scan takes a pool thread per node.
@@ -2320,7 +2501,19 @@ main(int32_t argc, char **argv)
 			continue;
 		}
 
-		if (by_node) {
+		if (recheck) {
+			uint32_t start = i * RECHECK_BATCH;
+			uint32_t count = conf.recheck_v.size - start < RECHECK_BATCH ?
+					conf.recheck_v.size - start : RECHECK_BATCH;
+
+			backup_args.recheck = true;
+			backup_args.batch_start = start;
+			backup_args.batch_count = count;
+			backup_args.records_per_second = job_rps;
+			snprintf(backup_args.label, sizeof(backup_args.label),
+					"report records %u-%u", start + 1, start + count);
+		}
+		else if (by_node) {
 			memcpy(backup_args.node_name, (*node_names)[i], AS_NODE_NAME_SIZE);
 			snprintf(backup_args.label, sizeof(backup_args.label), "node %s",
 					(*node_names)[i]);
@@ -2504,6 +2697,8 @@ cleanup1:
 
 	cf_free(conf.set_list);
 	as_vector_destroy(&conf.sets_v);
+	cf_free(conf.recheck_file);
+	recheck_destroy(&conf.recheck_v);
 
 	if (conf.set_filter != NULL) {
 		as_exp_destroy(conf.set_filter);
@@ -2564,6 +2759,8 @@ config_default(backup_config *conf)
 	conf->node_list = NULL;
 	conf->set_list = NULL;
 	as_vector_init(&conf->sets_v, AS_SET_MAX_SIZE, 4);
+	conf->recheck_file = NULL;
+	as_vector_init(&conf->recheck_v, sizeof(recheck_rec), 64);
 	conf->set_filter = NULL;
 	conf->tls_name = NULL;
 	conf->prefer_racks = NULL;

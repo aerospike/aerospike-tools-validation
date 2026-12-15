@@ -94,7 +94,11 @@ summary_init(run_summary *s, const backup_config *conf, uint32_t node_count)
 		.depth_fix_skipped = conf->cdt_fix_skipped_depth,
 		.vectors = conf->vector,
 		.list_fixes_skipped_vector = conf->cdt_fix_skipped_vector,
-		.langs = conf->lang
+		.langs = conf->lang,
+		.recheck = conf->recheck_file != NULL,
+		.records_requested = conf->recheck_v.size,
+		.records_not_found = conf->recheck_not_found,
+		.records_changed = conf->recheck_changed
 	};
 }
 
@@ -289,6 +293,12 @@ summary_json(const run_summary *s, const char *ts)
 				ls->cdt_bins, ls->cdt_fixed, ls->cdt_fix_failed);
 	}
 
+	if (s->recheck) {
+		sb_printf(&sb, ",\"records_requested\":%" PRIu64 ",\"records_not_found\":%"
+				PRIu64 ",\"records_changed\":%" PRIu64, s->records_requested,
+				s->records_not_found, s->records_changed);
+	}
+
 	sb_printf(&sb, "}");
 
 	return sb.buf;
@@ -298,6 +308,14 @@ char *
 summary_text(const run_summary *s)
 {
 	strbuf sb = { 0 };
+
+	if (s->recheck) {
+		sb_printf(&sb, "Rechecked %" PRIu64 " %s from the report: %" PRIu64
+				" not found, %" PRIu64 " changed since it was written\n",
+				s->records_requested,
+				plural(s->records_requested, "record", "records"),
+				s->records_not_found, s->records_changed);
+	}
 
 	sb_printf(&sb, "Found %" PRIu64 " %s with findings on %u %s, %" PRIu64
 			" %s written\n", s->records_with_findings,

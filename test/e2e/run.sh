@@ -246,6 +246,56 @@ check_partitions() {
 	done
 }
 
+# The server's scan and query jobs, as one count: 5.7 lists scans apart.
+n_scans() {
+	{ docker exec "$name" asinfo -v 'query-show' 2>/dev/null
+	  docker exec "$name" asinfo -v 'scan-show' 2>/dev/null; } |
+		tr ';' '\n' | grep -c 'trid=' || true
+}
+
+# --recheck reads only the reported records, by digest: the same records come
+# back flagged, from a file and from standard input, a digest that names no
+# record counts as not found, and the server runs no scan. check_recheck version
+check_recheck() {
+	local n rc=0 before after got
+
+	run bin/asvalidation -h "$host" -n test -o "$work/first.ndjson" -r \
+		2>"$work/log" || rc=$?
+	n=$(wc -l <"$work/first.ndjson" | tr -d ' ')
+	{ cat "$work/first.ndjson"
+	  head -1 "$work/first.ndjson"
+	  echo '{"version":1,"namespace":"test","set":"none","digest":"0000000000000000000000000000000000000000"}'
+	} >"$work/recheck.in"
+
+	for src in file stdin; do
+		before=$(n_scans)
+		rc=0
+
+		if [ "$src" = file ]; then
+			run bin/asvalidation -h "$host" -n test --recheck "$work/recheck.in" \
+				-o "$work/recheck.ndjson" -r --parallel 3 2>"$work/log" || rc=$?
+		else
+			run bin/asvalidation -h "$host" -n test --recheck - \
+				-o "$work/recheck.ndjson" -r <"$work/recheck.in" 2>"$work/log" || rc=$?
+		fi
+
+		after=$(n_scans)
+		got=$(python3 test/e2e/summary.py "$work/log" records_requested \
+			records_not_found records_scanned records_changed)
+		echo "$1 --recheck from $src: exit $rc, $got (requested:not found:scanned:changed), $n reported before"
+		[ "$rc" = 0 ] || { tail -5 "$work/log"; fail "--recheck from $src: exit code $rc"; }
+		[ "$got" = "$((n + 1)):1:$n:0" ] ||
+			fail "--recheck from $src: $got, expected $((n + 1)):1:$n:0"
+		[ "$before" = "$after" ] || fail "--recheck from $src: the server ran a scan"
+		python3 test/e2e/check_report.py "$work/recheck.ndjson" --digests \
+			--summary "$work/log" | sort >"$work/recheck.digests" ||
+			fail "--recheck from $src: report"
+		python3 test/e2e/check_report.py "$work/first.ndjson" --digests | sort |
+			cmp -s - "$work/recheck.digests" ||
+			fail "--recheck from $src: not the same records"
+	done
+}
+
 # check version: the full check and the depth-only mode.
 check() {
 	check_validation "$1" ""
@@ -283,6 +333,7 @@ load mixed-only
 check 5.7
 check_sampling 5.7
 check_partitions 5.7
+check_recheck 5.7
 check_stdout 5.7
 check_terminal 5.7
 
@@ -299,6 +350,7 @@ check 8.1
 check_small_stack 8.1
 check_sampling 8.1
 check_partitions 8.1
+check_recheck 8.1
 
 upgrade "$image_820" 8.2.0
 check 8.2.0
