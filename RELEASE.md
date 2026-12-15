@@ -22,7 +22,7 @@ See [UPGRADING.md](https://github.com/aerospike/aerospike-tools-validation/blob/
 * [TOOLS-4740] - (ASVALIDATION) Find duplicate map keys by sorting the keys. Scans of unordered maps of 50 to 500 keys are 5 to 50 times faster.
 * [TOOLS-4728] - (ASVALIDATION) Accept `--prefer-racks`, `--tls-name` and `--tls-log-session-info`, and their config keys, which the documentation listed but 2.4.0 rejected.
 * [TOOLS-4739] - (ASVALIDATION) Remove the options left over from asbackup: `-d`/`--directory`, `-F`/`--file-limit` and `-N`/`--nice`, and the `directory`, `file-limit`, `bandwidth` and `no-bins` config keys. `no-bins` made a run check nothing. Each now exits with code 1 and names its replacement.
-* [TOOLS-4716] - (ASVALIDATION) Remove `-C`/`--compact` and the `compact` config key, since the report holds no bin values.
+* [TOOLS-4716] - (ASVALIDATION) Remove `-C`/`--compact` and the `compact` config key: the report holds bin values only with `--include-bin-data`, which base64-encodes them.
 * [TOOLS-4727] - (ASVALIDATION) Remove `-m`/`--machine` and the `machine` config key. Redirect standard error to read the JSON status and summary lines.
 * [TOOLS-4738] - (ASVALIDATION) Test against Aerospike Database 5.7, 7.0, 7.2, 8.0, 8.1, 8.2.0 and 8.2.1, and add `make bench`, which compares the scan speed with a release.
 
