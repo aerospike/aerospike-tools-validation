@@ -1092,8 +1092,8 @@ msgpack_compactify(uint8_t *buf, uint32_t buf_sz, bool *was_modified)
 // Local helpers.
 //
 
-// Callers pass a pointer, and this reads the type byte only when len isn't 0.
-// An empty string or blob has no type byte and can end the buffer.
+// Reads the type byte only when len isn't 0: an empty string or blob has no
+// type byte and can end the buffer.
 static inline msgpack_type
 bytes_internal_to_type(const uint8_t *data, uint32_t len)
 {
@@ -1379,16 +1379,18 @@ cmp_parse_container(parse_meta *meta, uint32_t count)
 	CMP_PARSE_BUF_CHECK(meta, 1);
 
 	switch (*buf++) {
+	// The checks count from meta->buf, the header byte, so each covers the
+	// type byte it reads.
 	case 0xc7: // ext 8
-		CMP_PARSE_BUF_CHECK(meta, 2);
+		CMP_PARSE_BUF_CHECK(meta, 3);
 		type = *(buf + 1);
 		break;
 	case 0xc8: // ext 16
-		CMP_PARSE_BUF_CHECK(meta, 3);
+		CMP_PARSE_BUF_CHECK(meta, 4);
 		type = *(buf + 2);
 		break;
 	case 0xc9: // ext 32
-		CMP_PARSE_BUF_CHECK(meta, 5);
+		CMP_PARSE_BUF_CHECK(meta, 6);
 		type = *(buf + 4);
 		break;
 	case 0xd4: // fixext 1
@@ -1396,7 +1398,7 @@ cmp_parse_container(parse_meta *meta, uint32_t count)
 	case 0xd6: // fixext 4
 	case 0xd7: // fixext 8
 	case 0xd8: // fixext 16
-		CMP_PARSE_BUF_CHECK(meta, 1);
+		CMP_PARSE_BUF_CHECK(meta, 2);
 		type = *buf;
 		break;
 	default:

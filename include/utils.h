@@ -112,6 +112,8 @@ extern bool set_list_has(const as_vector *sets, const char *set);
 extern void format_set_list(const as_vector *sets, char *buf, size_t size);
 extern struct as_exp *set_filter_exp(const as_vector *sets);
 extern void set_default_tls_name(as_config *as_conf, const char *tls_name);
+extern void set_client_options(as_config *as_conf, as_policy_scan *policy,
+		const char *tls_name, const char *prefer_racks);
 extern void format_eta(int32_t seconds, char *buffer, size_t size);
 extern void get_node_names(as_cluster *clust, node_spec *node_specs, uint32_t n_node_specs,
 		char (**node_names)[][AS_NODE_NAME_SIZE], uint32_t *n_node_names);

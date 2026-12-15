@@ -54,6 +54,7 @@
 #include <aerospike/aerospike_key.h>
 #include <aerospike/as_hll_operations.h>
 #include <aerospike/as_operations.h>
+#include <aerospike/as_partition.h>
 #include <aerospike/as_record.h>
 #include <citrusleaf/cf_b64.h>
 
@@ -309,6 +310,15 @@ cdt_vector_key(tbuf *tb, uint8_t sub)
 	mp_int(tb, 1);
 }
 
+// The same key inside a list, [{vector: 1}], which exit code 5 counts under
+// the lists.
+static void
+cdt_list_vector_key(tbuf *tb, uint8_t sub)
+{
+	mp_list(tb, 1);
+	cdt_vector_key(tb, sub);
+}
+
 static void
 fail(const char *what, const char *key, const char *bin)
 {
@@ -438,6 +448,8 @@ build(void)
 	add_cdt(add_rec("list-clean"), "l", BIN_CLEAN, AS_BYTES_LIST, cdt_clean);
 	add_cdt(add_rec("map-key-vector"), "m", BIN_CDT_KEY, AS_BYTES_MAP,
 			cdt_vector_key);
+	add_cdt(add_rec("list-map-key-vector"), "l", BIN_CDT_KEY, AS_BYTES_LIST,
+			cdt_list_vector_key);
 
 	// One record with all of it: one write fixes v and l, and ok stays.
 	r = add_rec("mixed");
@@ -1531,6 +1543,17 @@ load(aerospike *as, const char *ns)
 	printf("load: %u stored, %u refused\n", n_stored, n_refused);
 	printf("EXPECT %u %u %u %u %u %u %u\n", n_bins, n_valid, n_bins - n_valid,
 			n_cdt, n_flagged, n_unfixable, n_unfixable_recs);
+
+	// The partition of the list bin with a vector map key, so a run can
+	// check it alone.
+	if (g_any_map_key) {
+		as_key key;
+
+		as_key_init_str(&key, ns, SET, "list-map-key-vector");
+		printf("LIST_KEY_PARTITION %u\n",
+				as_partition_getid(as_key_digest(&key)->value, 4096));
+		as_key_destroy(&key);
+	}
 	printf("RULES");
 
 	for (int res = VECTOR_OK + 1; res < VECTOR_N_RESULTS; res++) {
@@ -1961,6 +1984,12 @@ put_lrec(aerospike *as, const char *ns, const lrec *r, as_error *err)
 	as_record rec;
 
 	as_key_init_str(&key, ns, LANG_SET, r->key);
+
+	// Removed first, so a reload starts the record at generation 1.
+	as_error rm_err;
+
+	aerospike_key_remove(as, &rm_err, NULL, &key);
+
 	as_record_inita(&rec, 1);
 	as_record_set_raw_typep(&rec, "b", r->orig.buf, r->orig.sz, r->type,
 			false);
@@ -2059,6 +2088,21 @@ lang_verify(aerospike *as, const char *ns, bool fixed)
 		check(st == AEROSPIKE_OK && bytes_are(find_bin(rec, "b"),
 				fixed ? r->fixed_type : r->type, fixed ? &r->fixed : &r->orig),
 				fixed ? "not as the fix leaves it" : "changed", r->key, "b");
+
+		// The vector and language blob fixes are one write, and only to
+		// records they change.
+		bool changed = r->fixed_type != r->type || r->fixed.sz != r->orig.sz ||
+				memcmp(r->fixed.buf, r->orig.buf, r->orig.sz) != 0;
+		uint16_t gen = fixed && changed ? 2 : 1;
+
+		g_checks++;
+
+		if (st == AEROSPIKE_OK && rec->gen != gen) {
+			g_failures++;
+			fprintf(stderr, "FAIL %s: generation %u, expected %u\n", r->key,
+					rec->gen, gen);
+		}
+
 		as_record_destroy(rec);
 	}
 

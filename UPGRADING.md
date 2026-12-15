@@ -101,8 +101,11 @@ Recommended procedure:
 
 # Upgrading asvalidation from 2.x to 3.0
 
-asvalidation 3.0 runs the same checks and fixes as 2.4, and keeps exit codes
-0, 1, 3 and 4. What changes is its output, a few options, and how it scans.
+asvalidation 3.0 runs the same fixes as 2.4, and keeps exit codes 0, 3 and 4.
+Exit code 1 now also covers a config-file error, after which 2.4 exited 0
+without scanning. The checks add language blob findings and count truncated
+list and map headers as Corrupted. What changes besides is its output, a few
+options, and how it scans.
 Scripts that read the output of 2.x need the changes below. Upgrading the
 `aerospike-asvalidation` package replaces 2.4.x, and installing 2.4.x again
 rolls it back; nothing else depends on the version you ran.
@@ -166,7 +169,7 @@ config file that sets one of the keys.
 |-----|-------------|
 | `-d`/`--directory` and `-F`/`--file-limit`, and the `directory` and `file-limit` keys | `-o FILE`, or `-o -` and a pipe to `split` |
 | `-N`/`--nice`, and the `bandwidth` key | `-L`/`--records-per-second` |
-| `-C`/`--compact`, and the `compact` key | nothing: the report holds no bin values |
+| `-C`/`--compact`, and the `compact` key | nothing: the report holds bin values only with `--include-bin-data`, which base64-encodes them |
 | `-m`/`--machine`, and the `machine` key | the JSON lines on standard error |
 | the `no-bins` key | nothing: it made the scan return no bins, so the run checked nothing and reported the data as clean |
 
@@ -175,14 +178,17 @@ but 2.x rejected them; they're gone from the documentation.
 
 ## `--parallel` and the scan
 
-2.x scanned node by node, and `--parallel` set how many nodes it scanned at
-once (10 by default), one scan each. 3.0 scans by partition, unless `-l` names
+2.x scanned node by node, and `--parallel` and the `parallel` config key set
+how many nodes it scanned at once (10 by default), one scan each. 3.0 scans by partition, unless `-l` names
 nodes: the namespace splits into `--parallel` ranges (1 by default), and each
 range is scanned from every node at once. So `--parallel N` now means N scans
 on every node. Leave it out to put the load of 2.x on each node. With `-l`,
 `--parallel` still sets the nodes scanned at once, 10 by default.
 `--records-per-second` is divided among the scans that run at once, so no
-server returns more than it, as in 2.x.
+server returns more than it, as in 2.x. The client runs each scan's node
+commands on a pool of 32 threads per `--parallel` scan, so up to 32 nodes
+serve all `--parallel` scans; on a larger cluster asvalidation runs fewer at
+once and says so.
 
 ## New findings, and new options
 
@@ -199,7 +205,8 @@ server returns more than it, as in 2.x.
   miscount the second.
 * `--fail-on-invalid-keys` exits with code 5 when a map key is one that
   Aerospike Database 7.1 and later refuse. Codes 3 and 4 take precedence.
-  Without the option, the exit codes are those of 2.x.
+  Without the option, the exit codes are those of 2.x, but for the config-file
+  errors above.
 * `--max-records` checks about N records, to sample the data before a full
   run. `--prefer-racks`, `--tls-name` and `--tls-log-session-info`, which the
   2.x documentation listed but 2.x rejected, now work.

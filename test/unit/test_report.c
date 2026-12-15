@@ -18,6 +18,7 @@
 // Tests of the report line format against the product specification's
 // examples, and of its JSON escaping and user key types.
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -299,6 +300,72 @@ test_key_types(void)
 }
 
 
+// A key stored as a double is a float, and one JSON can't hold, NaN or an
+// infinity, is null.
+static void
+test_float_keys(void)
+{
+	static const struct {
+		double d;
+		const char *json;
+	} keys[] = {
+		{ 1.5, "1.5" }, { -0.25, "-0.25" }, { NAN, "null" },
+		{ INFINITY, "null" }, { -INFINITY, "null" }
+	};
+
+	for (uint32_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+		trec t = { 0 };
+		as_double d;
+		char want[512];
+
+		as_key_init_int64(&t.rec.key, "test", "", 0);
+		as_double_init(&d, keys[i].d);
+		t.rec.key.valuep = (as_key_value *)&d;
+		set_digest(&t.rec, "0100000000000000000000000000000000000000");
+		report_add(&t.rr, add_bin(&t, 0, "l", AS_BYTES_LIST, 3, 0),
+				LABEL_PADDING, true);
+		snprintf(want, sizeof(want), "{\"version\":1,\"detected_at\":\"T\","
+				"\"namespace\":\"test\",\"partition\":1,"
+				"\"digest\":\"0100000000000000000000000000000000000000\","
+				"\"user_key\":{\"type\":\"float\",\"value\":%s},"
+				"\"generation\":0,\"bins\":[{\"name\":\"l\",\"type\":\"list\","
+				"\"particle_type\":20,\"size\":3,\"findings\":[{\"label\":"
+				"\"Padding\",\"fixable\":true}]}]}\n", keys[i].json);
+		check_line(keys[i].json, &t, "T", false, want);
+		t.rec.key.valuep = &t.rec.key.value;
+		destroy(&t, 1);
+	}
+}
+
+// The edges of the UTF-8 check: a 4-byte character passes, and a 4-byte lead
+// past U+10FFFF, a byte that never leads, and 3- and 4-byte overlong forms
+// each become U+FFFD for every byte. DEL passes, and backspace, form feed and
+// carriage return get their short escapes.
+static void
+test_escaping_edges(void)
+{
+	trec t = { 0 };
+	static const char key[] = "\xf0\x9f\x98\x80" "\xf4\x90\x80\x80" "\xf5"
+			"\xe0\x80\xaf" "\xf0\x80\x80\xaf" "\x7f\b\f\r";
+
+	as_key_init_str(&t.rec.key, "test", "", key);
+	set_digest(&t.rec, "0000000000000000000000000000000000000000");
+	report_add(&t.rr, add_bin(&t, 0, "l", AS_BYTES_LIST, 3, 0), LABEL_PADDING,
+			true);
+	check_line("escaping edges", &t, "T", false,
+			"{\"version\":1,\"detected_at\":\"T\",\"namespace\":\"test\","
+			"\"partition\":0,"
+			"\"digest\":\"0000000000000000000000000000000000000000\","
+			"\"user_key\":{\"type\":\"string\",\"value\":"
+			"\"\xf0\x9f\x98\x80"
+			"\\ufffd\\ufffd\\ufffd\\ufffd" "\\ufffd" "\\ufffd\\ufffd\\ufffd" "\\ufffd\\ufffd\\ufffd\\ufffd"
+			"\x7f\\b\\f\\r\"},"
+			"\"generation\":0,\"bins\":[{\"name\":\"l\",\"type\":\"list\","
+			"\"particle_type\":20,\"size\":3,\"findings\":[{\"label\":"
+			"\"Padding\",\"fixable\":true}]}]}\n");
+	destroy(&t, 1);
+}
+
 //==========================================================
 // Main.
 //
@@ -309,6 +376,8 @@ main(void)
 	test_spec_examples();
 	test_escaping();
 	test_key_types();
+	test_float_keys();
+	test_escaping_edges();
 	test_lang_blobs();
 
 	printf("test_report: %u checks, %u failures\n", g_checks, g_failures);

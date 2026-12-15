@@ -552,7 +552,8 @@ config_backup(toml_table_t *conftab, backup_config *c, const char *instance,
 
 		} else if (! strcasecmp("compact", name)) {
 			snprintf(errbuf, ERR_BUF_SIZE, "`%s` in `%s` section was removed in "
-					"asvalidation 3.0, because the report holds no bin values.",
+					"asvalidation 3.0. The report holds bin values only with "
+					"--include-bin-data, which base64-encodes them.",
 					name, asbackup);
 			removed_key = true;
 			return false;

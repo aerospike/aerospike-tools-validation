@@ -134,7 +134,7 @@ cdt_fix_list(aerospike *as, as_record *rec, as_bin *bin, cdt_fix *cf,
 	status = aerospike_key_operate(as, error, NULL, &rec->key, &ops, &op_rec);
 
 	if (status != AEROSPIKE_OK) {
-		err("as_testlist_op() returned %d - %s", error->code, error->message);
+		err("aerospike_key_operate() returned %d - %s", error->code, error->message);
 		as_operations_destroy(&ops);
 		atomic_incr(&stat->nf_failed);
 		return status;
@@ -197,7 +197,9 @@ set_list_fix(record_report *rr, const as_bin *bin, fix_result fix,
 	for (uint32_t i = 0; i < sizeof(labels) / sizeof(labels[0]); i++) {
 		finding *f = report_find(rr, bin, labels[i]);
 
-		if (f != NULL && f->fixable && f->fix == FIX_NONE) {
+		// The summary counts the bin's outcome, so the report records it, on a
+		// map's Order and Padding too, which no fix option covers.
+		if (f != NULL && f->fix == FIX_NONE) {
 			report_set_fix(f, fix, reason);
 		}
 	}
@@ -242,9 +244,8 @@ check_cdt_bin(as_bin *bin, backup_config *bc, uint32_t *deepest,
 
 	uint32_t walk_flags = wr.flags;
 
-	if (wr.depth > *deepest) {
-		*deepest = wr.depth;
-	}
+	// The client's node threads can share *deepest.
+	atomic_max(deepest, wr.depth);
 
 	if ((walk_flags & CDT_WALK_OVER) != 0) {
 		atomic_incr(&bc->cdt_depth_over);
@@ -318,13 +319,11 @@ check_cdt_bin(as_bin *bin, backup_config *bc, uint32_t *deepest,
 		report_add(rr, bin, LABEL_NON_STORAGE, false);
 	}
 
-	if (cf.st.cf_corrupt != 0 || walk_corrupt) {
-		// The walk found damage the check didn't, so it counts here.
+	// A bin has one unfixable reason. The walk's damage counts only when the
+	// check found no reason of its own.
+	if (cf.st.cf_corrupt != 0 || (walk_corrupt && cf.st.cannot_fix == 0)) {
 		if (cf.st.cf_corrupt == 0) {
-			if (cf.st.cannot_fix == 0) {
-				atomic_incr(&st->cannot_fix);
-			}
-
+			atomic_incr(&st->cannot_fix);
 			atomic_incr(&st->cf_corrupt);
 		}
 
@@ -370,9 +369,10 @@ find_finding(const as_vector *findings, const as_bin *bin)
 }
 
 // Sets the result of the vector and language blob fixes, of the kinds in
-// 'enabled', on each finding they cover.
+// 'enabled', on each finding of those kinds. vector_fix_record() counts the
+// findings it can't fix as failed, so the report says so too.
 static void
-report_vector_fix(record_report *rr, as_vector *findings, uint32_t enabled)
+report_vector_fix(record_report *rr, const as_vector *findings, uint32_t enabled)
 {
 	static const struct {
 		uint32_t kind;
@@ -384,7 +384,7 @@ report_vector_fix(record_report *rr, as_vector *findings, uint32_t enabled)
 	};
 
 	for (uint32_t i = 0; i < findings->size; i++) {
-		const vector_finding *vf = as_vector_get(findings, i);
+		const vector_finding *vf = as_vector_get((as_vector *)findings, i);
 
 		for (uint32_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); k++) {
 			if ((vf->kinds & enabled & kinds[k].kind) == 0) {
@@ -397,7 +397,7 @@ report_vector_fix(record_report *rr, as_vector *findings, uint32_t enabled)
 				f = report_find(rr, vf->bin, kinds[k].cdt_label);
 			}
 
-			if (f == NULL || ! f->fixable) {
+			if (f == NULL) {
 				continue;
 			}
 
@@ -408,7 +408,12 @@ report_vector_fix(record_report *rr, as_vector *findings, uint32_t enabled)
 
 			char reason[REPORT_REASON_SZ];
 
-			if (vf->status != AEROSPIKE_OK) {
+			if (! f->fixable) {
+				snprintf(reason, sizeof(reason), "the bytes are a map key or in "
+						"an ordered list, or the bin is nested too deep or "
+						"corrupted");
+			}
+			else if (vf->status != AEROSPIKE_OK) {
 				report_status_reason(vf->status, vf->error, reason,
 						sizeof(reason));
 			}
@@ -421,6 +426,9 @@ report_vector_fix(record_report *rr, as_vector *findings, uint32_t enabled)
 	}
 }
 
+// A list fix that writes its own bin only, not the whole record. A server
+// checks only the values it is sent, so another bin's vector findings don't
+// stop it.
 static bool
 single_bin_fix(const list_fix *lf)
 {

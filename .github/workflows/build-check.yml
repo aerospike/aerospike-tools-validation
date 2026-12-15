@@ -2,10 +2,11 @@
 #
 # Purpose: catch dependency / packaging regressions on every push, before
 # they reach the full release pipeline (build-and-release.yml), which builds
-# for 9 distros x 2 arches + macOS + signing + notarization.
+# and signs packages for 9 distros x 2 arches.
 #
 # This exercises both packaging paths (dpkg-deb on Ubuntu, rpmbuild on EL) on
-# amd64. macOS pkg builds are left to the release workflow. tests.yml verifies
+# amd64. The macOS package is for local development only, and no workflow
+# builds it. tests.yml verifies
 # the binary build via `make`; this adds the *packaging* step
 # (install_deps -> make -> make -C pkg).
 

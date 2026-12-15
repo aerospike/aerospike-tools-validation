@@ -102,11 +102,49 @@ test_rack_ids(void)
 	check_racks("1,,2", false, NULL, 0);
 }
 
+// What --tls-name and --prefer-racks set up, together and apart.
+static void
+test_client_options(void)
+{
+	as_config c;
+	as_policy_scan p;
+
+	as_config_init(&c);
+	as_policy_scan_init(&p);
+	as_config_add_hosts(&c, "a:3000,b:tls-b:3001", 3000);
+	set_client_options(&c, &p, "dflt", "3,1");
+
+	as_host *a = as_vector_get(c.hosts, 0);
+	as_host *b = as_vector_get(c.hosts, 1);
+
+	expect(a->tls_name != NULL && strcmp(a->tls_name, "dflt") == 0 &&
+			b->tls_name != NULL && strcmp(b->tls_name, "tls-b") == 0,
+			"client options", "TLS names");
+	expect(c.rack_aware && c.rack_ids != NULL && c.rack_ids->size == 2 &&
+			*(int *)as_vector_get(c.rack_ids, 0) == 3 &&
+			*(int *)as_vector_get(c.rack_ids, 1) == 1, "client options",
+			"rack IDs");
+	expect(p.replica == AS_POLICY_REPLICA_PREFER_RACK, "client options",
+			"scan prefers the racks");
+	as_config_destroy(&c);
+
+	as_config_init(&c);
+	as_policy_scan_init(&p);
+	as_config_add_hosts(&c, "a:3000", 3000);
+	set_client_options(&c, &p, NULL, NULL);
+	a = as_vector_get(c.hosts, 0);
+	expect(a->tls_name == NULL && ! c.rack_aware && c.rack_ids == NULL &&
+			p.replica != AS_POLICY_REPLICA_PREFER_RACK, "client options",
+			"neither option changes nothing");
+	as_config_destroy(&c);
+}
+
 int
 main(void)
 {
 	test_default_tls_name();
 	test_rack_ids();
+	test_client_options();
 
 	printf("test_hosts: %u checks, %u failures\n", g_checks, g_failures);
 

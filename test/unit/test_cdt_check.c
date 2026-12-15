@@ -616,6 +616,20 @@ test_ext_cut_short(void)
 		snprintf(name, sizeof(name), "key-ordered map ending in %s",
 				cuts[i].name);
 		check(name, map, 7 + cuts[i].sz, (expected){ .cf_corrupt = 1 });
+
+		// The same cut as the first element of a nested list, and as the first
+		// key of a nested map, which the order check compares from the
+		// container's first element: [1, [cut]] and [1, {cut: ...}].
+		uint8_t nested[6 + 6] = { 0x93, 0xc7, 0x00, 0x01, 0x01, 0x91 };
+
+		memcpy(nested + 6, cuts[i].bytes, cuts[i].sz);
+		snprintf(name, sizeof(name), "ordered list ending in [%s]",
+				cuts[i].name);
+		check(name, nested, 6 + cuts[i].sz, (expected){ .cf_corrupt = 1 });
+		nested[5] = 0x81;
+		snprintf(name, sizeof(name), "ordered list ending in {%s: ...}",
+				cuts[i].name);
+		check(name, nested, 6 + cuts[i].sz, (expected){ .cf_corrupt = 1 });
 	}
 }
 

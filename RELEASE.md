@@ -1,7 +1,12 @@
 ## Breaking Changes
 asvalidation 3.0.0 changes its output. Scripts that read the 2.x output file,
 the summary log lines or the `--machine` file need changes, and a few options
-were removed. The checks, the fixes and exit codes 0, 1, 3 and 4 are unchanged.
+were removed. `--parallel` and the `parallel` config key now set how many scans
+each node serves at once (default 1), not how many nodes are scanned at once
+(default 10); with `--node-list` they still count nodes. The fixes and exit
+codes 0, 3 and 4 are unchanged. Exit code 1 now also covers a config-file
+error, after which 2.4.0 exited 0 without scanning. The checks add language
+blob findings and count truncated list and map headers as Corrupted.
 See [UPGRADING.md](https://github.com/aerospike/aerospike-tools-validation/blob/3.0.0/UPGRADING.md#upgrading-asvalidation-from-2x-to-30).
 
 ## New Features
@@ -9,7 +14,7 @@ See [UPGRADING.md](https://github.com/aerospike/aerospike-tools-validation/blob/
 * [TOOLS-4727] - (ASVALIDATION) On a terminal, a progress bar shows the records checked, the rate and the time left, and the summary is a set of tables. When standard error is redirected, asvalidation writes a JSON status line about once a second and one JSON summary line at the end. Standard output carries only the report, with `-o -`.
 * [TOOLS-3117] - (ASVALIDATION) Add `--max-records` and the `max-records` config key, to check about N records, in a validation or a fix run, with or without `--partition-list` or `--node-list`.
 * [TOOLS-4736] - (ASVALIDATION) Find language-specific blobs: bins of particle types 7 to 12, which old Java, C#, Python, Ruby, PHP and Erlang clients serialized, and lists and maps that hold them. Add `--language-blob-fix`, which rewrites them as blobs with the same bytes.
-* [TOOLS-4737] - (ASVALIDATION) Add `--fail-on-invalid-keys`, which exits with code 5 when a map key is one that Aerospike Database 7.1 and later refuse.
+* [TOOLS-4737] - (ASVALIDATION) Add `--fail-on-invalid-keys`, which exits with code 5 when a map key is one that Aerospike Database 7.1 and later refuse: anything but an integer, a string, or a blob of the generic blob type.
 
 ## Improvements
 * [TOOLS-3117] - (ASVALIDATION) Scan by partition, in `--parallel` ranges, so `--max-records` caps the whole run and `--prefer-racks` applies. `--node-list` still scans node by node. `--records-per-second` is divided among the scans running at once.

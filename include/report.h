@@ -133,7 +133,7 @@ finding *report_find(record_report *rr, const as_bin *bin,
 void report_set_fix(finding *f, fix_result fix, const char *reason);
 
 // Why a write failed: "record changed since it was read" for a generation
-// mismatch or a missing record, otherwise "server error <code>: <message>".
+// mismatch or a missing record, otherwise "error <code>: <message>".
 void report_status_reason(as_status status, const char *message, char *out,
 		size_t out_sz);
 

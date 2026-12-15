@@ -43,6 +43,37 @@ LANGS = ["mode", "bins", "reasons", "fixed", "fix_failed", "cdt_bins",
 LANGUAGES = ["Java", "C#", "Python", "Ruby", "PHP", "Erlang"]
 
 
+def _no_constant(name):
+    raise ValueError(f"{name} isn't JSON")
+
+
+def _no_dup_keys(pairs):
+    keys = [k for k, _ in pairs]
+
+    if len(keys) != len(set(keys)):
+        raise ValueError(f"duplicate keys in {keys}")
+
+    return dict(pairs)
+
+
+def strict_loads(text):
+    """json.loads, refusing NaN, Infinity and duplicate keys."""
+    return json.loads(text, parse_constant=_no_constant,
+                      object_pairs_hook=_no_dup_keys)
+
+
+def counts_ok(where, obj, skip, problems):
+    """Every count in obj, nested, is an int of 0 or more."""
+    for k, v in obj.items():
+        if k in skip:
+            continue
+
+        if isinstance(v, dict):
+            counts_ok(f"{where} {k}", v, skip, problems)
+        elif isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            problems.append(f"{where}: {k} {v!r} isn't a count")
+
+
 def keys_in_order(where, obj, want, optional, problems):
     got = list(obj)
 
@@ -59,6 +90,8 @@ def check_status(where, s, problems):
 
     if not 0 <= s.get("percent_complete", -1) <= 100:
         problems.append(f"{where}: percent_complete {s.get('percent_complete')}")
+
+    counts_ok(where, s, {"version", "type", "ts"}, problems)
 
 
 def check_summary(where, s, problems):
@@ -85,6 +118,8 @@ def check_summary(where, s, problems):
         if list(lb.get("reasons", {})) != LANGUAGES:
             problems.append(f"{where}: languages {list(lb.get('reasons', {}))}")
 
+    counts_ok(where, s, {"version", "type", "ts", "mode"}, problems)
+
 
 def load(path, lenient=False, min_status=0):
     """Returns the summary line, the status lines, and the problems."""
@@ -92,15 +127,20 @@ def load(path, lenient=False, min_status=0):
     statuses = []
     summary = None
 
-    with open(path, encoding="utf-8") as f:
-        lines = f.read().splitlines()
+    # Split on line feeds only: splitlines() also splits on U+2028, which JSON
+    # allows inside strings.
+    with open(path, "rb") as f:
+        lines = f.read().decode("utf-8").split("\n")
+
+    if lines and lines[-1] == "":
+        lines.pop()
 
     if not lines or not BANNER.match(lines[0]):
         problems.append(f"line 1: not the banner: {lines[:1]}")
 
     for n, line in enumerate(lines[1:], 2):
         try:
-            obj = json.loads(line)
+            obj = strict_loads(line)
         except ValueError:
             if not lenient:
                 problems.append(f"line {n}: not JSON: {line}")
