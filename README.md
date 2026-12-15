@@ -483,6 +483,17 @@ other servers run from the CE images.
 
     make e2e
 
+Test against the newest patch release of each of those lines, and the newest
+minor release of 8.1 and 8.2. To see which pinned images in test/e2e/lib.sh
+have a newer release on Docker Hub, run:
+
+    make e2e-images
+
+To move those pins to the newer releases, run
+`python3 test/e2e/check_images.py --update`, then `make e2e`. The e2e server
+images workflow runs the check every Monday and opens a GitHub issue when a
+pin is behind. 4.9, 5.7 and 6.4 get no new releases, so they aren't checked.
+
 To compare this tree's scan speed with a release's (needs Docker and python3):
 
     make bench BENCH_ARGS="-b 2.4.0"
