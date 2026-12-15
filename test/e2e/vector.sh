@@ -271,6 +271,24 @@ sys.exit(not sets or not sets <= {"lang", "vec"})' "$work/report.ndjson" ||
 
 	local n_failed=$((lang_bins + lang_cdt - lang_fixable))
 
+	# Each fix option rewrites only its own kind: --vector-fix alone leaves the
+	# language blobs, and --language-blob-fix alone the vector bytes.
+	validate -s lang --vector-fix
+	echo "  vector fix alone: exit $rc, vector $vector, language blobs $lang"
+	[ "$(echo "$lang" | cut -d: -f3,4)" = "0:0" ] ||
+		fail "vector fix alone: language blob fixes $lang"
+	[ "$(echo "$vector" | cut -d: -f5)" -ge 1 ] ||
+		fail "vector fix alone: no vector bytes fixed in $vector"
+
+	load_data lang >/dev/null || fail "lang reload"
+	validate -s lang --language-blob-fix
+	echo "  language blob fix alone: exit $rc, vector $vector, language blobs $lang"
+	[ "$(echo "$vector" | cut -d: -f5,6)" = "0:0" ] ||
+		fail "language blob fix alone: vector fixes $vector"
+	[ "$(echo "$lang" | cut -d: -f3)" -ge 1 ] ||
+		fail "language blob fix alone: no language blobs fixed in $lang"
+
+	load_data lang >/dev/null || fail "lang reload"
 	validate -s lang --language-blob-fix --vector-fix --include-bin-data
 	echo "  language blob fix: exit $rc, $lang"
 	[ "$lang" = "$lang_bins:$lang_cdt:$lang_fixable:$n_failed" ] ||
@@ -352,6 +370,14 @@ test_image() {
 		fail "--fail-on-invalid-keys: exit code $rc, expected $want_keys_rc"
 
 	if [ "$want_keys_rc" = 5 ]; then
+		# The list bin [{vector: 1}] alone, in its own partition, exits 5 too.
+		local part
+		part=$(grep "^LIST_KEY_PARTITION " "$work/load.txt" | awk '{ print $2 }')
+		validate -X "$part" --fail-on-invalid-keys
+		echo "  list bin's map key alone, -X $part: exit $rc"
+		[ "$rc" = 5 ] ||
+			fail "list bin's map key, -X $part: exit code $rc, expected 5"
+
 		validate --fail-on-invalid-keys --fail-on-vector
 		echo "  --fail-on-invalid-keys --fail-on-vector: exit $rc"
 		[ "$rc" = 4 ] ||

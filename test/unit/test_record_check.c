@@ -127,6 +127,13 @@ static const uint8_t LIST_VECTOR_ERLANG[] = {
 	0x92, 0xc4, 0x02, 0x10, 0xaa, 0xa2, 0x0c, 0x01
 };
 static const uint8_t JAVA_STREAM[] = { 0xac, 0xed, 0x00, 0x05 };
+// {"a": {meta: [1]}, "b": wildcard}: the walk finds the nested map corrupt,
+// and the check finds the wildcard non-storage. A bin has one unfixable
+// reason, the check's.
+static const uint8_t MAP_NONSTORAGE_WALK_CORRUPT[] = {
+	0x82, 0xa2, 0x03, 'a', 0x81, 0xc7, 0x00, 0x01, 0x91, 0x01,
+	0xa2, 0x03, 'b', 0xd4, 0xff, 0x00
+};
 
 static uint8_t g_deep[66];
 static uint8_t g_deep_empty[65];
@@ -388,6 +395,11 @@ test_labels(void)
 		{ "list holding a wildcard", { "l", AS_BYTES_LIST, LIST_NONSTORAGE,
 				sizeof(LIST_NONSTORAGE) },
 				{ "l Has non-storage unfixable", "", "" } },
+		{ "map with a wildcard and a corrupt nested map", { "m",
+				AS_BYTES_MAP, MAP_NONSTORAGE_WALK_CORRUPT,
+				sizeof(MAP_NONSTORAGE_WALK_CORRUPT) },
+				{ "m Has non-storage unfixable", "m Corrupted unfixable",
+				"m Corrupted unfixable" } },
 		{ "list nested 65 levels", { "l", AS_BYTES_LIST, g_deep,
 				sizeof(g_deep) },
 				{ "l Rejected by server 8.2+ unfixable",

@@ -165,16 +165,6 @@ open_file(const char *file_path, FILE **fd, void **fd_buf)
 	return true;
 }
 
-static void
-atomic_max(uint32_t *target, uint32_t value)
-{
-	uint32_t cur = atomic_load(target);
-
-	while (value > cur && ! __atomic_compare_exchange_n(target, &cur, value,
-			false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
-	}
-}
-
 ///
 /// Checks one scanned record, and writes its report line to the output file if it has a
 /// finding.
@@ -212,8 +202,10 @@ scan_record(per_node_context *pnc, const as_val *val)
 
 	// Each job's scan stops at its share of --max-records, so this only holds
 	// the run to the cap if a scan returns more than its share.
-	if (__atomic_add_fetch(&pnc->conf->rec_count_checked, 1, __ATOMIC_RELAXED) >
-			max && max != 0) {
+	uint64_t checked = atomic_incr(&pnc->conf->rec_count_checked);
+
+	// Counted on every record, capped or not, so the check of max comes second.
+	if (max != 0 && checked > max) {
 		__atomic_sub_fetch(&pnc->conf->rec_count_checked, 1, __ATOMIC_RELAXED);
 		return true;
 	}
@@ -248,10 +240,11 @@ scan_record(per_node_context *pnc, const as_val *val)
 		return false;
 	}
 
-	++pnc->rec_count_node;
+	// With a concurrent partition scan, the client's node threads share pnc.
+	atomic_incr(&pnc->rec_count_node);
 	atomic_incr(&pnc->conf->rec_count_total);
 
-	pnc->byte_count_node += bytes;
+	atomic_add(&pnc->byte_count_node, bytes);
 	atomic_add(&pnc->conf->byte_count_total, bytes);
 
 	return true;
@@ -281,7 +274,7 @@ scan_callback(const as_val *val, void *cont)
 	// The client reports a scan its callback stopped as complete, so the
 	// stop is recorded here.
 	if (! scan_record(pnc, val)) {
-		pnc->failed = true;
+		atomic_store(&pnc->failed, true);
 		return false;
 	}
 
@@ -674,7 +667,8 @@ parse_partition_range(char *str, as_partition_filter *range)
 
 	if (better_atoi(str, &begin) && begin < MAX_PARTITIONS) {
 		if (p != NULL) {
-			rv = better_atoi(p, &count) && (begin + count) <= MAX_PARTITIONS;
+			rv = better_atoi(p, &count) && count >= 1 &&
+					count <= MAX_PARTITIONS - begin;
 		}
 		else {
 			rv = true;
@@ -782,7 +776,8 @@ parse_partition_list(const char* partition_str, as_vector* filters_v)
 	cf_free(clone);
 
 	if (! sort_partition_filters(filters_v)) {
-		err("Range overlap in partition list '%s'", partition_str);
+		err("Range overlap in partition list '%.200s%s'", partition_str,
+				strlen(partition_str) > 200 ? "..." : "");
 		return false;
 	}
 
@@ -1176,8 +1171,14 @@ static void
 sig_hand(int32_t sig)
 {
 	(void)sig;
-	err("### Validation interrupted ###");
 	stop = true;
+
+	// err() takes the log lock, which this thread may hold in the middle of a
+	// blocked write to stderr. write() takes no lock.
+	static const char msg[] = "### Validation interrupted ###\n";
+	ssize_t rv = write(STDERR_FILENO, msg, sizeof(msg) - 1);
+
+	(void)rv;
 }
 
 ///
@@ -1314,7 +1315,7 @@ usage(const char *name)
 	fprintf(stderr, "                      Exit with code %d if any map key is one Aerospike\n",
 			EXIT_INVALID_KEYS);
 	fprintf(stderr, "                      Database 7.1 and later refuse: anything but an\n");
-	fprintf(stderr, "                      integer, a non-empty string or a non-empty blob.\n");
+	fprintf(stderr, "                      integer, a string or a generic blob.\n");
 	fprintf(stderr, "                      Exit codes %d and %d take precedence. Cannot be used\n",
 			EXIT_CDT_DEPTH, EXIT_VECTOR);
 	fprintf(stderr, "                      with --no-cdt-check-map-keys or --vector-check-only.\n");
@@ -1430,7 +1431,8 @@ usage(const char *name)
 	fprintf(stderr, "                      --partition-list filters, each scan reading from\n");
 	fprintf(stderr, "                      every node at once, so each node serves this many\n");
 	fprintf(stderr, "                      scans. Default: 1. --records-per-second is divided\n");
-	fprintf(stderr, "                      among them.\n");
+	fprintf(stderr, "                      among them. Clusters of more than 32 nodes run\n");
+	fprintf(stderr, "                      fewer at once, with a warning.\n");
 	fprintf(stderr, "  --prefer-racks <rack id 1>[,<rack id 2>[,...]]\n");
 	fprintf(stderr, "                      Read each partition from a node on these racks,\n");
 	fprintf(stderr, "                      in this order of preference, when one holds it.\n");
@@ -1445,8 +1447,8 @@ usage(const char *name)
 	fprintf(stderr, "  -X, --partition-list <filter[,<filter>[...]]>\n");
 	fprintf(stderr, "                      List of partitions to validate. Partition filters can be ranges, individual partitions, or \n");
 	fprintf(stderr, "                      records after a specific digest within a single partition.\n");
-	fprintf(stderr, "                      Each filter is one scan, so --parallel can run at most as many at once\n");
-	fprintf(stderr, "                      as there are filters. Split a range into several filters for more.\n");
+	fprintf(stderr, "                      A single range is split into up to --parallel ranges, as the whole\n");
+	fprintf(stderr, "                      namespace is. A digest, or each of several filters, is one scan.\n");
 	fprintf(stderr, "                      Filter: <begin partition>[-<partition count>]|<digest>\n");
 	fprintf(stderr, "                      begin partition: 0-4095\n");
 	fprintf(stderr, "                      partition count: 1-4096 Default: 1\n");
@@ -1733,8 +1735,9 @@ main(int32_t argc, char **argv)
 			break;
 
 		case 'C':
-			err("--compact (-C) was removed in asvalidation 3.0, since the report "
-					"holds no bin values.");
+			err("--compact (-C) was removed in asvalidation 3.0. The report holds "
+					"bin values only with --include-bin-data, which base64-encodes "
+					"them.");
 			goto cleanup1;
 
 		case 'B':
@@ -1948,7 +1951,7 @@ main(int32_t argc, char **argv)
 
 	if (strcmp(conf.output_file, "-") != 0 &&
 			stat(conf.output_file, &out_st) == 0 && S_ISDIR(out_st.st_mode)) {
-		err("%s is a directory. -o takes a file path, such as %s/out.asb.",
+		err("%s is a directory. -o takes a file path, such as %s/report.ndjson.",
 				conf.output_file, conf.output_file);
 		goto cleanup1;
 	}
@@ -2044,7 +2047,8 @@ main(int32_t argc, char **argv)
 		}
 
 		if (! parse_partition_list(conf.partition_str, &conf.filters_v)) {
-			err("Error while parsing partition-list '%s'", conf.partition_str);
+			err("Error while parsing partition-list '%.200s%s'",
+					conf.partition_str, strlen(conf.partition_str) > 200 ? "..." : "");
 			goto cleanup1;
 		}
 	}
@@ -2076,21 +2080,19 @@ main(int32_t argc, char **argv)
 	as_conf.policies.operate.base.error_detail_verbosity =
 			AS_ERROR_DETAIL_MESSAGE;
 	as_conf.use_services_alternate = conf.use_services_alternate;
+	// A partition scan runs its node commands on the client's thread pool, so
+	// the pool caps the scans that run at once on all nodes together. Size it
+	// for --parallel scans on up to 32 nodes; larger clusters lower the
+	// scans run at once below.
+	as_conf.thread_pool_size = (uint32_t)conf.parallel * 32 > as_conf.thread_pool_size ?
+			(uint32_t)conf.parallel * 32 : as_conf.thread_pool_size;
 
 	if (! as_config_add_hosts(&as_conf, conf.host, (uint16_t)conf.port)) {
 		err("Invalid conf.host(s) string %s", conf.host);
 		goto cleanup3;
 	}
 
-	if (conf.tls_name != NULL) {
-		set_default_tls_name(&as_conf, conf.tls_name);
-	}
-
-	if (conf.prefer_racks != NULL) {
-		as_conf.rack_aware = true;
-		parse_rack_ids(conf.prefer_racks, &as_conf);
-		policy.replica = AS_POLICY_REPLICA_PREFER_RACK;
-	}
+	set_client_options(&as_conf, &policy, conf.tls_name, conf.prefer_racks);
 
 	if (conf.auth_mode && ! as_auth_mode_from_string(&as_conf.auth_mode,
 			conf.auth_mode)) {
@@ -2252,6 +2254,21 @@ main(int32_t argc, char **argv)
 
 	if (! by_node) {
 		scan.concurrent = true;
+
+		// Each scan takes a pool thread per node.
+		uint32_t pool = as.config.thread_pool_size;
+		uint32_t fit = n_node_names > 1 ? pool / n_node_names : n_threads;
+
+		if (fit == 0) {
+			fit = 1;
+		}
+
+		if (n_threads > fit) {
+			err("Warning: the client's %u threads run %u scans at once on %u "
+					"nodes, not --parallel %u", pool, fit, n_node_names, n_threads);
+			n_threads = fit;
+		}
+
 		// A node serves up to n_threads scans at once.
 		job_rps = scan_plan_rps(policy.records_per_second, &n_threads);
 	}
@@ -2281,12 +2298,23 @@ main(int32_t argc, char **argv)
 	}
 
 	uint32_t n_queued = 0;
+	// Partition jobs share --max-records by their partition counts, a digest
+	// counting as one. Node jobs share it evenly.
+	uint32_t *weights = NULL;
+
+	if (! by_node && conf.max_records != 0) {
+		weights = safe_malloc(n_jobs * sizeof(uint32_t));
+
+		for (uint32_t i = 0; i < n_jobs; i++) {
+			weights[i] = ((as_partition_filter *)as_vector_get(filters, i))->count;
+		}
+	}
 
 	for (uint32_t i = 0; i < n_jobs; i++) {
 		// Each job gets its share of --max-records. A cap below the number of
 		// jobs leaves some with none, and those don't run.
 		backup_args.max_records = conf.max_records == 0 ? 0 :
-				scan_plan_quota(conf.max_records, n_jobs, i);
+				scan_plan_quota(conf.max_records, weights, n_jobs, i);
 
 		if (conf.max_records != 0 && backup_args.max_records == 0) {
 			continue;
@@ -2321,11 +2349,14 @@ main(int32_t argc, char **argv)
 
 		if (cf_queue_push(job_queue, &backup_args) != CF_QUEUE_OK) {
 			err("Error while queueing backup job");
+			cf_free(weights);
 			goto cleanup8;
 		}
 
 		n_queued++;
 	}
+
+	cf_free(weights);
 
 	if (filters->size > 0) {
 		as_vector_destroy(filters);
@@ -2404,7 +2435,7 @@ cleanup9:
 			atomic_load(&conf.cdt_list.cf_invalidkey) +
 					atomic_load(&conf.cdt_map.cf_invalidkey) != 0) {
 		snprintf(exit_reason, sizeof(exit_reason), "Exiting with code %d: "
-				"map keys that Aerospike Database 7.1 and later refuse.",
+				"some map keys are ones that Aerospike Database 7.1 and later refuse.",
 				EXIT_INVALID_KEYS);
 		res = EXIT_INVALID_KEYS;
 	}
@@ -2428,6 +2459,11 @@ cleanup6:
 	if (safe_join(counter_thread, NULL) != 0) {
 		err_code("Error while joining counter thread");
 		res = EXIT_FAILURE;
+	}
+
+	// A later failure overrides the --fail-on reason.
+	if (res == EXIT_FAILURE) {
+		exit_reason[0] = 0;
 	}
 
 	print_summary(&conf, n_node_names, res != EXIT_FAILURE,

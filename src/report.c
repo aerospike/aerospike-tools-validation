@@ -430,7 +430,8 @@ report_status_reason(as_status status, const char *message, char *out,
 		return;
 	}
 
-	snprintf(out, out_sz, "server error %d: %s", status, message);
+	// Client-side failures, such as timeouts, land here too.
+	snprintf(out, out_sz, "error %d: %s", status, message);
 }
 
 void

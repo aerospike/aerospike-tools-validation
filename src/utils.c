@@ -17,6 +17,7 @@
 
 #include <aerospike/as_exp.h>
 
+#include <summary.h>
 #include <utils.h>
 
 #if defined __APPLE__
@@ -36,7 +37,7 @@ static pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 // The progress bar on the terminal's last line, or "" when none is shown. A
 // log line clears it, and redraws it below.
-static char log_bar_line[512];
+static char log_bar_line[PROGRESS_LINE_SZ];
 
 static void
 bar_clear(void)
@@ -1042,6 +1043,26 @@ set_filter_exp(const as_vector *sets)
 
 	cf_free(table);
 	return exp;
+}
+
+///
+/// Applies --tls-name and --prefer-racks, either of which can be NULL: the
+/// default TLS name goes on each host that doesn't give one, and with rack IDs
+/// the client is rack aware and the scan prefers those racks.
+///
+void
+set_client_options(as_config *as_conf, as_policy_scan *policy,
+		const char *tls_name, const char *prefer_racks)
+{
+	if (tls_name != NULL) {
+		set_default_tls_name(as_conf, tls_name);
+	}
+
+	if (prefer_racks != NULL) {
+		as_conf->rack_aware = true;
+		parse_rack_ids(prefer_racks, as_conf);
+		policy->replica = AS_POLICY_REPLICA_PREFER_RACK;
+	}
 }
 
 ///

@@ -92,7 +92,7 @@ test_quotas(void)
 			uint32_t n_zero = 0;
 
 			for (uint32_t i = 0; i < jobs[j]; i++) {
-				uint64_t q = scan_plan_quota(caps[c], jobs[j], i);
+				uint64_t q = scan_plan_quota(caps[c], NULL, jobs[j], i);
 
 				sum += q;
 				min = q < min ? q : min;
@@ -106,6 +106,54 @@ test_quotas(void)
 					"jobs without a quota", caps[c], jobs[j]);
 		}
 	}
+}
+
+// Weighted by partition count, an uneven -X list gets shares that add up to
+// the cap and follow the weights: -X 0-4095,4095 puts nearly all of the cap on
+// the 4095-partition job.
+static void
+test_weighted_quotas(void)
+{
+	static const uint32_t w2[] = { 4095, 1 };
+	static const uint32_t w4[] = { 1000, 1, 3095, 1 };
+	static const uint32_t w1[] = { 7 };
+	static const struct {
+		const uint32_t *w;
+		uint32_t n;
+	} sets[] = { { w2, 2 }, { w4, 4 }, { w1, 1 } };
+	static const uint64_t caps[] = { 1, 3, 100, 100000, 1000000007,
+			UINT64_MAX / 2 };
+
+	for (uint32_t s = 0; s < sizeof(sets) / sizeof(sets[0]); s++) {
+		uint64_t total = 0;
+
+		for (uint32_t i = 0; i < sets[s].n; i++) {
+			total += sets[s].w[i];
+		}
+
+		for (uint32_t c = 0; c < sizeof(caps) / sizeof(caps[0]); c++) {
+			uint64_t sum = 0;
+			bool close = true;
+
+			for (uint32_t i = 0; i < sets[s].n; i++) {
+				uint64_t q = scan_plan_quota(caps[c], sets[s].w, sets[s].n, i);
+				uint64_t ideal = (uint64_t)((unsigned __int128)caps[c] *
+						sets[s].w[i] / total);
+
+				sum += q;
+				close = close && q >= ideal && q <= ideal + 1;
+			}
+
+			expect(sum == caps[c], "weighted quota sum", caps[c], sets[s].n);
+			expect(close, "weighted quota follows the weights", caps[c],
+					sets[s].n);
+		}
+	}
+
+	// The case from the review: 100000 over 4095 and 1 partitions.
+	expect(scan_plan_quota(100000, w2, 2, 0) == 99976 &&
+			scan_plan_quota(100000, w2, 2, 1) == 24, "-X 0-4095,4095 shares",
+			100000, 2);
 }
 
 // Each node serves at most n_threads scans at once, each at its share, so the
@@ -130,6 +178,10 @@ test_rps(void)
 
 	expect(scan_plan_rps(0, &n_threads) == 0 && n_threads == 10,
 			"no rps limit", 0, n_threads);
+
+	n_threads = 0;
+	expect(scan_plan_rps(10, &n_threads) == 10 && n_threads == 0,
+			"no threads", 10, n_threads);
 }
 
 int
@@ -137,6 +189,7 @@ main(void)
 {
 	test_ranges();
 	test_quotas();
+	test_weighted_quotas();
 	test_rps();
 
 	printf("test_scan_plan: %u checks, %u failures\n", g_checks, g_failures);

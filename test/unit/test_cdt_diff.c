@@ -47,7 +47,6 @@
 #define N_STRICT_CASES 50000
 #define N_KEY_CASES 50000
 #define N_DUP_CASES 20000
-#define SORTED_MIN 8 // DUP_KEY_SORT_MIN in cdt_check.c
 #define MAX_PRINTED 5
 
 typedef struct gen_cfg_s {
@@ -917,7 +916,7 @@ test_dup_keys(void)
 
 		n_dup += ref ? 1 : 0;
 
-		if (reached && n >= SORTED_MIN &&
+		if (reached && n >= DUP_KEY_SORT_MIN &&
 				all_keys_sortable(tb.buf + contents, tb.sz - contents)) {
 			n_sorted++;
 		}

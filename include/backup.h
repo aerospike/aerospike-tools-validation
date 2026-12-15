@@ -52,6 +52,17 @@
 #define atomic_load(_target) __atomic_load_n(_target, __ATOMIC_RELAXED)
 #define atomic_store(_target, _value) __atomic_store_n(_target, _value, __ATOMIC_RELAXED)
 
+// Raises *target to value if value is larger.
+static inline void
+atomic_max(uint32_t *target, uint32_t value)
+{
+	uint32_t cur = atomic_load(target);
+
+	while (value > cur && ! __atomic_compare_exchange_n(target, &cur, value,
+			false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+	}
+}
+
 typedef struct cdt_stats_s {
 	uint64_t count;
 	uint64_t fixed;
@@ -155,8 +166,9 @@ typedef struct {
 } backup_thread_args;
 
 ///
-/// The per-node context for information about the currently processed cluster node. Each backup
-/// thread creates one of these for each node that it scans.
+/// The context of one scan job. Each validation thread creates one for each job it runs. In
+/// a partition scan of several nodes, the client's node threads share it, so its counters
+/// change only atomically.
 ///
 typedef struct {
 	char node_name[AS_NODE_NAME_SIZE];  ///< The node ID of the currently processed cluster node.

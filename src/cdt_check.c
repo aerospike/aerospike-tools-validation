@@ -28,9 +28,6 @@
 // Typedefs & constants.
 //
 
-// From this many keys up, sorting is faster than comparing every pair.
-#define DUP_KEY_SORT_MIN 8
-
 
 //==========================================================
 // Functions.
@@ -39,6 +36,12 @@
 static void
 cdt_stats_add(cdt_stats *total, const cdt_stats *st)
 {
+	// Most bins are clean; skip the shared atomics for them.
+	if ((st->need_fix | st->nf_order | st->nf_padding | st->cannot_fix |
+			st->cf_dupkey | st->cf_nonstorage | st->cf_corrupt) == 0) {
+		return;
+	}
+
 	atomic_add(&total->need_fix, st->need_fix);
 	atomic_add(&total->nf_order, st->nf_order);
 	atomic_add(&total->nf_padding, st->nf_padding);
@@ -202,10 +205,12 @@ key_sortable(const msgpack_in *mp)
 	}
 }
 
-// Return true if two keys are equal. Sorts the keys when there are at least
-// DUP_KEY_SORT_MIN of them and key_sortable() accepts every one, otherwise
-// compares every pair. The contents have already been parsed, so every element
-// is complete.
+// Return true if two keys are equal. From DUP_KEY_SORT_MIN keys up, sorts the
+// keys key_sortable() accepts and compares the others pair by pair: those are
+// of other types, and msgpack_cmp() orders types first, so one of them can
+// only equal another. Wildcards, which compare equal to anything, never get
+// here: they are non-storage, which the caller rules out first. The contents
+// have already been parsed, so every element is complete.
 static bool
 cdt_map_dup_key_check(uint32_t ele_count, const uint8_t *contents,
 		uint32_t content_sz)
@@ -216,26 +221,29 @@ cdt_map_dup_key_check(uint32_t ele_count, const uint8_t *contents,
 
 	// A key and its value take at least 2 bytes, whatever the header claims.
 	uint32_t max_keys = content_sz / 2 < ele_count ? content_sz / 2 : ele_count;
-	uint32_t *keys = cf_malloc(2 * (size_t)max_keys * sizeof(uint32_t));
+	// The sortable keys, the sort's scratch, and the other keys.
+	uint32_t *keys = cf_malloc(3 * (size_t)max_keys * sizeof(uint32_t));
 
 	if (keys == NULL) {
 		return dup_key_check_pairs(ele_count, contents, content_sz);
 	}
 
+	uint32_t *others = keys + 2 * (size_t)max_keys;
 	msgpack_in mp = {
 			.buf = contents,
 			.buf_sz = content_sz
 	};
 
 	uint32_t n_keys = 0;
+	uint32_t n_others = 0;
 
-	while (n_keys < max_keys && mp.offset < content_sz) {
-		if (! key_sortable(&mp)) {
-			cf_free(keys);
-			return dup_key_check_pairs(ele_count, contents, content_sz);
+	while (n_keys + n_others < max_keys && mp.offset < content_sz) {
+		if (key_sortable(&mp)) {
+			keys[n_keys++] = mp.offset;
 		}
-
-		keys[n_keys++] = mp.offset;
+		else {
+			others[n_others++] = mp.offset;
+		}
 
 		if (msgpack_sz_rep(&mp, 2) == 0) {
 			break;
@@ -244,6 +252,13 @@ cdt_map_dup_key_check(uint32_t ele_count, const uint8_t *contents,
 
 	bool dup = key_sort_find_dup(contents, content_sz, keys, keys + max_keys,
 			n_keys);
+
+	for (uint32_t i = 0; ! dup && i < n_others; i++) {
+		for (uint32_t j = i + 1; ! dup && j < n_others; j++) {
+			dup = key_cmp(contents, content_sz, others[i], others[j]) ==
+					MSGPACK_CMP_EQUAL;
+		}
+	}
 
 	cf_free(keys);
 

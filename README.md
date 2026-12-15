@@ -78,7 +78,7 @@ A minimal set of options to run this tool.
 |--vector-check-only | Only run the vector checks, and the depth check that shares their walk. Faster; cannot be combined with `--cdt-check-depth-only`, `--cdt-fix-ordered-list-unique` or `--language-blob-fix`.|
 |--language-blob-fix | Rewrite language-specific blobs (particle types 7 to 12) as blobs with the same bytes: a bin as a blob, and bytes with type byte 7 to 12 in a list or map with type byte 4. Only those bins are written, with a generation check, in the same write as `--vector-fix`. Language blobs in a map key or an ordered list are not changed and count as fix failed. Cannot be combined with `--cdt-check-depth-only` or `--vector-check-only`, which skip the language blob check.|
 |--fail-on-vector | Exit with code 4 if any bin is a malformed vector or a list or map holds vector bytes. With `--vector-fix`, only those left unfixed count. Exit code 3 from `--fail-on-cdt-depth` takes precedence.|
-|--fail-on-invalid-keys | Exit with code 5 if any map key is one Aerospike Database 7.1 and later refuse: anything but an integer, a non-empty string, or a non-empty blob of the generic blob type. Run it before an upgrade to 7.1. Exit codes 3 and 4 take precedence. Cannot be combined with `--no-cdt-check-map-keys` or `--vector-check-only`, which skip the map key check.|
+|--fail-on-invalid-keys | Exit with code 5 if any map key is one Aerospike Database 7.1 and later refuse: anything but an integer, a string, or a blob of the generic blob type. Run it before an upgrade to 7.1. Exit codes 3 and 4 take precedence. Cannot be combined with `--no-cdt-check-map-keys` or `--vector-check-only`, which skip the map key check.|
 | -n | Namespace |
 | -o | The findings report file, or `-` for stdout |
 | `-Z` or `--usage` | Get a comprehensive list of options for tool |
@@ -173,7 +173,7 @@ Default number of partitions to scan: 0 to 4095: all partitions.
 | `-U USER` or `--user USER`                                         | -                | User name with read permission. **Mandatory if the server has security enabled.**                                                                                                                                                                                                                                                                                                                                                    |
 | `-P PASSWORD` or `--password`                                      | -                | Password to authenticate the given user. The first form passes the password on the command line. The second form prompts for the password.                                                                                                                                                                                                                                                                                           |
 | `-A` or `--auth`                                                   | INTERNAL         | Set authentication mode when user and password are defined. Modes are (INTERNAL, EXTERNAL, EXTERNAL_INSECURE, PKI) and the default is INTERNAL. This mode must be set EXTERNAL when using LDAP.                                                                                                                                                                                                                                      |
-| `-w N` or `--parallel N`                                           | 1, or 10 with `-l` | How many scans run at once. Without `-l`, the namespace's partitions, or a single `-X` range, are split into `N` ranges, and each range is scanned from every node at once, so each node serves `N` scans. With several `-X` filters, each filter is one scan. With `-l`, the number of listed nodes scanned at once. `--records-per-second` is divided among the scans, so no server returns more than it. |
+| `-w N` or `--parallel N`                                           | 1, or 10 with `-l` | How many scans run at once. Without `-l`, the namespace's partitions, or a single `-X` range, are split into `N` ranges, and each range is scanned from every node at once, so each node serves `N` scans. With several `-X` filters, each filter is one scan. With `-l`, the number of listed nodes scanned at once. `--records-per-second` is divided among the scans, so no server returns more than it. The client's thread pool runs every scan on up to 32 nodes at once; on a larger cluster fewer scans run at once, with a warning. |
 | `-l HOST1:[TLSNAME1:]PORT1,...` or `--node-list HOST1:[TLSNAME1:]PORT1,...` | -       | Validate the given cluster nodes only, instead of `-h` and `-p`, which it can't be combined with. Mutually exclusive with [`--partition-list`](#partition-list). |
 | `--tls-enable`                                                     | disabled         | Indicates a TLS connection should be used. |
 | `-S` or `--services-alternate`                                     | false            | Connect to each node's [`alternate-access-address`](https://aerospike.com/docs/server/reference/configuration?context=all&version=7#network__alternate-access-address).                     |
@@ -193,9 +193,9 @@ asvalidation 3.0, and so were the `directory`, `file-limit`, `bandwidth` and
 options, or reading a config file that sets one of these keys, exits with
 code 1. Write the output to one file with `-o`. To limit the load, use
 `--records-per-second`, which caps the records each server returns, or a lower
-`--parallel`. `-C`/`--compact` and the `compact` key were removed too, since
-the report holds no bin values, and so were `-m`/`--machine` and the `machine`
-key: redirect standard error to read the status and summary as JSON lines.
+`--parallel`. `-C`/`--compact` and the `compact` key were removed too: the
+report holds bin values only with `--include-bin-data`, which base64-encodes
+them. So were `-m`/`--machine` and the `machine` key: redirect standard error to read the status and summary as JSON lines.
 
 ### TLS options
 
@@ -372,9 +372,14 @@ findings:
 
 Each finding has a `label`, the summary line it counts under, and `fixable`,
 whether a fix option covers it in that bin, whether or not the run uses that
-option. In a fix run, a finding the run's fix options cover also has `fix`:
-`fixed`, `failed` or `skipped`. A failed or skipped fix has a `reason`, such as
-"record changed since it was read" or "record has a bin nested too deep".
+option. In a fix run, a finding also has `fix`, `fixed`, `failed` or `skipped`,
+whenever the summary counts a fix result for it, so the report's results add up
+to the summary's Fixed, Fix failed and Fix skipped. That includes some findings
+with `fixable` false: vector bytes or a language blob in an ordered list or a
+map key, which the fix counts as failed, and a map's Order or Padding, when the
+vector fix rewrote the map or the list fix skipped it. A failed or skipped fix
+has a `reason`, such as "record changed since it was read" or "record has a bin
+nested too deep".
 
 | Label | Fixed by |
 |-------|----------|
@@ -478,7 +483,8 @@ and install it from the command line, which puts the binary in
     make osx-pkg
     sudo installer -pkg target/packages/aerospike-asvalidation-*-macos-$(uname -m).pkg -target /
 
-The package isn't signed or notarized: it's meant for the Mac that built it, and
+No CI job builds or installs the macOS package; it's checked by hand. The
+package isn't signed or notarized: it's meant for the Mac that built it, and
 runs on that macOS release and later. To remove it:
 
     sudo rm -rf /usr/local/aerospike/bin/asvalidation /usr/local/bin/asvalidation

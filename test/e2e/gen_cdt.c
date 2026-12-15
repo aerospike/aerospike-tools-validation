@@ -36,7 +36,7 @@
 // against the classes computed from its stored bytes.
 //
 //   gen_cdt load    -h host -n ns -d mixed|deep -r records [...]
-//   gen_cdt expect  -h host -n ns [--digests file]
+//   gen_cdt expect  -h host -n ns [--digests file] [--all-digests file]
 //   gen_cdt rewrite -h host -n ns
 
 //==========================================================
@@ -140,6 +140,7 @@ typedef struct load_args_s {
 
 typedef struct expect_stats_s {
 	FILE *digest_fd;
+	FILE *all_fd; // every record: "<digest hex> <flagged 0|1>"
 	uint64_t records;
 	uint64_t flagged;
 	uint64_t over;
@@ -769,6 +770,19 @@ expect_callback(const as_val *val, void *udata)
 		flagged = flagged || c != REF_OK || wr.invalid_key || wr.corrupt;
 	}
 
+	if (st->all_fd != NULL) {
+		as_digest *d = as_key_digest(&rec->key);
+
+		flockfile(st->all_fd);
+
+		for (uint32_t k = 0; k < AS_DIGEST_VALUE_SIZE; k++) {
+			fprintf(st->all_fd, "%02x", d->value[k]);
+		}
+
+		fprintf(st->all_fd, " %d\n", flagged ? 1 : 0);
+		funlockfile(st->all_fd);
+	}
+
 	if (flagged) {
 		__atomic_add_fetch(&st->flagged, 1, __ATOMIC_RELAXED);
 
@@ -865,6 +879,7 @@ usage(void)
 			"usage: gen_cdt load    -h host -n ns -d mixed|deep -r records\n"
 			"                       [--depth D] [--key-offset K]\n"
 			"       gen_cdt expect  -h host -n ns [--digests file]\n"
+			"                       [--all-digests file]\n"
 			"       gen_cdt rewrite -h host -n ns\n");
 	exit(2);
 }
@@ -880,6 +895,7 @@ main(int argc, char **argv)
 	const char *host = "127.0.0.1";
 	const char *ns = NULL;
 	const char *digests = NULL;
+	const char *all_digests = NULL;
 	dataset ds = DS_MIXED;
 	uint64_t n_records = 0;
 	uint64_t key_offset = 0;
@@ -893,6 +909,7 @@ main(int argc, char **argv)
 		{ "depth", required_argument, NULL, 'D' },
 		{ "key-offset", required_argument, NULL, 'K' },
 		{ "digests", required_argument, NULL, 'o' },
+		{ "all-digests", required_argument, NULL, 'a' },
 		{ NULL, 0, NULL, 0 }
 	};
 
@@ -930,6 +947,9 @@ main(int argc, char **argv)
 			break;
 		case 'o':
 			digests = optarg;
+			break;
+		case 'a':
+			all_digests = optarg;
 			break;
 		default:
 			usage();
@@ -971,6 +991,12 @@ main(int argc, char **argv)
 			return 1;
 		}
 
+		if (all_digests != NULL &&
+				(st.all_fd = fopen(all_digests, "w")) == NULL) {
+			perror(all_digests);
+			return 1;
+		}
+
 		if (aerospike_scan_foreach(&as, &err, NULL, &scan, expect_callback,
 				&st) != AEROSPIKE_OK) {
 			fprintf(stderr, "scan: %d %s\n", err.code, err.message);
@@ -979,6 +1005,10 @@ main(int argc, char **argv)
 
 		if (st.digest_fd != NULL) {
 			fclose(st.digest_fd);
+		}
+
+		if (st.all_fd != NULL) {
+			fclose(st.all_fd);
 		}
 
 		printf("records %" PRIu64 " flagged %" PRIu64 " over %" PRIu64

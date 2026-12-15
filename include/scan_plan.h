@@ -44,14 +44,17 @@
 void scan_plan_range(uint32_t first, uint32_t count, uint32_t n, uint32_t i,
 		uint32_t *part_begin, uint32_t *part_count);
 
-// Job i's share of max_records, split as evenly as it goes among n_jobs: the
-// first max_records % n_jobs jobs get one more. 0 means the job reads nothing.
-// With max_records 0, no job has a cap, which the client also writes as 0, so
-// only call this with a cap.
-uint64_t scan_plan_quota(uint64_t max_records, uint32_t n_jobs, uint32_t i);
+// Job i's share of max_records, in proportion to weights[i], the job's
+// partition count, or split evenly with weights NULL. The remainder goes one
+// each to the first jobs. A share of 0 means the job reads nothing. Call it
+// only with a cap: without one, each job's max_records is 0, which the client
+// reads as no cap.
+uint64_t scan_plan_quota(uint64_t max_records, const uint32_t *weights,
+		uint32_t n_jobs, uint32_t i);
 
 // Each partition scan job reads from every node at once, so a node serves up
 // to *n_threads scans at a time. Lowers *n_threads to at most rps, and returns
 // each scan's share of rps, so no node returns more than rps records per
-// second. With rps 0, there is no limit, and it returns 0.
+// second. With rps 0, there is no limit, and it returns 0. With *n_threads 0,
+// it returns rps.
 uint32_t scan_plan_rps(uint32_t rps, uint32_t *n_threads);

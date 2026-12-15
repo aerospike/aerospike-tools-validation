@@ -77,11 +77,12 @@ done
 
 # --compact says why it's gone, as does its config key.
 for opt in -C --compact; do
-	expect 1 "$removed, since the report holds no bin values" "${cli[@]}" "$opt"
+	expect 1 "$removed\. The report holds bin values only with --include-bin-data" \
+		"${cli[@]}" "$opt"
 done
 
 write_conf "$conf" '[asvalidation]\ncompact = true\n'
-expect 1 "Error in config file \[0:$conf\]: \`compact\` .*$removed, because the report holds no bin values" \
+expect 1 "Error in config file \[0:$conf\]: \`compact\` .*$removed\. The report holds bin values only with --include-bin-data" \
 	--only-config-file "$conf" "${base[@]}" -o "$out"
 not_started
 
@@ -170,6 +171,22 @@ not_started
 expect 1 "Range overlap in partition list '$digest,1000-43'" "${cli[@]}" -X "$digest,1000-43"
 not_started
 expect 1 "Error while parsing partition-list '$digest,1000-43'" "${cli[@]}" -X "$digest,1000-43"
+
+# A partition count is 1 to 4096 less the begin: 0 would scan nothing and exit
+# 0, and with -L divide by 0. A huge count mustn't wrap past the check.
+for x in 5-0 1-18446744073709551615 4095-2 0-4097; do
+	expect 1 "Invalid partition filter '$x'" "${cli[@]}" -X "$x"
+	not_started
+done
+
+expect 1 "Invalid partition filter '5-0'" "${cli[@]}" -X 5-0 -L 10
+expect 1 'Error while connecting to 127.0.0.1:1' "${cli[@]}" -X 4095-1
+expect 1 'Error while connecting to 127.0.0.1:1' "${cli[@]}" -X 0-4096
+
+# The errors quote a long partition list only in part.
+long=$(seq 0 4095 | paste -sd, -)
+expect 1 "Range overlap in partition list '0,1,2,.*\.\.\.'" "${cli[@]}" -X "$long,0"
+not_started
 
 # --max-records takes a count of at least 1, on the command line and in a
 # config file.

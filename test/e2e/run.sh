@@ -108,7 +108,8 @@ check_validation() {
 
 	# The report's findings add up to the summary's counts.
 	python3 test/e2e/check_report.py "$work/report.ndjson" --digests \
-		--summary "$work/log" | sort -u >"$work/got.sorted" || fail "report"
+		--summary "$work/log" | sort >"$work/got.sorted" || fail "report"
+	[ -z "$(uniq -d "$work/got.sorted")" ] || fail "a record is reported twice"
 
 	local missing extra
 	missing=$(comm -13 "$work/got.sorted" "$work/expected.sorted" | wc -l | tr -d ' ')
@@ -219,6 +220,32 @@ check_sampling() {
 	done
 }
 
+# -X scans exactly the partitions asked for: the report holds the flagged
+# records in them and no others, each once, and the summary counts every
+# record in them as scanned. check_partitions version
+check_partitions() {
+	local spec opts rc first
+
+	run bin/test/gen_cdt expect -h "$host" -n test \
+		--all-digests "$work/all.digests" >/dev/null || { fail "gen_cdt expect"; return; }
+	# A digest filter scans the records after it in its partition.
+	first=$(head -1 "$work/all.digests" | awk '{ print $1 }' | xxd -r -p | base64)
+
+	for opts in "1000-2000 --parallel 7" "0-1024,2048-1024" "4095 --parallel 7" \
+			"0-4096 --parallel 3" "$first"; do
+		spec=${opts%% *}
+		rc=0
+		run bin/asvalidation -h "$host" -n test -o "$work/report.ndjson" -r \
+			-X $opts 2>"$work/log" || rc=$?
+		echo "$1 -X $opts: exit $rc, $(python3 test/e2e/summary.py "$work/log" records_scanned) checked"
+		[ "$rc" = 0 ] || { tail -5 "$work/log"; fail "-X $opts: exit code $rc"; }
+		python3 test/e2e/check_report.py "$work/report.ndjson" \
+			--summary "$work/log" --partitions "$spec" \
+			--all-digests "$work/all.digests" 2>&1 | sed 's/^/  /' ||
+			fail "-X $opts: report"
+	done
+}
+
 # check version: the full check and the depth-only mode.
 check() {
 	check_validation "$1" ""
@@ -255,6 +282,7 @@ start "$image_57" 5.7 linux/amd64 "$conf_57"
 load mixed-only
 check 5.7
 check_sampling 5.7
+check_partitions 5.7
 check_stdout 5.7
 check_terminal 5.7
 
@@ -270,6 +298,7 @@ upgrade "$image_81" 8.1
 check 8.1
 check_small_stack 8.1
 check_sampling 8.1
+check_partitions 8.1
 
 upgrade "$image_820" 8.2.0
 check 8.2.0

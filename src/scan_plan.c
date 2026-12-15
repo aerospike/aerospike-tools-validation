@@ -19,6 +19,8 @@
 // Includes.
 //
 
+#include <stddef.h>
+
 #include <scan_plan.h>
 
 
@@ -37,10 +39,35 @@ scan_plan_range(uint32_t first, uint32_t count, uint32_t n, uint32_t i,
 	*part_count = end - start;
 }
 
-uint64_t
-scan_plan_quota(uint64_t max_records, uint32_t n_jobs, uint32_t i)
+static uint64_t
+weighted_share(uint64_t max_records, uint32_t weight, uint64_t total)
 {
-	return max_records / n_jobs + (i < max_records % n_jobs ? 1 : 0);
+	return (uint64_t)((unsigned __int128)max_records * weight / total);
+}
+
+uint64_t
+scan_plan_quota(uint64_t max_records, const uint32_t *weights,
+		uint32_t n_jobs, uint32_t i)
+{
+	if (weights == NULL) {
+		return max_records / n_jobs + (i < max_records % n_jobs ? 1 : 0);
+	}
+
+	uint64_t total = 0;
+
+	for (uint32_t j = 0; j < n_jobs; j++) {
+		total += weights[j];
+	}
+
+	uint64_t given = 0;
+
+	for (uint32_t j = 0; j < n_jobs; j++) {
+		given += weighted_share(max_records, weights[j], total);
+	}
+
+	// The shares round down, and leave less than n_jobs over.
+	return weighted_share(max_records, weights[i], total) +
+			(i < max_records - given ? 1 : 0);
 }
 
 uint32_t
@@ -48,6 +75,10 @@ scan_plan_rps(uint32_t rps, uint32_t *n_threads)
 {
 	if (rps == 0) {
 		return 0;
+	}
+
+	if (*n_threads == 0) {
+		return rps;
 	}
 
 	if (*n_threads > rps) {

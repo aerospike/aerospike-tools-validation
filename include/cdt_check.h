@@ -31,6 +31,10 @@
 // Typedefs & constants.
 //
 
+// From this many keys up, the duplicate-key check of an unordered map sorts
+// the keys rather than comparing every pair.
+#define DUP_KEY_SORT_MIN 8
+
 typedef struct cdt_fix_s {
 	const uint8_t *contents;
 	uint32_t content_sz;

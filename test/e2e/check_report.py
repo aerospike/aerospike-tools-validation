@@ -15,7 +15,14 @@
 #   --keys     the run checked map keys, so it reports the "keys" findings
 #   --summary  the run's standard error, redirected: each label has as many
 #              findings as the summary line counts, and so do the vector and
-#              language blob fixes
+#              language blob fixed and failed counts and the list/map bins
+#              fixed, failed and skipped
+#   --partitions SPEC --all-digests FILE
+#              a -X run: SPEC is its filter list, FILE gen_cdt expect's
+#              --all-digests output. The report must hold exactly the flagged
+#              records in SPEC's partitions, and the summary must count every
+#              record in them as scanned. After a digest filter, only records
+#              of that partition are allowed, and at most its count scanned.
 #   --digests  prints each record's digest
 #   --labels   prints how many findings each label has: "<count> <label>"
 #
@@ -31,7 +38,9 @@ import summary as summary_line
 
 TYPES = {"list": {20}, "map": {19}, "vector": {16},
          "language_blob": set(range(7, 13))}
-KEY_TYPES = {"integer": int, "float": (int, float), "string": str, "bytes": str}
+# A float key that isn't finite is written as null.
+KEY_TYPES = {"integer": int, "float": (int, float, type(None)), "string": str,
+             "bytes": str}
 FIXES = {"fixed", "failed", "skipped"}
 TIME = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
 DIGEST = re.compile(r"^[0-9a-f]{40}$")
@@ -54,8 +63,6 @@ def check_finding(where, f, fix_run):
     if "fix" in f:
         if not fix_run:
             problem(where, "a fix result in a validation run")
-        elif not f["fixable"]:
-            problem(where, "a fix result on an unfixable finding")
         elif f["fix"] not in FIXES:
             problem(where, f"fix {f['fix']!r}")
 
@@ -180,6 +187,66 @@ def check_expected(records, path, keys, fix_run, data):
         problem("missing finding", x)
 
 
+def partition_of(digest):
+    return (digest[0] | digest[1] << 8) & 0xfff
+
+
+def check_partitions(records, spec, all_path, summary_path):
+    ranges = set()
+    after = set()
+
+    for f in spec.split(","):
+        if re.fullmatch(r"\d+(-\d+)?", f):
+            begin, _, count = f.partition("-")
+            ranges.update(range(int(begin), int(begin) + int(count or 1)))
+        else:
+            after.add(partition_of(base64.b64decode(f)))
+
+    parts = ranges | after
+    flagged = set()
+    in_parts = 0
+
+    with open(all_path) as f:
+        for line in f:
+            hexd, flag = line.split()
+            p = partition_of(bytes.fromhex(hexd))
+
+            if p in parts:
+                in_parts += 1
+
+                if flag == "1" and p in ranges:
+                    flagged.add(hexd)
+
+    got = [r["digest"] for r in records]
+
+    for r in records:
+        if r["partition"] not in parts:
+            problem("partitions", f"{r['digest']} is in partition "
+                    f"{r['partition']}, outside {spec}")
+
+    if len(got) != len(set(got)):
+        problem("partitions", "a record is reported twice")
+
+    in_ranges = {d for d in got if partition_of(bytes.fromhex(d)) in ranges}
+
+    if in_ranges != flagged:
+        problem("partitions", f"{len(flagged - in_ranges)} flagged records "
+                f"missing, {len(in_ranges - flagged)} extra")
+
+    s, _, _ = summary_line.load(summary_path, lenient=True)
+    scanned = s["records_scanned"] if s else None
+
+    if after:
+        if scanned is None or scanned > in_parts:
+            problem("partitions", f"{scanned} records scanned, at most "
+                    f"{in_parts} in {spec}")
+    elif scanned != in_parts:
+        problem("partitions", f"{scanned} records scanned, {in_parts} in "
+                f"{spec}")
+
+    return in_parts
+
+
 def check_summary(records, path):
     s, _, _ = summary_line.load(path, lenient=True)
 
@@ -236,6 +303,50 @@ def check_summary(records, path):
             problem("summary", f"{label} fixed: {got_fixed[label]} in the "
                     f"report, {want_fixed[label]} in the summary")
 
+    # Fix failed for vectors and language blobs, per finding.
+    got_failed = collections.Counter(f["label"] for f in findings
+                                     if f.get("fix") == "failed")
+    want_failed = {"List/Map bins with vector bytes": v["cdt_fix_failed"]}
+    got_failed["vector bins"] = sum(n for label, n in got_failed.items()
+                                    if label.startswith("Malformed vector: "))
+    want_failed["vector bins"] = v["fix_failed"]
+
+    if "language_blobs" in s:
+        lb = s["language_blobs"]
+        want_failed["List/Map bins with language blobs"] = lb["cdt_fix_failed"]
+        want_failed["language blob bins"] = lb["fix_failed"]
+        got_failed["language blob bins"] = sum(
+            n for label, n in got_failed.items()
+            if label.startswith("Language blob: "))
+
+    for label in sorted(want_failed):
+        if got_failed[label] != want_failed[label]:
+            problem("summary", f"{label} fix failed: {got_failed[label]} in "
+                    f"the report, {want_failed[label]} in the summary")
+
+    # The list/map fix results, per bin: a bin's Order and Padding share one.
+    cdt_bins = collections.Counter()
+
+    for r in records:
+        for b in r["bins"]:
+            fixes = {f.get("fix") for f in b["findings"]
+                     if f["label"] in ("Order", "Padding")} - {None}
+
+            if len(fixes) > 1:
+                problem("summary", f"{key_of(r)} bin {b['name']}: Order and "
+                        f"Padding have different fix results {fixes}")
+
+            for fix in fixes:
+                cdt_bins[fix] += 1
+
+    for fix, field in (("fixed", "fixed"), ("failed", "fix_failed"),
+                       ("skipped", "fix_skipped")):
+        want_n = s["lists"][field] + s["maps"][field]
+
+        if cdt_bins[fix] != want_n:
+            problem("summary", f"list/map bins {fix}: {cdt_bins[fix]} in the "
+                    f"report, {want_n} in the summary")
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -246,6 +357,8 @@ def main():
     ap.add_argument("--keys", action="store_true")
     ap.add_argument("--summary")
     ap.add_argument("--digests", action="store_true")
+    ap.add_argument("--partitions")
+    ap.add_argument("--all-digests")
     ap.add_argument("--labels", action="store_true")
     args = ap.parse_args()
 
@@ -257,9 +370,16 @@ def main():
     if raw and not raw.endswith(b"\n"):
         problem("report", "doesn't end in a line feed")
 
-    for n, line in enumerate(raw.decode("utf-8").splitlines(), 1):
+    # Split on line feeds only: splitlines() also splits on U+2028, which JSON
+    # allows inside strings.
+    lines = raw.split(b"\n")
+
+    if lines and lines[-1] == b"":
+        lines.pop()
+
+    for n, line in enumerate(lines, 1):
         try:
-            r = json.loads(line)
+            r = summary_line.strict_loads(line.decode("utf-8"))
         except ValueError as e:
             problem(f"line {n}", f"not JSON: {e}")
             continue
@@ -276,6 +396,11 @@ def main():
 
     if args.summary:
         check_summary(records, args.summary)
+
+    if args.partitions:
+        n = check_partitions(records, args.partitions, args.all_digests,
+                             args.summary)
+        print(f"{n} records in the partitions", file=sys.stderr)
 
     if args.digests:
         for r in records:
