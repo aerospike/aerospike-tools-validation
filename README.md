@@ -115,7 +115,7 @@ You should probably run asvalidation first in validation mode to see the kinds o
 | Option | Default | Description|
 |--------|---------|------------|
 | `-n NAMESPACE` or `--namespace NAMESPACE` | - | Namespace to validate. **Mandatory.** |
-| `-s SETS` or `--set SETS` | All sets | The sets to validate, as a comma-separated list. |
+| `-s SETS` or `--set SETS` | All sets | The sets to validate, as a comma-separated list. More than one set needs Aerospike Database 5.2 or later. |
 | `-B  BIN1,BIN2,...` or `--bin-list BIN1,BIN2,...` | All bins | The bins to validate. |
 | `--recheck FILE` | - | Read the records a findings report names, by digest, instead of scanning; `-` reads the report from standard input. See [Rechecking a report](#rechecking-a-report). Cannot be combined with `-s`, `-X`, `-l`, `-B`, `--max-records` or `--prefer-racks`. |
 | `--max-records N` | All records | Check at most about `N` records in all, to sample the data before a full run. The cap is divided among the scans, then among the nodes, so a run can check fewer. Works with `-X`, `-l` and the fix options; a fix run fixes only the records it checks. |
@@ -476,8 +476,8 @@ To run the unit tests (no server needed):
     make test
 
 To run the end-to-end tests (needs Docker and python3), which start Aerospike
-5.7, 7.2, 8.0, 8.1, 8.2.0 and 8.2.1 containers for the depth checks, and the same
-plus 7.0 for the vector checks. 8.2.1 runs from the Enterprise image, since no
+4.9.0, 5.7.0, 7.2.0, 8.0.0, 8.1.2 and 8.2.1 containers for the depth and vector
+checks. 8.2.1 runs from the Enterprise image, since no
 CE image of 8.2.1 is published yet, as a single node on its bundled evaluation
 feature key. The other servers run from the CE images.
 

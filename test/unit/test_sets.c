@@ -16,8 +16,8 @@
  */
 
 // Tests of --set's list of sets: the names it accepts or refuses, the list the
-// banner shows, and the filter expression that a scan of more than one set
-// runs with.
+// banner shows, the filter expression that a scan of more than one set runs
+// with, and the server builds that support it.
 
 #include <stdio.h>
 #include <string.h>
@@ -164,12 +164,38 @@ test_filter(void)
 	check_filter("x,y,x,z", three);
 }
 
+static void
+check_build(const char *build, bool want)
+{
+	expect(build_at_least(build, 5, 2) == want, "build at least 5.2", build);
+}
+
+static void
+test_build(void)
+{
+	check_build("5.2.0.0", true);
+	check_build("5.2.0.7", true);
+	check_build("5.10.0.1", true);
+	check_build("6.0.0.0", true);
+	check_build("8.2.1.0", true);
+	check_build("10.0.0.0", true);
+	check_build("5.1.0.42", false);
+	check_build("4.9.0.37", false);
+	check_build("4.10.0.0", false);
+	check_build("3.15.1.4", false);
+	check_build("5", false);
+	check_build("5.", false);
+	check_build("", false);
+	check_build("E-5.2.0", false);
+}
+
 int
 main(void)
 {
 	test_parse();
 	test_format();
 	test_filter();
+	test_build();
 
 	printf("test_sets: %u checks, %u failures\n", g_checks, g_failures);
 

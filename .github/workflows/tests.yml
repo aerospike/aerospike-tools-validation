@@ -65,7 +65,7 @@ jobs:
         working-directory: main
 
   e2e:
-    name: e2e (server 5.7, 7.0, 7.2, 8.0, 8.1, 8.2.0 and 8.2.1)
+    name: e2e (server 4.9.0, 5.7.0, 7.2.0, 8.0.0, 8.1.2 and 8.2.1)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

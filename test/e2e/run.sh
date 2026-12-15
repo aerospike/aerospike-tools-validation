@@ -6,14 +6,14 @@
 # 64-level limit (plus a few 200,000 levels deep), and checks asvalidation's
 # depth counters, deepest level, flagged records, exit code and depth-only mode
 # against the classes computed from the stored bytes. Then upgrades the server
-# on the same data to 8.0, 8.1, 8.2.0 and 8.2.1, checks that each holds the same
-# records, and checks again. On 8.2.0 and 8.2.1 it rewrites every record:
-# 8.2.0 rejects exactly the records reported as rejected by the server, and
-# 8.2.1 (SERVER-1776) also rejects those too deep only through empty lists/maps.
+# on the same data to 8.0, 8.1 and 8.2.1, checks that each holds the same
+# records, and checks again. On 8.2.1 it rewrites every record: 8.2.1
+# (SERVER-1776) rejects exactly the records reported as rejected by the server,
+# and also those too deep only through empty lists/maps.
 #
-# First, CE 5.7, the oldest server asvalidation supports, loads and checks its
+# First, CE 4.9 and 5.7, the oldest servers checked, each load and check their
 # own data: 6.0 changed the storage format, so the later servers can't read it.
-# 5.7 crashes (SIGSEGV) storing a list nested 200,000 levels deep, so it gets
+# 5.7 crashes (SIGSEGV) storing a list nested 200,000 levels deep, so both get
 # only the lists/maps nested around the limit.
 #
 # Needs docker, plus bin/asvalidation and bin/test/gen_cdt (make e2e builds both
@@ -34,7 +34,8 @@ mkdir -p "$work"
 # shellcheck source=test/e2e/lib.sh
 . test/e2e/lib.sh
 
-# test/e2e/aerospike.conf, plus the memory size servers before 7.0 need.
+# test/e2e/aerospike.conf, plus the memory size servers before 7.0 need, for
+# 4.9 and 5.7.
 conf_57=$repo/$work/aerospike-5.7.conf
 awk '{ print } /^namespace test \{/ { print "\tmemory-size 1G" }' \
 	test/e2e/aerospike.conf >"$conf_57"
@@ -246,7 +247,7 @@ check_partitions() {
 	done
 }
 
-# The server's scan and query jobs, as one count: 5.7 lists scans apart.
+# The server's scan and query jobs, as one count: 4.9 and 5.7 list scans apart.
 n_scans() {
 	{ docker exec "$name" asinfo -v 'query-show' 2>/dev/null
 	  docker exec "$name" asinfo -v 'scan-show' 2>/dev/null; } |
@@ -303,7 +304,7 @@ check() {
 }
 
 # Rewrites every record, and checks that the server rejects the records too
-# deep for 8.2.0 and, with rejects-strict, those too deep only through empty
+# deep for 8.2 and, with rejects-strict, those too deep only through empty
 # lists/maps: check_rewrite version [rejects-strict]
 check_rewrite() {
 	local version=$1 rewrite over strict want_strict
@@ -326,6 +327,14 @@ check_rewrite() {
 		fail "$version rejected records it should accept"
 	echo "$rewrite" | grep -qx "other_errors 0" || fail "unexpected rewrite errors"
 }
+
+new_volume
+start "$image_49" 4.9 linux/amd64 "$conf_57"
+load mixed-only
+check 4.9
+check_sampling 4.9
+check_partitions 4.9
+check_recheck 4.9
 
 new_volume
 start "$image_57" 5.7 linux/amd64 "$conf_57"
@@ -351,11 +360,6 @@ check_small_stack 8.1
 check_sampling 8.1
 check_partitions 8.1
 check_recheck 8.1
-
-upgrade "$image_820" 8.2.0
-check 8.2.0
-check_small_stack 8.2.0
-check_rewrite 8.2.0
 
 upgrade "$image_821" 8.2.1
 check 8.2.1

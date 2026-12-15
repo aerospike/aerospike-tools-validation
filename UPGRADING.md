@@ -213,7 +213,9 @@ once and says so.
 * `-s` and the `set` key take a comma-separated list of sets, as the 2.x
   documentation said. 2.x looked for one set named by the whole list, so
   `-s a,b` found no records. A set name longer than 63 characters now exits with
-  code 1; 2.x cut it short.
+  code 1; 2.x cut it short. More than one set needs Aerospike Database 5.2 or
+  later, which added the filter expressions the scan uses; on an older server
+  it exits with code 1.
 * `--recheck FILE` reads only the records a findings report names, by digest,
   and checks and fixes them, so a fix run, a check that the fixes held and a
   retry don't each scan the whole namespace. See the

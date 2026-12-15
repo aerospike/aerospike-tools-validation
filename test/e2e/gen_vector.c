@@ -40,7 +40,8 @@
 //             to set vec-deep
 //
 // --no-type16 says the server refuses particle type 16 (servers before 7.0),
-// and --any-map-key that it stores any map key (servers before 7.1). A record
+// --no-bool that it refuses booleans (servers before 5.6), and --any-map-key
+// that it stores any map key (servers before 7.1). A record
 // holding what the server refuses must be refused, and the rest stored.
 
 #include <inttypes.h>
@@ -129,6 +130,7 @@ typedef struct gc_data_s {
 static trec g_recs[64];
 static uint32_t g_n_recs;
 static bool g_no_type16;
+static bool g_no_bool;
 static bool g_any_map_key;
 static uint32_t g_checks;
 static uint32_t g_failures;
@@ -499,6 +501,7 @@ static bool
 rec_storable(const trec *r)
 {
 	return ! (g_no_type16 && rec_has_type16(r)) &&
+			! (g_no_bool && rec_has_class(r, BIN_BOOL)) &&
 			! (! g_any_map_key && rec_has_class(r, BIN_CDT_KEY));
 }
 
@@ -1778,8 +1781,8 @@ bulk(aerospike *as, const char *ns, uint32_t n_records)
 	return g_failures == 0 ? 0 : 1;
 }
 
-// Nested past 64 levels only through an empty list, which server 8.2.0 still
-// stores.
+// Nested past 64 levels only through an empty list, which servers before
+// 8.2.1 still store.
 static int
 deep(aerospike *as, const char *ns)
 {
@@ -2123,7 +2126,7 @@ usage(void)
 	fprintf(stderr,
 			"usage: gen_vector load|verify|gencheck|bulk|deep|lang|lang-verify\n"
 			"                  -h host [-p port]\n"
-			"                  -n ns [--no-type16] [--any-map-key]\n"
+			"                  -n ns [--no-type16] [--no-bool] [--any-map-key]\n"
 			"                  [--fixed|--unfixed] [-r records]\n");
 	exit(2);
 }
@@ -2157,6 +2160,9 @@ main(int argc, char **argv)
 		}
 		else if (strcmp(argv[i], "--no-type16") == 0) {
 			g_no_type16 = true;
+		}
+		else if (strcmp(argv[i], "--no-bool") == 0) {
+			g_no_bool = true;
 		}
 		else if (strcmp(argv[i], "--any-map-key") == 0) {
 			g_any_map_key = true;

@@ -28,6 +28,7 @@
 
 #define IO_BUF_SIZE (1024 * 1024 * 16)      ///< We do I/O in blocks of this size.
 #define ETA_BUF_SIZE (4 + 3 + 3 + 3 + 1)    ///< The buffer size for pretty-printing an ETA.
+#define BUILD_SIZE 64                       ///< The buffer size for a server build string.
 
 
 #define IP_ADDR_SIZE 111 ///< The maximal size of an IPv4 or IPv6 address string +
@@ -111,6 +112,9 @@ extern bool parse_set_list(const char *str, as_vector *sets);
 extern bool set_list_has(const as_vector *sets, const char *set);
 extern void format_set_list(const as_vector *sets, char *buf, size_t size);
 extern struct as_exp *set_filter_exp(const as_vector *sets);
+extern bool build_at_least(const char *build, uint32_t major, uint32_t minor);
+extern bool check_set_list_servers(aerospike *as,
+		char (*node_names)[][AS_NODE_NAME_SIZE], uint32_t n_node_names);
 extern void set_default_tls_name(as_config *as_conf, const char *tls_name);
 extern void set_client_options(as_config *as_conf, as_policy_scan *policy,
 		const char *tls_name, const char *prefer_racks);
