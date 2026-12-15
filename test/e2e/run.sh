@@ -360,6 +360,7 @@ check_rewrite 8.2.0
 upgrade "$image_821" 8.2.1
 check 8.2.1
 check_rewrite 8.2.1 rejects-strict
+check_recheck 8.2.1
 check_stdout 8.2.1
 check_terminal 8.2.1
 
