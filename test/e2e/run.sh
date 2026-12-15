@@ -11,10 +11,10 @@
 # (SERVER-1776) rejects exactly the records reported as rejected by the server,
 # and also those too deep only through empty lists/maps.
 #
-# First, CE 4.9 and 5.7, the oldest servers checked, each load and check their
-# own data: 6.0 changed the storage format, so the later servers can't read it.
-# 5.7 crashes (SIGSEGV) storing a list nested 200,000 levels deep, so both get
-# only the lists/maps nested around the limit.
+# First, CE 4.9, 5.7 and 6.4 each load and check their own data: 6.0 and 7.0
+# changed the storage format. 5.7 and 6.4 crash (SIGSEGV) storing a list
+# nested 200,000 levels deep, so these three get only the lists/maps nested
+# around the limit.
 #
 # Needs docker, plus bin/asvalidation and bin/test/gen_cdt (make e2e builds both
 # and runs this script).
@@ -35,7 +35,7 @@ mkdir -p "$work"
 . test/e2e/lib.sh
 
 # test/e2e/aerospike.conf, plus the memory size servers before 7.0 need, for
-# 4.9 and 5.7.
+# 4.9, 5.7 and 6.4.
 conf_57=$repo/$work/aerospike-5.7.conf
 awk '{ print } /^namespace test \{/ { print "\tmemory-size 1G" }' \
 	test/e2e/aerospike.conf >"$conf_57"
@@ -345,6 +345,14 @@ check_partitions 5.7
 check_recheck 5.7
 check_stdout 5.7
 check_terminal 5.7
+
+new_volume
+start "$image_64" 6.4 "" "$conf_57"
+load mixed-only
+check 6.4
+check_sampling 6.4
+check_partitions 6.4
+check_recheck 6.4
 
 new_volume
 start "$image_72" 7.2

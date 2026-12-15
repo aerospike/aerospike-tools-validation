@@ -29,8 +29,8 @@
 #   with the counts of the records checked so far. This runs on the first image
 #   only, since the exit code comes from the tool, not the server.
 #
-# Servers before 7.0 have no particle type 16 and refuse it, so on 4.9 and 5.7
-# only the records without one are loaded. Likewise, 4.9 has no boolean
+# Servers before 7.0 have no particle type 16 and refuse it, so on 4.9, 5.7 and
+# 6.4 only the records without one are loaded. Likewise, 4.9 has no boolean
 # particle type, so it gets no record with a boolean bin. Only servers before 7.1 store a map key that
 # isn't an integer, string or blob, so only they get a vector map key.
 #
@@ -44,7 +44,7 @@
 # both).
 #
 # VECTOR_IMAGES  "image[,platform]" entries to test, space-separated (default:
-#                the 8.2.1, 8.1, 8.0, 7.2, 5.7 and 4.9 images below)
+#                the 8.2.1, 8.1, 8.0, 7.2, 6.4, 5.7 and 4.9 images below)
 # E2E_EXEC       command prefix to run the binaries with (default: none)
 # E2E_NETWORK    docker network to attach the server to instead of publishing
 #                port 3000 (default: none)
@@ -63,6 +63,7 @@ default_images=(
 	"$image_81"
 	"$image_80"
 	"$image_72"
+	"$image_64"
 	"$image_57,linux/amd64"
 	"$image_49,linux/amd64"
 )

@@ -28,6 +28,7 @@ fi
 {
 	image_49=aerospike/aerospike-server@sha256:3e5fd0b9ccc364c6ee79917a7ffe919b0ebc25cdbda00fd3a6a93271ca4d6e6a   # 4.9.0.37
 	image_57=aerospike/aerospike-server@sha256:8029585b8125f5806f184cc1ab17d421f54976d48c7c66d0250e96a8a346e12c   # 5.7.0.32
+	image_64=aerospike/aerospike-server@sha256:228039191189a4a314b3d74f8a786d2662d1e87ab8364f878dfae27da6b24b4b   # 6.4.0.34
 	image_72=aerospike/aerospike-server@sha256:9791a87e85d3d165d938e7961994bf3d28d9dea576eebbc4c60aaf6cac8192af   # 7.2.0.23
 	image_80=aerospike/aerospike-server@sha256:bc0639b623ea750335e7e7740488715ef4216592b0b6c017e13720192e27accd   # 8.0.0.21
 	image_81=aerospike/aerospike-server@sha256:951f971b520a8e5ea1604c84b0282e93c99efe349cd3cd16dd7d6d24c9af51e2   # 8.1.2.6
