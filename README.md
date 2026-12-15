@@ -491,8 +491,9 @@ have a newer release on Docker Hub, run:
 
 To move those pins to the newer releases, run
 `python3 test/e2e/check_images.py --update`, then `make e2e`. The e2e server
-images workflow runs the check every Monday and opens a GitHub issue when a
-pin is behind. 4.9, 5.7 and 6.4 get no new releases, so they aren't checked.
+images workflow runs the check on the 1st of each month and opens a GitHub
+issue when a pin is behind. 4.9, 5.7 and 6.4 get no new releases, so they
+aren't checked.
 
 To compare this tree's scan speed with a release's (needs Docker and python3):
 

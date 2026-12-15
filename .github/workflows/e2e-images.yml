@@ -1,13 +1,13 @@
 name: e2e server images
 
-# Weekly, checks the server images test/e2e/lib.sh pins against Docker Hub. When
-# a line has a newer release, or the CE image of an Enterprise pin is out, it
-# opens an issue, or updates the open one, with what to change. Scheduled runs
-# only happen on the default branch.
+# Monthly, checks the server images test/e2e/lib.sh pins against Docker Hub.
+# When a line has a newer release, or the CE image of an Enterprise pin is out,
+# it opens an issue, or updates the open one, with what to change. Scheduled
+# runs only happen on the default branch.
 
 on:
   schedule:
-    - cron: "17 6 * * 1"
+    - cron: "0 6 1 * *"
   workflow_dispatch:
 
 permissions:
