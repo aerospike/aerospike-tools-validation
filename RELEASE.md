@@ -15,6 +15,7 @@ See [UPGRADING.md](https://github.com/aerospike/aerospike-tools-validation/blob/
 * [TOOLS-3117] - (ASVALIDATION) Add `--max-records` and the `max-records` config key, to check about N records, in a validation or a fix run, with or without `--partition-list` or `--node-list`.
 * [TOOLS-4736] - (ASVALIDATION) Find language-specific blobs: bins of particle types 7 to 12, which old Java, C#, Python, Ruby, PHP and Erlang clients serialized, and lists and maps that hold them. Add `--language-blob-fix`, which rewrites them as blobs with the same bytes.
 * [TOOLS-4737] - (ASVALIDATION) Add `--fail-on-invalid-keys`, which exits with code 5 when a map key is one that Aerospike Database 7.1 and later refuse: anything but an integer, a string, or a blob of the generic blob type.
+* [TOOLS-4747] - (ASVALIDATION) Add `--recheck FILE`, which reads the records a findings report names, by digest with batch reads, and checks and fixes them without a full scan. The summary adds `records_requested`, `records_not_found` and `records_changed`.
 
 ## Improvements
 * [TOOLS-3117] - (ASVALIDATION) Scan by partition, in `--parallel` ranges, so `--max-records` caps the whole run and `--prefer-racks` applies. `--node-list` still scans node by node. `--records-per-second` is divided among the scans running at once.

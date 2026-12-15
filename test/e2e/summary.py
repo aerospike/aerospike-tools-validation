@@ -29,7 +29,8 @@ STATUS = ["version", "type", "ts", "percent_complete", "records_scanned",
 STATUS_OPTIONAL = {"records_total", "eta_seconds"}
 SUMMARY = ["version", "type", "ts", "mode", "records_scanned",
            "records_with_findings", "node_count", "output_bytes", "lists",
-           "maps", "depth", "vectors", "language_blobs"]
+           "maps", "depth", "vectors", "language_blobs", "records_requested",
+           "records_not_found", "records_changed"]
 CDT = ["total", "unfixable", "need_fix", "fixed", "fix_failed", "fix_skipped",
        "reasons"]
 DEPTH = ["rejected_by_server", "only_via_empty", "deepest", "fix_skipped"]
@@ -38,6 +39,7 @@ VECTORS = ["mode", "bins", "valid", "malformed", "reasons", "fixed",
            "list_fixes_skipped"]
 VECTOR_RULES = ["Short", "Version", "Element type", "No dimensions",
                 "Too many dimensions", "Size", "Non-finite"]
+RECHECK = ["records_requested", "records_not_found", "records_changed"]
 LANGS = ["mode", "bins", "reasons", "fixed", "fix_failed", "cdt_bins",
          "cdt_fixed", "cdt_fix_failed"]
 LANGUAGES = ["Java", "C#", "Python", "Ruby", "PHP", "Erlang"]
@@ -95,7 +97,11 @@ def check_status(where, s, problems):
 
 
 def check_summary(where, s, problems):
-    keys_in_order(where, s, SUMMARY, {"language_blobs"}, problems)
+    keys_in_order(where, s, SUMMARY, {"language_blobs"} | set(RECHECK),
+                  problems)
+
+    if any(k in s for k in RECHECK) and not all(k in s for k in RECHECK):
+        problems.append(f"{where}: some of {RECHECK}")
 
     if not TIME.match(str(s.get("ts"))) or s.get("mode") not in (
             "validate", "fix"):

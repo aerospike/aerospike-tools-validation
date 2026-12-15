@@ -214,3 +214,7 @@ once and says so.
   documentation said. 2.x looked for one set named by the whole list, so
   `-s a,b` found no records. A set name longer than 63 characters now exits with
   code 1; 2.x cut it short.
+* `--recheck FILE` reads only the records a findings report names, by digest,
+  and checks and fixes them, so a fix run, a check that the fixes held and a
+  retry don't each scan the whole namespace. See the
+  [README](README.md#rechecking-a-report).

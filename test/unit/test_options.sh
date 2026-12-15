@@ -188,6 +188,49 @@ long=$(seq 0 4095 | paste -sd, -)
 expect 1 "Range overlap in partition list '0,1,2,.*\.\.\.'" "${cli[@]}" -X "$long,0"
 not_started
 
+# --recheck reads a findings report's records, so the options that choose what
+# a scan reads are refused, and so is a report it can't read, before
+# connecting. A good report gets to the connect, from a file or stdin.
+rep=$work/recheck.ndjson
+d=8df238affec6f8e3a2c22d6c54c91c5bc4f3ff81
+printf '{"version":1,"namespace":"test","set":"s","digest":"%s","generation":2}\n' "$d" >"$rep"
+expect 1 'Error while connecting to 127.0.0.1:1' "${cli[@]}" --recheck "$rep"
+checks=$((checks + 1))
+
+if ! head -1 "$work/stderr" | grep -q ", set: \[from $rep\], bins: "; then
+	echo "  FAIL: --recheck: the banner doesn't name the report"
+	failures=$((failures + 1))
+fi
+
+checks=$((checks + 1))
+rc=0
+"$bin" "${cli[@]}" --recheck - <"$rep" >"$work/stdout" 2>"$work/stderr" || rc=$?
+
+if [ "$rc" != 1 ] || ! grep -q 'Error while connecting' "$work/stderr"; then
+	echo "  FAIL: --recheck -: exit $rc, or it didn't read stdin"
+	failures=$((failures + 1))
+fi
+
+for opt in "--set s" "--partition-list 1" "--max-records 5" "--prefer-racks 1" \
+		"--bin-list b"; do
+	# shellcheck disable=SC2086
+	expect 1 "can't be used with ${opt%% *}" "${cli[@]}" --recheck "$rep" $opt
+	not_started
+done
+
+expect 1 "can't be used with --node-list" --no-config-file -n test -o "$out" \
+	--recheck "$rep" -l 127.0.0.1:1
+expect 1 "Error while opening $work/none" "${cli[@]}" --recheck "$work/none"
+not_started
+
+printf '{"version":1,"namespace":"test","digest":"%s"}\nnot json\n' "$d" >"$rep"
+expect 1 "$rep line 2: not a JSON object" "${cli[@]}" --recheck "$rep"
+not_started
+
+printf '{"version":1,"namespace":"bar","digest":"%s"}\n' "$d" >"$rep"
+expect 1 "$rep line 1: namespace bar, not test" "${cli[@]}" --recheck "$rep"
+not_started
+
 # --max-records takes a count of at least 1, on the command line and in a
 # config file.
 for n in 0 -1 abc; do

@@ -239,6 +239,17 @@ test_summary_json(void)
 	line = summary_json(&s, "t");
 	check_has("no map key check", line, "Invalid Keys", false);
 	check_has("no language blob check", line, "language_blobs", false);
+	check_has("not a recheck", line, "records_requested", false);
+	free(line);
+
+	// A --recheck run's three counts end the line.
+	s.recheck = true;
+	s.records_requested = 12;
+	s.records_not_found = 1;
+	s.records_changed = 3;
+	line = summary_json(&s, "t");
+	check_has("recheck counts", line, ",\"records_requested\":12,"
+			"\"records_not_found\":1,\"records_changed\":3}", true);
 	free(line);
 }
 
@@ -303,6 +314,15 @@ test_summary_text(void)
 	text = summary_text(&s);
 	check_has("no map key check", text, "Invalid Keys", false);
 	check_has("no language blob check", text, "Language blob", false);
+	free(text);
+
+	s.recheck = true;
+	s.records_requested = 1;
+	s.records_not_found = 0;
+	s.records_changed = 1;
+	text = summary_text(&s);
+	check_has("recheck line", text, "Rechecked 1 record from the report: 0 not "
+			"found, 1 changed since it was written\nFound ", true);
 	free(text);
 }
 

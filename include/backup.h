@@ -148,6 +148,11 @@ typedef struct {
 	lang_stats lang;
 	uint64_t cdt_fix_skipped_vector;    ///< List fixes skipped because the record
 	                                    ///  still holds vector findings.
+
+	char* recheck_file;                 ///< --recheck: the report to read, or "-".
+	as_vector recheck_v;                ///< Its records, recheck_rec each, by digest.
+	uint64_t recheck_not_found;         ///< Named records no longer there.
+	uint64_t recheck_changed;           ///< Named records with another generation.
 } backup_config;
 
 ///
@@ -163,6 +168,9 @@ typedef struct {
 
 	as_partition_filter filter; // partition ranges/digest to be backed up
 	bool use_partition_filter;
+	bool recheck;                       ///< Read recheck_v[batch_start] on by digest.
+	uint32_t batch_start;
+	uint32_t batch_count;
 } backup_thread_args;
 
 ///

@@ -117,6 +117,7 @@ You should probably run asvalidation first in validation mode to see the kinds o
 | `-n NAMESPACE` or `--namespace NAMESPACE` | - | Namespace to validate. **Mandatory.** |
 | `-s SETS` or `--set SETS` | All sets | The sets to validate, as a comma-separated list. |
 | `-B  BIN1,BIN2,...` or `--bin-list BIN1,BIN2,...` | All bins | The bins to validate. |
+| `--recheck FILE` | - | Read the records a findings report names, by digest, instead of scanning; `-` reads the report from standard input. See [Rechecking a report](#rechecking-a-report). Cannot be combined with `-s`, `-X`, `-l`, `-B`, `--max-records` or `--prefer-racks`. |
 | `--max-records N` | All records | Check at most about `N` records in all, to sample the data before a full run. The cap is divided among the scans, then among the nodes, so a run can check fewer. Works with `-X`, `-l` and the fix options; a fix run fixes only the records it checks. |
 
 ### Partition scanning validation options
@@ -401,6 +402,42 @@ covers:
 
     jq -r '.bins[].findings[].label' report.ndjson | sort | uniq -c
     jq -r 'select(any(.bins[].findings[]; .fixable == false)) | .digest' report.ndjson
+
+### Rechecking a report
+
+A full validation reads every record. Once it has found the flagged records,
+`--recheck FILE` reads just those again, by the digests in a findings report,
+with batch reads instead of a scan. It checks them, and with fix options fixes
+them, as a scan would, and writes a report and summary in the same formats. So
+you can fix the flagged records, confirm that the fixes held, and retry what
+didn't fix, each in about the time it takes to read those records:
+
+    asvalidation -n test -o report.ndjson
+    asvalidation -n test --recheck report.ndjson --vector-fix -o fix.ndjson
+    asvalidation -n test --recheck fix.ndjson -o verify.ndjson
+
+The last report holds the records that still have findings, so an empty one
+means every fix held. To pick which records to recheck, filter the report with
+`jq` and pass it on standard input:
+
+    jq -c 'select(any(.bins[].findings[]; .fix == "failed" or .fix == "skipped"))' fix.ndjson |
+        asvalidation -n test --recheck - --vector-fix -o retry.ndjson
+
+* Each line must be a report line of the namespace given with `-n`. A line
+  that isn't stops the run with exit code 1 before anything is read. A record
+  named twice is read once, and its first line's set, generation and user key
+  are the ones used.
+* The records are read 1,000 at a time. `--parallel` sets how many batches are
+  read at once, and `--records-per-second` limits the records read.
+* The report repeats each record's set and user key from the line it was named
+  on, since a batch read doesn't return the user key.
+* The summary adds `records_requested`, the report's records, each digest
+  once; `records_not_found`, those deleted or expired since; and
+  `records_changed`, those read at a generation other than the report's, such
+  as the records a fix run wrote. The terminal shows them on the first line.
+* A recheck finds only the records in the report. Records written since, or
+  flagged by a check the earlier run skipped, need a full validation, so run
+  one periodically, and recheck in between.
 
 Fixes are applied to the server and fix failed can be due to (but not limited to) the server version not supporting the operations used in the fix algorithm or network error.
 
