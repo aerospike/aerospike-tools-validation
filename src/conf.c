@@ -26,6 +26,7 @@
 #include <getopt.h>
 #include <string.h>
 #include <dirent.h>
+#include <limits.h>
 #include <sys/stat.h>
 
 #include "toml.h"
@@ -64,7 +65,7 @@ static bool removed_key = false;
 //
 
 static bool config_str(toml_table_t *curtab, const char *name, void *ptr);
-static bool config_int(toml_table_t *curtab, const char *name, void *ptr);
+static bool config_int(toml_table_t *curtab, const char *name, int64_t min, int64_t max, int64_t *val);
 static bool config_bool(toml_table_t *curtab, const char *name, void *ptr);
 static bool config_parse_file(const char *fname, toml_table_t **tab, char errbuf[]);
 
@@ -75,8 +76,8 @@ static bool config_backup(toml_table_t *conftab, backup_config *c, const char *i
 static bool config_include(toml_table_t *conftab, void *c, const char *instance, int level);
 static bool config_from_dir(void *c, const char *instance, char *dirname, int level);
 
-static bool password_env(const char *var, char **ptr);
-static bool password_file(const char *path, char **ptr);
+static bool password_env(const char *var, const char *what, char **ptr);
+static bool password_file(const char *path, const char *what, char **ptr);
 
 //=========================================================
 // Public API.
@@ -130,11 +131,21 @@ config_from_files(void *c, const char *instance, const char *cmd_config_fname)
 	}
 
 	// Load $HOME/.aerospike/astools.conf
-	char user_config_fname[128];
-	snprintf(user_config_fname, 127, "%s/%s", getenv("HOME"), BACKUP_CONFIG_FILE);
+	const char *home = getenv("HOME");
 
-	if (! config_from_file(c, instance, user_config_fname, 0)) {
-		return false;
+	if (home != NULL && home[0] != 0) {
+		char user_config_fname[PATH_MAX];
+		int len = snprintf(user_config_fname, sizeof(user_config_fname), "%s/%s",
+				home, BACKUP_CONFIG_FILE);
+
+		if (len < 0 || (size_t)len >= sizeof(user_config_fname)) {
+			fprintf(stderr, "HOME is too long\n");
+			return false;
+		}
+
+		if (! config_from_file(c, instance, user_config_fname, 0)) {
+			return false;
+		}
 	}
 
 	// Load user passed conf file
@@ -147,14 +158,14 @@ config_from_files(void *c, const char *instance, const char *cmd_config_fname)
 }
 
 bool
-tls_read_password(char *value, char **ptr)
+read_password(char *value, const char *what, char **ptr)
 {
 	if (strncmp(value, "env:", 4) == 0) {
-		return password_env(value + 4, ptr);
+		return password_env(value + 4, what, ptr);
 	}
 
 	if (strncmp(value, "file:", 5) == 0) {
-		return password_file(value + 5, ptr);
+		return password_file(value + 5, what, ptr);
 	}
 
 	*ptr = value;
@@ -182,8 +193,10 @@ config_str(toml_table_t *curtab, const char *name, void *ptr)
 	return false;
 }
 
+// Fails if the value isn't an integer from min to max.
 static bool
-config_int(toml_table_t *curtab, const char *name, void *ptr)
+config_int(toml_table_t *curtab, const char *name, int64_t min, int64_t max,
+		int64_t *val)
 {
 	const char *value = toml_raw_in(curtab, name);
 	if (! value) {
@@ -191,8 +204,8 @@ config_int(toml_table_t *curtab, const char *name, void *ptr)
 	}
 
 	int64_t ival;
-	if (0 == toml_rtoi(value, &ival)) {
-		*((int*)ptr) = (int)ival;
+	if (0 == toml_rtoi(value, &ival) && ival >= min && ival <= max) {
+		*val = ival;
 		return true;
 	}
 	return false;
@@ -234,9 +247,10 @@ config_backup_cluster(toml_table_t *conftab, backup_config *c, const char *insta
 
 	const char *name;
 
-	for (uint8_t i = 0; 0 != (name = toml_key_in(curtab, i)); i++) {
+	for (int i = 0; 0 != (name = toml_key_in(curtab, i)); i++) {
 
 		bool status;
+		int64_t i_val;
 
 		if (! strcasecmp("host", name)) {
 			status = config_str(curtab, name, (void*)&c->host);
@@ -246,8 +260,10 @@ config_backup_cluster(toml_table_t *conftab, backup_config *c, const char *insta
 					(void*)&c->use_services_alternate);
 
 		} else if (! strcasecmp("port", name)) {
-			// TODO make limits check for int for all int
-			status = config_int(curtab, name, (void*)&c->port);
+			status = config_int(curtab, name, 1, 65535, &i_val);
+			if (status) {
+				c->port = (int32_t)i_val;
+			}
 
 		} else if (! strcasecmp("user", name)) {
 			status = config_str(curtab, name, (void*)&c->user);
@@ -334,7 +350,11 @@ config_from_dir(void *c, const char *instance, char *dirname, int level)
 		snprintf(path, sizeof(path), "%s/%s", dirname, entry->d_name);
 
 		struct stat statbuf;
-		lstat(path, &statbuf);
+
+		if (lstat(path, &statbuf) != 0) {
+			fprintf(stderr, "Failed to read %s\n", path);
+			continue;
+		}
 
 		if (S_ISDIR(statbuf.st_mode)) {
 			if (! config_from_dir(c, instance, path, level)) {
@@ -379,7 +399,7 @@ config_include(toml_table_t *conftab, void *c, const char *instance, int level)
 	}
 
 	const char *name;
-	for (uint8_t i = 0; 0 != (name = toml_key_in(curtab, i)); i++) {
+	for (int i = 0; 0 != (name = toml_key_in(curtab, i)); i++) {
 
 		bool status;
 
@@ -431,6 +451,7 @@ config_parse_file(const char *fname, toml_table_t **tab, char errbuf[])
 	}
 
 	*tab = toml_parse_file(fp, errbuf, ERR_BUF_SIZE);
+	fclose(fp);
 
 	if (! *tab) {
 		return false;
@@ -465,10 +486,9 @@ config_backup(toml_table_t *conftab, backup_config *c, const char *instance,
 	const char *value;
 
 	char *s;
-	// config_int() stores an int, so the upper bytes must start at zero.
-	int64_t i_val = 0;
+	int64_t i_val;
 
-	for (uint8_t k = 0; 0 != (name = toml_key_in(curtab, k)); k++) {
+	for (int k = 0; 0 != (name = toml_key_in(curtab, k)); k++) {
 
 		value = toml_raw_in(curtab, name);
 		if (!value) {
@@ -495,16 +515,15 @@ config_backup(toml_table_t *conftab, backup_config *c, const char *instance,
 
 		} else if (! strcasecmp("records-per-second", name)) {
 
-			status = config_int(curtab, name, (void*)&c->policy->records_per_second);
+			status = config_int(curtab, name, 0, UINT32_MAX, &i_val);
+			if (status) {
+				c->policy->records_per_second = (uint32_t)i_val;
+			}
 
 		} else if (! strcasecmp("max-records", name)) {
-			const char *raw = toml_raw_in(curtab, name);
-			int64_t n;
-
-			status = raw != NULL && toml_rtoi(raw, &n) == 0 && n >= 1;
-
+			status = config_int(curtab, name, 1, INT64_MAX, &i_val);
 			if (status) {
-				c->max_records = (uint64_t)n;
+				c->max_records = (uint64_t)i_val;
 			}
 
 		} else if (! strcasecmp("prefer-racks", name)) {
@@ -518,11 +537,9 @@ config_backup(toml_table_t *conftab, backup_config *c, const char *instance,
 
 		} else if (! strcasecmp("parallel", name)) {
 
-			status = config_int(curtab, name, (void*)&i_val);
-			if (i_val >= 1 && i_val <= MAX_PARALLEL) {
+			status = config_int(curtab, name, 1, MAX_PARALLEL, &i_val);
+			if (status) {
 				c->parallel = (int32_t)i_val;
-			} else {
-				status = false;
 			}
 
 		} else if (! strcasecmp("node-list", name)) {
@@ -581,17 +598,17 @@ config_backup(toml_table_t *conftab, backup_config *c, const char *instance,
 }
 
 static bool
-password_env(const char *var, char **ptr)
+password_env(const char *var, const char *what, char **ptr)
 {
 	char *pw = getenv(var);
 
 	if (pw == NULL) {
-		err("missing TLS key password environment variable %s\n", var);
+		err("missing %s environment variable %s", what, var);
 		return false;
 	}
 
 	if (pw[0] == 0) {
-		err("empty TLS key password environment variable %s\n", var);
+		err("empty %s environment variable %s", what, var);
 		return false;
 	}
 
@@ -600,12 +617,12 @@ password_env(const char *var, char **ptr)
 }
 
 static bool
-password_file(const char *path, char **ptr)
+password_file(const char *path, const char *what, char **ptr)
 {
 	FILE *fh = fopen(path, "r");
 
 	if (fh == NULL) {
-		err("missing TLS key password file %s\n", path);
+		err_code("error while opening %s file %s", what, path);
 		return false;
 	}
 
@@ -615,7 +632,7 @@ password_file(const char *path, char **ptr)
 	fclose(fh);
 
 	if (res == NULL) {
-		err("error while reading TLS key password file %s\n", path);
+		err("error while reading %s file %s", what, path);
 		return false;
 	}
 
@@ -628,14 +645,14 @@ password_file(const char *path, char **ptr)
 	}
 
 	if (pw_len == sizeof(pw) - 1) {
-		err("TLS key password in file %s too long\n", path);
+		err("%s in file %s too long", what, path);
 		return false;
 	}
 
 	pw[pw_len] = 0;
 
 	if (pw_len == 0) {
-		err("empty TLS key password file %s\n", path);
+		err("empty %s file %s", what, path);
 		return false;
 	}
 

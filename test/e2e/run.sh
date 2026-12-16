@@ -106,6 +106,9 @@ check_validation() {
 	[ "$rc" = 3 ] || { tail -5 "$work/log"; fail "exit code $rc, expected 3"; }
 	[ "$got" = "$deepest:$over:$strict" ] || fail "depth summary"
 	[ ! -s "$work/out" ] || fail "standard output isn't empty"
+	# It can hold user keys and bin data.
+	[[ "$(ls -l "$work/report.ndjson")" == -rw-------* ]] ||
+		fail "the report is readable by others: $(ls -l "$work/report.ndjson")"
 
 	# The report's findings add up to the summary's counts.
 	python3 test/e2e/check_report.py "$work/report.ndjson" --digests \

@@ -24,6 +24,8 @@
 bool config_from_files(void *c, const char* instance, const char* cmd_config_fname);
 bool config_from_file(void *c, const char* instance, const char* fname, int level);
 
-bool tls_read_password(char* value, char** ptr);
+// Reads a password given as env:VARIABLE, file:PATH or the password itself into
+// *ptr. 'what' names it in errors.
+bool read_password(char* value, const char* what, char** ptr);
 
 extern char *DEFAULTPASSWORD;

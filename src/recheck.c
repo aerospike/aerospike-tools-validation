@@ -495,6 +495,8 @@ rec_free(recheck_rec *r)
 {
 	cf_free(r->key_buf);
 	r->key_buf = NULL;
+	r->key_sz = 0;
+	r->key_type = RECHECK_KEY_NONE;
 }
 
 // A record and its line's order, for a sort that keeps the first line of a

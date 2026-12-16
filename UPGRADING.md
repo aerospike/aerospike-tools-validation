@@ -127,6 +127,8 @@ In a fix run, each finding also has its fix's result. The
   bins a vector fix changed as written.
 * `-o -` writes the report to standard output, which carries nothing else.
   `-r` still lets `-o` overwrite a file.
+* Only its owner can read the report file (mode 0600), whatever the umask. 2.x
+  left that to the umask. `chmod` it to share it.
 
 ## The summary and `--machine`
 
@@ -232,6 +234,20 @@ once and says so.
   the node it connects to has none, asvalidation exits with code 1 and names the
   node; 2.x used the node's standard address. When another node has none, the
   scan fails with exit code 1, as in 2.x, and the log now names that node.
+* `--cdt-fix-ordered-list-unique` checks that a record hasn't changed since it
+  was read. 2.x didn't: a padding fix wrote back every bin as read, an order fix
+  the whole list, so both could undo an application's update, and bring back a
+  record deleted meanwhile. In 3.0 such a record is left as it is and counts
+  under "Fix failed"; run the fix again for it. The fix now writes only the list
+  bin and keeps the record's TTL.
+* `--password` and the `password` key take `env:VAR` and `file:PATH`, so the
+  password needn't be on the command line. A password that itself starts with
+  `env:` or `file:` must now be given in one of those ways.
+* `-L` and the `port`, `parallel` and `records-per-second` keys refuse values out
+  of range. 2.x cut them to 32 bits, so `-L 4294967296` meant no limit.
+* The Docker image runs as user 65532, not root. To write a report to a mounted
+  directory, or read a key file only you can read, add
+  `--user "$(id -u):$(id -g)"` to `docker run`.
 * `--recheck FILE` reads only the records a findings report names, by digest,
   and checks and fixes them, so a fix run, a check that the fixes held and a
   retry don't each scan the whole namespace. See the

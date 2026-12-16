@@ -444,8 +444,10 @@ better_atoi(const char *string, uint64_t *val)
 	}
 
 	char *end;
+
+	errno = 0;
 	*val = strtoul(string, &end, 10);
-	return *end == 0;
+	return *end == 0 && errno == 0;
 }
 
 ///

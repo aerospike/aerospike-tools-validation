@@ -152,8 +152,18 @@ open_file(const char *file_path, FILE **fd, void **fd_buf)
 			}
 		}
 
-		if ((*fd = fopen(file_path, "w")) == NULL) {
+		// The report can hold user keys and bin data, so only its owner can
+		// read it. O_EXCL doesn't follow a link put there since the remove.
+		int fno = open(file_path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+				S_IRUSR | S_IWUSR);
+
+		if (fno < 0 || (*fd = fdopen(fno, "w")) == NULL) {
 			err_code("Error while creating output file %s", file_path);
+
+			if (fno >= 0) {
+				close(fno);
+			}
+
 			return false;
 		}
 
@@ -1050,6 +1060,23 @@ cleanup1:
 }
 
 ///
+/// The host string for a node of --node-list, as --host takes it: the address, an IPv6 one in
+/// brackets, and its TLS name if it has one. The caller frees it with cf_free().
+///
+static char *
+node_spec_host(const node_spec *spec)
+{
+	bool v6 = spec->family == AF_INET6;
+	const char *tls_name = spec->tls_name_str != NULL ? spec->tls_name_str : "";
+	size_t size = strlen(spec->addr_string) + strlen(tls_name) + sizeof("[]:");
+	char *host = safe_malloc(size);
+
+	snprintf(host, size, "%s%s%s%s%s", v6 ? "[" : "", spec->addr_string,
+			v6 ? "]" : "", tls_name[0] != 0 ? ":" : "", tls_name);
+	return host;
+}
+
+///
 /// Parses a `bin-name[,bin-name[,...]]` string of bin names and initializes a scan from it.
 ///
 /// @param bin_list  The string to be parsed.
@@ -1461,8 +1488,12 @@ usage(const char *name)
 	fprintf(stderr, " -U USER, --user=USER User name used to authenticate with cluster. Default: none\n");
 	fprintf(stderr, " -P, --password\n");
 	fprintf(stderr, "                      Password used to authenticate with cluster. Default: none\n");
+	fprintf(stderr, "                      It can be one of the following:\n");
+	fprintf(stderr, "                      1) Environment variable: 'env:<VAR>'\n");
+	fprintf(stderr, "                      2) File: 'file:<PATH>'\n");
+	fprintf(stderr, "                      3) String: 'PASSWORD', which other users can see\n");
 	fprintf(stderr, "                      User will be prompted on command line if -P specified and no\n");
-	fprintf(stderr, "      	               password is given.\n");
+	fprintf(stderr, "                      password is given.\n");
 	fprintf(stderr, " -A, --auth\n");
 	fprintf(stderr, "                      Set authentication mode when user/password is defined. Modes are\n");
 	fprintf(stderr, "                      (INTERNAL, EXTERNAL, EXTERNAL_INSECURE, PKI) and the default is INTERNAL.\n");
@@ -1688,6 +1719,7 @@ main(int32_t argc, char **argv)
 
 
 	int32_t res = EXIT_FAILURE;
+	char *node_host = NULL;
 
 	log_init();
 	enable_client_log();
@@ -1845,7 +1877,7 @@ main(int32_t argc, char **argv)
 			break;
 
 		case 'L':
-			if (! better_atoi(optarg, &tmp)) {
+			if (! better_atoi(optarg, &tmp) || tmp > UINT32_MAX) {
 				err("Invalid records-per-second value %s", optarg);
 				goto cleanup1;
 			}
@@ -2186,24 +2218,13 @@ main(int32_t argc, char **argv)
 			goto cleanup2;
 		}
 
-		conf.host = node_specs[0].addr_string;
+		node_host = node_spec_host(&node_specs[0]);
+		conf.host = node_host;
 		conf.port = ntohs(node_specs[0].port);
 
-		if (node_specs[0].family == AF_INET6) {
-			char *dup;
-			sprintf(conf.host, "%s%s%s", "[", (dup = strdup(conf.host)), "]");
-			free(dup);
-		}
-
-		if (node_specs[0].tls_name_str != NULL &&
-				strcmp(node_specs[0].tls_name_str, "")) {
-			strcat(conf.host, ":");
-			strcat(conf.host, node_specs[0].tls_name_str);
-
-			for (uint32_t i = 0; i < n_node_specs; i++) {
-				cf_free(node_specs[i].tls_name_str);
-				node_specs[i].tls_name_str = NULL;
-			}
+		for (uint32_t i = 0; i < n_node_specs; i++) {
+			cf_free(node_specs[i].tls_name_str);
+			node_specs[i].tls_name_str = NULL;
 		}
 	}
 	else if (conf.partition_str != NULL) {
@@ -2276,6 +2297,9 @@ main(int32_t argc, char **argv)
 		if (strcmp(conf.password, DEFAULTPASSWORD) == 0) {
 			conf.password = getpass("Enter Password: ");
 		}
+		else if (! read_password(conf.password, "password", &conf.password)) {
+			goto cleanup2;
+		}
 
 		if (! as_config_set_user(&as_conf, conf.user, conf.password)) {
 			err("Invalid password for user name `%s`", conf.user);
@@ -2288,7 +2312,8 @@ main(int32_t argc, char **argv)
 			conf.tls.keyfile_pw = getpass("Enter TLS-Keyfile Password: ");
 		}
 
-		if (!tls_read_password(conf.tls.keyfile_pw, &conf.tls.keyfile_pw)) {
+		if (! read_password(conf.tls.keyfile_pw, "TLS key password",
+				&conf.tls.keyfile_pw)) {
 			goto cleanup2;
 		}
 	}
@@ -2331,6 +2356,11 @@ main(int32_t argc, char **argv)
 
 	if (verbose) {
 		ver("Processing %u node(s)", n_node_names);
+	}
+
+	if (n_node_names == 0) {
+		err("No nodes left in the cluster");
+		goto cleanup5;
 	}
 
 	if (conf.sets_v.size > 1 &&
@@ -2671,6 +2701,12 @@ cleanup6:
 		exit_reason[0] = 0;
 	}
 
+	if (atomic_load(&conf.cdt_dup_unchecked) != 0) {
+		err("Warning: %" PRIu64 " map bin(s) have too many keys with a NaN "
+				"inside to check them all for duplicates",
+				conf.cdt_dup_unchecked);
+	}
+
 	print_summary(&conf, n_node_names, res != EXIT_FAILURE,
 			cf_getms() - scan_start_ms, exit_reason);
 
@@ -2691,6 +2727,8 @@ cleanup2:
 	}
 
 cleanup1:
+	cf_free(node_host);
+
 	if (conf.node_list != NULL) {
 		cf_free(conf.node_list);
 	}

@@ -1208,6 +1208,8 @@ check_order_stored(aerospike *as, const char *ns, const char *k,
 
 	check(after != NULL && after->gen == want_gen &&
 			bytes_are(find_bin(after, "s"), AS_BYTES_LIST, want), what, k, NULL);
+	check(after != NULL && after->ttl <= TTL && after->ttl > TTL - 3600,
+			"TTL not kept", k, NULL);
 	as_record_destroy(after);
 }
 
@@ -1249,8 +1251,93 @@ gc_order_fix_unfixable(aerospike *as, const char *ns, const gc_data *d)
 	check_order_stored(as, ns, k, &d->sorted, 2, "the order fix wasn't stored");
 }
 
+// The list fix of a record updated or deleted since it was read: nothing is
+// written, so the update stays, and a deleted record stays deleted. 'padding'
+// tests the padding fix, and otherwise the order fix.
+static void
+gc_list_fix_stale(aerospike *as, const char *ns, const gc_data *d, bool padding,
+		bool deleted)
+{
+	const char *k = "gc-list-fix-stale";
+	const char *what = padding ?
+			(deleted ? "padding fix, deleted" : "padding fix, updated") :
+			(deleted ? "order fix, deleted" : "order fix, updated");
+	backup_config bc;
+	as_status st;
+	as_record *read = read_order(as, ns, k, d, NULL, NULL, AS_BYTES_UNDEF,
+			&d->swapped);
+
+	if (padding) {
+		set_padded(read, "s", &d->sorted, AS_BYTES_LIST);
+	}
+
+	if (deleted) {
+		remove_key(as, ns, k);
+	}
+	else {
+		as_record rec;
+
+		as_record_inita(&rec, 2);
+		set_raw(&rec, "s", &d->sorted_other, AS_BYTES_LIST);
+		as_record_set_int64(&rec, "n", 42);
+		put_bins(as, ns, k, &rec);
+		as_record_destroy(&rec);
+	}
+
+	record_report rr = { 0 };
+
+	reset_bc(&bc, false, true);
+	run_check(as, read, &bc, &rr);
+	check(bc.cdt_list.fixed == 0 && bc.cdt_list.nf_failed == 1, "counters",
+			what, NULL);
+	check(fix_is(&rr, "s", padding ? LABEL_PADDING : LABEL_ORDER, FIX_FAILED,
+			"record changed since it was read"),
+			"the report doesn't say the record changed", what, NULL);
+	report_destroy(&rr);
+	as_record_destroy(read);
+
+	if (! deleted) {
+		check_order_stored(as, ns, k, &d->sorted_other, 2, "overwrote the update");
+		return;
+	}
+
+	as_record *after = get_raw(as, ns, k, &st);
+
+	check(after == NULL && st == AEROSPIKE_ERR_RECORD_NOT_FOUND,
+			"the fix brought the record back", what, NULL);
+	as_record_destroy(after);
+}
+
+// Two list bins to fix in one record: each write checks the generation the one
+// before it left. A bin added since the read, which the fix doesn't know of,
+// would change the generation, so here nothing else writes.
+static void
+gc_two_list_fixes(aerospike *as, const char *ns, const gc_data *d)
+{
+	const char *k = "gc-two-list-fixes";
+	backup_config bc;
+	as_status st;
+	as_record *read = read_order(as, ns, k, d, "c", &d->clean, AS_BYTES_LIST,
+			&d->swapped);
+
+	set_padded(read, "c", &d->clean, AS_BYTES_LIST);
+	reset_bc(&bc, false, true);
+	run_check(as, read, &bc, NULL);
+	check(bc.cdt_list.fixed == 2 && bc.cdt_list.nf_failed == 0, "counters", k,
+			NULL);
+	as_record_destroy(read);
+	check_order_stored(as, ns, k, &d->sorted, 3, "the order fix wasn't stored");
+
+	as_record *after = get_raw(as, ns, k, &st);
+
+	check(after != NULL &&
+			bytes_are(find_bin(after, "c"), AS_BYTES_LIST, &d->clean),
+			"the padding fix wasn't stored", k, NULL);
+	as_record_destroy(after);
+}
+
 // After the vector fix finds the record updated since it was read, the order
-// fix doesn't run either, since it has no generation check.
+// fix doesn't run either: it would fail the same way.
 static void
 gc_order_fix_updated(aerospike *as, const char *ns, const gc_data *d)
 {
@@ -1670,6 +1757,11 @@ gencheck(aerospike *as, const char *ns)
 	gc_order_fix(as, ns, &d);
 	gc_order_fix_unfixable(as, ns, &d);
 	gc_order_fix_updated(as, ns, &d);
+	gc_list_fix_stale(as, ns, &d, false, false);
+	gc_list_fix_stale(as, ns, &d, false, true);
+	gc_list_fix_stale(as, ns, &d, true, false);
+	gc_list_fix_stale(as, ns, &d, true, true);
+	gc_two_list_fixes(as, ns, &d);
 	gc_order_fix_vector(as, ns, &d);
 	gc_list_fix_clean(as, ns, &d);
 	gc_padded_deep(as, ns, &d, true);
@@ -1721,7 +1813,8 @@ gencheck(aerospike *as, const char *ns)
 	static const char *done[] = { "gc-updated", "gc-ordered", "gc-valid",
 			"gc-list-fix-skipped", "gc-list-fix-after", "gc-padded-vector-list",
 			"gc-order-fix", "gc-order-fix-unfixable", "gc-order-fix-updated",
-			"gc-order-fix-vector", "gc-list-fix-clean", "gc-padded-deep",
+			"gc-order-fix-vector", "gc-list-fix-stale", "gc-two-list-fixes",
+			"gc-list-fix-clean", "gc-padded-deep",
 			"gc-padded-deep-clean", "gc-vector-only",
 			"gc-refused-key", "gc-refused-nested", "gc-vector-key",
 			"gc-too-deep" };

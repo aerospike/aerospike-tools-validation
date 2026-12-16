@@ -70,7 +70,7 @@ A minimal set of options to run this tool.
 
 |config|definition|
 |------|---|
-|--cdt-fix-ordered-list-unique|Fix ordered lists that were not stored in order and also remove duplicate elements.|
+|--cdt-fix-ordered-list-unique|Fix ordered lists that were not stored in order and also remove duplicate elements. Only the list bin is written, with a generation check, and the record's TTL is kept.|
 |--no-cdt-check-map-keys | Do not check cdt map keys.|
 |--cdt-check-depth-only | Only check list/map nesting depth (and map keys, unless `--no-cdt-check-map-keys`), plus the vector checks. Records with vector findings go in the report, and the mode works with `--vector-fix` and `--fail-on-vector`. Faster; cannot be combined with `--cdt-fix-ordered-list-unique` or `--language-blob-fix`.|
 |--fail-on-cdt-depth | Exit with code 3 if any list or map is nested deeper than 64 levels.|
@@ -87,7 +87,7 @@ A minimal set of options to run this tool.
 |Reason|Description|Disposition|
 |------|---|---|
 |Has non-storage|The bin contains an infinite or wildcard element which is not allowed as storage.|This type of error is unfixable without your manual intervention.|
-|Has duplicate keys|A map bin has duplicate key entries.|This type of error is unfixable without your manual intervention.|
+|Has duplicate keys|A map bin has duplicate key entries. A map with over a thousand list or map keys that hold a NaN isn't checked in full, and a warning says so.|This type of error is unfixable without your manual intervention.|
 |Corrupted|A problem not attributable to any of the other categories of errors.|This type of error is unfixable without your manual intervention.|
 |Invalid Keys|The bin has a map with at least one invalid key.|This type of error is unfixable without your manual intervention.|
 |Order|The bin has elements out of order.|Can be fixed by reordering the list with the --cdt-fix-ordered-list-unique option. See server version requirements in Recommendations and Server Versions for When to Run asvalidation.|
@@ -172,7 +172,7 @@ Default number of partitions to scan: 0 to 4095: all partitions.
 | `-h HOST1:TLSNAME1:PORT1,...` or `--host HOST1:TLSNAME1:PORT1,...` | 127.0.0.1        | The host that acts as the entry point to the cluster. Any nodes in the cluster can be specified. The remaining nodes are discovered automatically.                                                                                                                                                                                                                                                                       |
 | `-p PORT` or `--port PORT`                                         | 3000             | Port to connect to.                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `-U USER` or `--user USER`                                         | -                | User name with read permission. **Mandatory if the server has security enabled.**                                                                                                                                                                                                                                                                                                                                                    |
-| `-P PASSWORD` or `--password`                                      | -                | Password to authenticate the given user. The first form passes the password on the command line. The second form prompts for the password.                                                                                                                                                                                                                                                                                           |
+| `-P PASSWORD` or `--password`                                      | -                | Password to authenticate the given user. The first form takes the password from an environment variable with `env:VAR`, from the first line of a file with `file:PATH`, or as given. Other users of the host can see one given on the command line. The second form prompts for the password.                                                                                                                                                                                                                                                                                           |
 | `-A` or `--auth`                                                   | INTERNAL         | Set authentication mode when user and password are defined. Modes are (INTERNAL, EXTERNAL, EXTERNAL_INSECURE, PKI) and the default is INTERNAL. This mode must be set EXTERNAL when using LDAP.                                                                                                                                                                                                                                      |
 | `-w N` or `--parallel N`                                           | 1, or 10 with `-l` | How many scans run at once. Without `-l`, the namespace's partitions, or a single `-X` range, are split into `N` ranges, and each range is scanned from every node at once, so each node serves `N` scans. With several `-X` filters, each filter is one scan. With `-l`, the number of listed nodes scanned at once. `--records-per-second` is divided among the scans, so no server returns more than it. The client's thread pool runs every scan on up to 32 nodes at once; on a larger cluster fewer scans run at once, with a warning. |
 | `-l HOST1:[TLSNAME1:]PORT1,...` or `--node-list HOST1:[TLSNAME1:]PORT1,...` | -       | Validate the given cluster nodes only, instead of `-h` and `-p`, which it can't be combined with. Mutually exclusive with [`--partition-list`](#partition-list). |
@@ -184,7 +184,7 @@ Default number of partitions to scan: 0 to 4095: all partitions.
 
 | Option | Default | Description|
 |--------|---------|------------|
-| `-o PATH` or `--output-file PATH` | - | The file the findings report goes to. `-` means `stdout`. **Mandatory.** See [Findings report](#findings-report). |
+| `-o PATH` or `--output-file PATH` | - | The file the findings report goes to. Only its owner can read it. `-` means `stdout`. **Mandatory.** See [Findings report](#findings-report). |
 | `--include-bin-data` | disabled | Add each reported bin's stored bytes, as read before any fix, to the report, base64-encoded. |
 | `-r` or `--remove-files` | - | Remove an existing output file. By default, `asvalidation` refuses to overwrite one. |
 
@@ -440,6 +440,11 @@ means every fix held. To pick which records to recheck, filter the report with
   one periodically, and recheck in between.
 
 Fixes are applied to the server and fix failed can be due to (but not limited to) the server version not supporting the operations used in the fix algorithm or network error.
+
+Fixes can run while applications write. Each write checks the generation the
+record was read at, so a record updated or deleted since then is left as it is.
+Its finding counts under "Fix failed", with the reason "record changed since it
+was read" in the report. Run the fix again to fix it.
 
 ## Building
 

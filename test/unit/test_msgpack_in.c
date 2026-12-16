@@ -212,11 +212,62 @@ test_type_byte(void)
 // Main.
 //
 
+// A 32-bit length so large that adding the header's size to it wraps 32 bits:
+// the value is cut short, and nothing past the buffer may be read.
+static void
+test_length_wrap(void)
+{
+	static const uint8_t types[] = { 0xc6, 0xdb, 0xc9 };
+	static const uint8_t ok[] = { 0xa2, 0x03, 'a' };
+
+	for (size_t t = 0; t < sizeof(types); t++) {
+		for (uint32_t low = 0xf8; low <= 0xff; low++) {
+			uint8_t bytes[6] = { types[t], 0xff, 0xff, 0xff, (uint8_t)low, 0x03 };
+			uint32_t sz = types[t] == 0xc9 ? 6 : 5;
+			uint8_t *buf = heap_copy(bytes, sz);
+			uint8_t *ok_buf = heap_copy(ok, sizeof(ok));
+			char name[48];
+
+			snprintf(name, sizeof(name), "header %02x, length 0xffffff%02x",
+					types[t], low);
+
+			msgpack_in mp0 = { .buf = ok_buf, .buf_sz = sizeof(ok) };
+			msgpack_in mp1 = { .buf = buf, .buf_sz = sz };
+
+			expect(msgpack_cmp(&mp0, &mp1) == MSGPACK_CMP_ERROR, "compare",
+					name);
+
+			msgpack_in mp2 = { .buf = buf, .buf_sz = sz };
+
+			expect(msgpack_cmp(&mp2, &mp0) == MSGPACK_CMP_ERROR,
+					"compare, as the first", name);
+
+			msgpack_in mp = { .buf = buf, .buf_sz = sz };
+			uint32_t len;
+			msgpack_ext ext;
+
+			expect(types[t] == 0xc9 ? ! msgpack_get_ext(&mp, &ext) :
+					msgpack_get_bin(&mp, &len) == NULL, "get", name);
+
+			uint32_t count = 1;
+			bool nonstorage;
+			bool not_compact;
+
+			expect(msgpack_parse(buf, buf + sz, &count, NULL, &nonstorage,
+					&not_compact) == NULL, "parse", name);
+
+			free(buf);
+			free(ok_buf);
+		}
+	}
+}
+
 int
 main(void)
 {
 	test_empty_bytes_at_end();
 	test_type_byte();
+	test_length_wrap();
 
 	printf("test_msgpack_in: %u checks, %u failures\n", g_checks, g_failures);
 

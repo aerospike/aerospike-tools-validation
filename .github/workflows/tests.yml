@@ -17,6 +17,8 @@ env:
   # needs the depth-limited deserializer (7.6.0+) that the strict differential
   # test compares against.
   C_CLIENT_VERSION: "8.0.0"
+  # The commit of that tag. It is what's built, since a tag can move.
+  C_CLIENT_SHA: "dd87f5dc0c0708befc00b0417055243c4f41ddf2"
 
 jobs:
   unit:
@@ -44,14 +46,14 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: client
-          key: c-client-${{ env.C_CLIENT_VERSION }}-ubuntu-24.04
+          key: c-client-${{ env.C_CLIENT_SHA }}-ubuntu-24.04
 
       - name: Checkout C client
         if: steps.cache-client.outputs.cache-hit != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: aerospike/aerospike-client-c
-          ref: ${{ env.C_CLIENT_VERSION }}
+          ref: ${{ env.C_CLIENT_SHA }}
           submodules: recursive
           path: client
 
@@ -90,14 +92,14 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: client
-          key: c-client-${{ env.C_CLIENT_VERSION }}-ubuntu-24.04
+          key: c-client-${{ env.C_CLIENT_SHA }}-ubuntu-24.04
 
       - name: Checkout C client
         if: steps.cache-client.outputs.cache-hit != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: aerospike/aerospike-client-c
-          ref: ${{ env.C_CLIENT_VERSION }}
+          ref: ${{ env.C_CLIENT_SHA }}
           submodules: recursive
           path: client
 
