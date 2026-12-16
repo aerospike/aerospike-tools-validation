@@ -25,7 +25,7 @@ See [UPGRADING.md](https://github.com/aerospike/aerospike-tools-validation/blob/
 * [TOOLS-4716] - (ASVALIDATION) Remove `-C`/`--compact` and the `compact` config key: the report holds bin values only with `--include-bin-data`, which base64-encodes them.
 * [TOOLS-4727] - (ASVALIDATION) Remove `-m`/`--machine` and the `machine` config key. Redirect standard error to read the JSON status and summary lines.
 * [TOOLS-4746] - (ASVALIDATION) Build with the Aerospike C client 8.0.0. TLS connections can use TLS 1.3, and do by default when the server allows it. A TLS name that matches only the certificate's common name logs a deprecation warning. `--services-alternate` now exits with code 1 when the node it connects to has no `alternate-access-address`; 2.4.0 used the node's standard address.
-* [TOOLS-4738] - (ASVALIDATION) Test against Aerospike Database 4.9.0, 5.7.0, 6.4.0, 7.2.0, 8.0.0, 8.1.2 and 8.2.1, and add `make bench`, which compares the scan speed with a release.
+* [TOOLS-4738] - (ASVALIDATION) Test against Aerospike Database 4.9.0, 5.7.0, 6.4.0, 7.2.0, 8.0.0, 8.1.2 and 8.2.1, including over TLS 1.3 on 8.2.1, and add `make bench`, which compares the scan speed with a release.
 
 ## Bug Fixes
 * [TOOLS-4743] - (ASVALIDATION) `-s` and the `set` config key take a comma-separated list of sets, as the documentation says. 2.4.0 looked for one set named by the whole list. A set name longer than 63 characters is now refused; it was cut short. More than one set needs Aerospike Database 5.2 or later.

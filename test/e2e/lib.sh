@@ -14,6 +14,7 @@ exec_prefix=${E2E_EXEC:-}
 network=${E2E_NETWORK:-}
 host=127.0.0.1
 failures=0
+server_args=()  # more docker run options for the server
 
 if [ -n "$network" ]; then
 	# shellcheck disable=SC2034
@@ -23,7 +24,7 @@ fi
 # The server images, pinned by digest. 4.9 and 5.7 are amd64 only. 8.2.1 is the
 # Enterprise image, since no CE image of 8.2.1 is published yet: it runs a
 # single node with its bundled evaluation feature key. Switch to the CE image
-# once it's out.
+# once it's out, but keep an Enterprise image for test/e2e/tls.sh: CE has no TLS.
 #
 # Each comment is the pinned tag. test/e2e/check_images.py lists the pins with
 # a newer release in their line, and --update moves them: a line is the tag's
@@ -85,6 +86,8 @@ start_server() {
 	if [ -n "$platform" ]; then
 		args+=(--platform "$platform")
 	fi
+
+	args+=(${server_args[@]+"${server_args[@]}"})
 
 	# Stop a running server cleanly, so it flushes its write buffer to the data
 	# volume. Killed right after a load, it loses the records not yet flushed.

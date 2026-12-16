@@ -475,11 +475,12 @@ To run the unit tests (no server needed):
 
     make test
 
-To run the end-to-end tests (needs Docker and python3), which start Aerospike
-4.9.0, 5.7.0, 6.4.0, 7.2.0, 8.0.0, 8.1.2 and 8.2.1 containers for the depth and
-vector checks. 8.2.1 runs from the Enterprise image, since no CE image of 8.2.1
-is published yet, as a single node on its bundled evaluation feature key. The
-other servers run from the CE images.
+To run the end-to-end tests (needs Docker, python3 and openssl), which start
+Aerospike 4.9.0, 5.7.0, 6.4.0, 7.2.0, 8.0.0, 8.1.2 and 8.2.1 containers for the
+depth and vector checks, and check TLS 1.2 and 1.3 connections on 8.2.1. 8.2.1
+runs from the Enterprise image, since no CE image of 8.2.1 is published yet, as
+a single node on its bundled evaluation feature key. The other servers run from
+the CE images.
 
     make e2e
 
