@@ -293,10 +293,11 @@ $(DIR_TEST_BIN)/gen_vector: $(GEN_VECTOR_SRC) $(DIR_TEST)/test_buf.h $(INCS) \
 	$(CC) $(E2E_CFLAGS) $(TEST_INCLUDES) -o $@ \
 		$(GEN_VECTOR_SRC) $(TEST_LIBRARIES)
 
-# Needs docker; see test/e2e/run.sh and test/e2e/vector.sh.
+# Needs docker and openssl; see test/e2e/run.sh, vector.sh and tls.sh.
 e2e: all $(DIR_TEST_BIN)/gen_cdt $(DIR_TEST_BIN)/gen_vector
 	test/e2e/run.sh
 	test/e2e/vector.sh
+	test/e2e/tls.sh
 
 # Lists the e2e server images with a newer release; see test/e2e/check_images.py.
 e2e-images:

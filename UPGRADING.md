@@ -216,6 +216,17 @@ once and says so.
   code 1; 2.x cut it short. More than one set needs Aerospike Database 5.2 or
   later, which added the filter expressions the scan uses; on an older server
   it exits with code 1.
+* TLS connections use TLS 1.3 when the server allows it, and TLS 1.2 otherwise;
+  2.x used only TLS 1.2. `--tls-protocols=TLSv1.2` keeps to TLS 1.2. A
+  `--tls-cipher-suite` list written for 2.x doesn't limit TLS 1.3, which uses
+  OpenSSL's default suites unless the list names TLS 1.3 suites.
+* A TLS name that matches only the certificate's common name (CN), not a subject
+  alternative name (SAN), still connects but logs a deprecation warning. A
+  later C client will refuse it, so reissue such certificates with a SAN.
+* `--services-alternate` needs an `alternate-access-address` on every node. When
+  the node it connects to has none, asvalidation exits with code 1 and names the
+  node; 2.x used the node's standard address. When another node has none, the
+  scan fails with exit code 1, as in 2.x, and the log now names that node.
 * `--recheck FILE` reads only the records a findings report names, by digest,
   and checks and fixes them, so a fix run, a check that the fixes held and a
   retry don't each scan the whole namespace. See the
