@@ -57,6 +57,8 @@ cd "$repo"
 # shellcheck source=test/e2e/lib.sh
 . test/e2e/lib.sh
 
+abort_checked=
+
 # The newest comes first: the scan abort runs on the first image only.
 default_images=(
 	"$image_821"
@@ -207,11 +209,14 @@ fix_leg() {
 		sed 's/^/  /' || fail "$label: records not fixed as expected"
 }
 
-# Loads about 48 MB of flagged records, and aborts the scan on the server
-# while --records-per-second keeps it from finishing first.
+# On the first image only, loads about 48 MB of flagged records, and aborts the
+# scan on the server while --records-per-second keeps it from finishing first.
 check_scan_abort() {
-	run bin/test/gen_vector bulk -h "$host" -n test -r 800 >/dev/null ||
-		{ fail "bulk load"; return; }
+	[ "$image" = "${images[0]%%,*}" ] || return 0
+
+	opts=(-r 800)
+	load_data bulk >/dev/null || { fail "bulk load"; return; }
+	abort_checked=yes
 
 	rc=0
 	run bin/asvalidation -h "$host" -n test -s vec-bulk -o "$work/report.ndjson" -r \
@@ -475,6 +480,7 @@ print(sum(f.get("fix") == "fixed" for line in open(sys.argv[1])
 	# The rest needs the server under test to store what it writes.
 	if [ -n "$load_image" ]; then
 		check_lang
+		check_scan_abort
 		return
 	fi
 
@@ -512,11 +518,8 @@ print(sum(f.get("fix") == "fixed" for line in open(sys.argv[1])
 	[ "$depth" = "$full_depth" ] ||
 		fail "vector only, depth and vector findings: $depth, expected $full_depth"
 
-	if [ "$image" = "${images[0]%%,*}" ]; then
-		check_scan_abort
-	fi
-
 	check_lang
+	check_scan_abort
 }
 
 # Option conflicts are caught before connecting.
@@ -536,6 +539,8 @@ for entry in "${images[@]}"; do
 	[ "$entry" = "$image" ] || platform=${entry#*,}
 	test_image "$image" "$platform"
 done
+
+[ -n "$abort_checked" ] || fail "the scan abort check didn't run"
 
 if [ "$failures" -ne 0 ]; then
 	echo "vector e2e: $failures failure(s)"
