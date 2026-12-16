@@ -118,6 +118,8 @@ jobs:
         include:
           - { distro: ubuntu24.04, container: 'ubuntu:noble-20251013',      pkg: deb }
           - { distro: ubuntu26.04, container: 'ubuntu:resolute-20260421',   pkg: deb }
+          - { distro: el8,         container: 'redhat/ubi8:8.10',           pkg: rpm }
+          - { distro: el9,         container: 'redhat/ubi9:9.6',            pkg: rpm }
           - { distro: el10,        container: 'redhat/ubi10:10.0',          pkg: rpm }
     steps:
       - name: Harden the runner (Audit all outbound calls)
@@ -186,6 +188,114 @@ jobs:
           fi
           echo "Installer build succeeded:"
           find target/packages -maxdepth 1 -name "*.${{ matrix.pkg }}" -type f
+
+      - name: Upload the package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: check-${{ matrix.distro }}
+          path: target/packages/*.${{ matrix.pkg }}
+          retention-days: 1
+
+  # Installs each package in a fresh container, which has no build
+  # dependencies, and checks that it declares the OpenSSL it loads.
+  installer-install:
+    name: Install .${{ matrix.pkg }} (${{ matrix.distro }}, amd64)
+    needs: installer-build
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { distro: ubuntu24.04, container: 'ubuntu:noble-20251013',      pkg: deb }
+          - { distro: ubuntu26.04, container: 'ubuntu:resolute-20260421',   pkg: deb }
+          - { distro: el8,         container: 'redhat/ubi8:8.10',           pkg: rpm }
+          - { distro: el9,         container: 'redhat/ubi9:9.6',            pkg: rpm }
+          - { distro: el10,        container: 'redhat/ubi10:10.0',          pkg: rpm }
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download the package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: check-${{ matrix.distro }}
+          path: packages
+
+      - name: Install the package
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          case "${{ matrix.pkg }}" in
+            deb)
+              apt-get update
+              apt-get install -y --no-install-recommends ca-certificates curl
+              apt-get install -y --no-install-recommends ./packages/*.deb
+              ;;
+            rpm)
+              dnf -y install findutils tar gzip
+              dnf -y install ./packages/*.rpm
+              ;;
+          esac
+
+      - name: Install bats
+        env:
+          BATS_VERSION: "1.11.0"
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "https://github.com/bats-core/bats-core/archive/refs/tags/v${BATS_VERSION}.tar.gz" -o /tmp/bats.tgz
+          tar -xzf /tmp/bats.tgz -C /tmp
+          "/tmp/bats-core-${BATS_VERSION}/install.sh" /usr/local
+
+      - name: Verify installation
+        run: bats .github/bin/test/test_execute.bats
+
+  fips:
+    name: FIPS e2e (el9 rpm)
+    needs: installer-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        with:
+          egress-policy: audit
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y libssl-dev libyaml-dev zlib1g-dev
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Checkout C client
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: aerospike/aerospike-client-c
+          ref: ${{ env.C_CLIENT_VERSION }}
+          submodules: recursive
+          path: client
+
+      - name: Build C client
+        run: make -C client -j"$(nproc)"
+
+      - name: Download the el9 rpm
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: check-el9
+          path: packages
+
+      - name: Run the FIPS e2e
+        run: make e2e-fips CLIENTREPO="$PWD/client" RPM="$(ls packages/*.rpm)"
 
   # docker/docker-entrypoint.sh is the image's entrypoint. The release
   # workflow's docker smoke test is the only other thing that executes it, and

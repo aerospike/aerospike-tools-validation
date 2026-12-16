@@ -216,6 +216,11 @@ once and says so.
   code 1; 2.x cut it short. More than one set needs Aerospike Database 5.2 or
   later, which added the filter expressions the scan uses; on an older server
   it exits with code 1.
+* The packages use the operating system's OpenSSL (1.1.1 on RHEL 8, 3.x on the
+  others) and declare it as a dependency; 2.x packages carried their own copy.
+  The OS vendor's OpenSSL updates, its settings in `openssl.cnf` and its FIPS
+  mode now apply to asvalidation. A host that allows only newer TLS versions or
+  stronger keys applies that to asvalidation too.
 * TLS connections use TLS 1.3 when the server allows it, and TLS 1.2 otherwise;
   2.x used only TLS 1.2. `--tls-protocols=TLSv1.2` keeps to TLS 1.2. A
   `--tls-cipher-suite` list written for 2.x doesn't limit TLS 1.3, which uses

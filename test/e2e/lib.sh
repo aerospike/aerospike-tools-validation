@@ -15,6 +15,7 @@ network=${E2E_NETWORK:-}
 host=127.0.0.1
 failures=0
 server_args=()  # more docker run options for the server
+asinfo_args=()  # the login start_server's check uses, with access control on
 
 if [ -n "$network" ]; then
 	# shellcheck disable=SC2034
@@ -97,7 +98,7 @@ start_server() {
 
 	# Servers emulated on another platform take longest.
 	for _ in $(seq 1 90); do
-		if docker exec "$name" asinfo -v 'cluster-stable:ignore-migrations=true' \
+		if docker exec "$name" asinfo ${asinfo_args[@]+"${asinfo_args[@]}"} -v 'cluster-stable:ignore-migrations=true' \
 				2>/dev/null | grep -qE '^[0-9A-F]+$'; then
 			return 0
 		fi

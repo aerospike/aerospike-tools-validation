@@ -3,6 +3,7 @@ set -xeuo pipefail
 
 function assert_dynamic_deps() {
 	local allowed="libc.so.6 libm.so.6 libpthread.so.0 libdl.so.2 librt.so.1
+		libssl.so.3 libcrypto.so.3 libssl.so.1.1 libcrypto.so.1.1
 		libgcc_s.so.1 libz.so.1 ld-linux-x86-64.so.2 ld-linux-aarch64.so.1"
 
 	local lib fail=0
@@ -21,6 +22,32 @@ function assert_dynamic_deps() {
 	return $fail
 }
 
+# Fails unless asvalidation loads the host's OpenSSL, any release of it that the
+# packages' dependencies accept.
+function assert_system_openssl() {
+	local bin="bin/asvalidation"
+	local lib needed above_floor fail=0
+
+	needed=$(readelf -d "$bin" | awk '/\(NEEDED\)/ { gsub(/[][]/, "", $NF); print $NF }')
+	for lib in libssl libcrypto; do
+		if ! grep -q "^$lib\.so" <<<"$needed"; then
+			echo "asvalidation does not link $lib dynamically; it must load the host's OpenSSL" >&2
+			fail=1
+		fi
+	done
+
+	# awk rather than grep, which fails on el8, where there's no OPENSSL_3 symbol.
+	above_floor=$(readelf --dyn-syms -W "$bin" |
+		awk 'match($0, /OPENSSL_3\.[0-9]+/) { v = substr($0, RSTART, RLENGTH); if (v != "OPENSSL_3.0") print v }' |
+		sort -u | tr '\n' ' ')
+	if [ -n "$above_floor" ]; then
+		echo "asvalidation needs OpenSSL symbols above 3.0 ($above_floor), but its packages accept any OpenSSL 3" >&2
+		fail=1
+	fi
+
+	return $fail
+}
+
 function build_packages() {
 	if [ "${ENV_DISTRO:-}" = "" ]; then
 		echo "ENV_DISTRO is not set" >&2
@@ -36,9 +63,10 @@ function build_packages() {
 	# both use it; build/version would add a dev-branch suffix of its own.
 	VERSION=${PKG_VERSION:-$(build/version -v)}
 	make clean
-	make VERSION="$VERSION" OPENSSL_STATIC_PATH=/usr/local/lib
+	make VERSION="$VERSION"
 
 	assert_dynamic_deps
+	assert_system_openssl
 
 	echo "build_package.sh version: ${VERSION}"
 	echo "building package for $BUILD_DISTRO"
