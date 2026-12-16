@@ -162,7 +162,7 @@ E2E_CFLAGS := -std=gnu99 -g -O2 -fno-strict-aliasing -Wall -Wextra \
 		-Wconversion -Wsign-conversion -Wmissing-declarations -D_GNU_SOURCE \
 		-pthread
 
-.PHONY: all clean test e2e e2e-images bench
+.PHONY: all clean test e2e e2e-fips e2e-images bench
 
 all: $(BINS)
 
@@ -298,6 +298,10 @@ e2e: all $(DIR_TEST_BIN)/gen_cdt $(DIR_TEST_BIN)/gen_vector
 	test/e2e/run.sh
 	test/e2e/vector.sh
 	test/e2e/tls.sh
+
+# Checks an el9 rpm on OpenSSL in FIPS mode: make e2e-fips RPM=FILE
+e2e-fips: $(DIR_TEST_BIN)/gen_vector
+	test/e2e/fips.sh "$(RPM)"
 
 # Lists the e2e server images with a newer release; see test/e2e/check_images.py.
 e2e-images:

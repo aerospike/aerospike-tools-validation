@@ -25,6 +25,7 @@ See [UPGRADING.md](https://github.com/aerospike/aerospike-tools-validation/blob/
 * [TOOLS-4716] - (ASVALIDATION) Remove `-C`/`--compact` and the `compact` config key: the report holds bin values only with `--include-bin-data`, which base64-encodes them.
 * [TOOLS-4727] - (ASVALIDATION) Remove `-m`/`--machine` and the `machine` config key. Redirect standard error to read the JSON status and summary lines.
 * [TOOLS-4746] - (ASVALIDATION) Build with the Aerospike C client 8.0.0. TLS connections can use TLS 1.3, and do by default when the server allows it. A TLS name that matches only the certificate's common name logs a deprecation warning. `--services-alternate` now exits with code 1 when the node it connects to has no `alternate-access-address`; 2.4.0 used the node's standard address.
+* [TOOLS-4749] - (ASVALIDATION) The packages use the operating system's OpenSSL and declare it as a dependency, instead of carrying a copy. OpenSSL security updates come from the OS vendor. With the host's OpenSSL in FIPS mode, TLS connections use its FIPS provider; log in with PKI there.
 * [TOOLS-4738] - (ASVALIDATION) Test against Aerospike Database 4.9.0, 5.7.0, 6.4.0, 7.2.0, 8.0.0, 8.1.2 and 8.2.1, including over TLS 1.3 on 8.2.1, and add `make bench`, which compares the scan speed with a release.
 
 ## Bug Fixes

@@ -11,6 +11,10 @@ Both printed lines are compared. `print_version()` splits the embedded string on
 line at all. Asserting the `Build` line is what catches a stale rc binary inside a later
 rc's package, where the two differ only by the iteration.
 
+It also checks that asvalidation loads `libssl` and `libcrypto` from a host package that its
+own package depends on. The Docker image run skips that check. `build-check.yml` runs the
+file on every pull request too, for five distros on amd64.
+
 ```
 bats .github/bin/test/test_execute.bats
 ```

@@ -31,3 +31,61 @@ setup() {
   echo "$output"
   assert_version_output "$output" "$expected"
 }
+
+# Prints deb or rpm, or nothing when asvalidation wasn't installed from either,
+# as with the Docker image's shim.
+installed_with() {
+  if command -v dpkg-query >/dev/null && dpkg-query -W aerospike-asvalidation >/dev/null 2>&1; then
+    echo deb
+  elif command -v rpm >/dev/null && rpm -q aerospike-asvalidation >/dev/null 2>&1; then
+    echo rpm
+  fi
+}
+
+# The OpenSSL libraries asvalidation loads: "<soname> <path>" lines.
+loaded_openssl() {
+  ldd "$(readlink -f "$(command -v asvalidation)")" |
+    awk '$1 ~ /^lib(ssl|crypto)\.so/ { print $1, $3 }'
+}
+
+# The package a file belongs to. With a merged /usr, dpkg may know the file by
+# either path.
+owning_package() {
+  local file
+  file="$(readlink -f "$1")"
+  case "$(installed_with)" in
+    deb) { dpkg-query -S "$file" || dpkg-query -S "${file#/usr}"; } 2>/dev/null | cut -d: -f1 ;;
+    rpm) rpm -qf --qf '%{NAME}\n' "$file" ;;
+  esac
+}
+
+# The packages that asvalidation's package depends on, one a line. An rpm
+# requires libraries, so each is resolved to the package that provides it.
+declared_packages() {
+  case "$(installed_with)" in
+    deb) dpkg-query -W -f='${Depends}' aerospike-asvalidation | tr ',|' '\n\n' |
+      sed -E 's/\(.*\)//; s/^ +//; s/ +$//' ;;
+    rpm) rpm -q --requires aerospike-asvalidation | grep '^lib' | sort -u |
+      while read -r lib; do rpm -q --whatprovides --qf '%{NAME}\n' "$lib"; done ;;
+  esac
+}
+
+@test "asvalidation loads the host's OpenSSL, and its package declares it" {
+  [ -n "$(installed_with)" ] || skip "not installed from a deb or rpm"
+
+  local loaded declared lib path owner
+  loaded="$(loaded_openssl)"
+  declared="$(declared_packages)"
+  echo "loaded: $loaded"
+  echo "declared: $declared"
+  grep -q '^libssl\.so' <<<"$loaded"
+  grep -q '^libcrypto\.so' <<<"$loaded"
+
+  while read -r lib path; do
+    owner="$(owning_package "$path")"
+    echo "$lib comes from ${owner:-no package}"
+    [ -n "$owner" ]
+    [ "$owner" != aerospike-asvalidation ]
+    grep -qxF "$owner" <<<"$declared"
+  done <<<"$loaded"
+}

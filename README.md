@@ -447,6 +447,11 @@ Building the validation tools requires the source code of the Aerospike C client
 
     git clone https://github.com/aerospike/aerospike-client-c
 
+The client and the validation tools link the system's OpenSSL, so install its
+development package first, with those of libyaml and zlib: `libssl-dev`,
+`libyaml-dev` and `zlib1g-dev` on Debian and Ubuntu; `openssl-devel`,
+`libyaml-devel` and `zlib-devel` on RHEL and Amazon Linux.
+
 Then build the client.
 
     cd aerospike-client-c
@@ -495,6 +500,14 @@ To move those pins to the newer releases, run
 images workflow runs the check on the 1st of each month and opens a GitHub
 issue when a pin is behind. 4.9, 5.7 and 6.4 get no new releases, so they
 aren't checked.
+
+To check an el9 rpm on a RHEL 9 container's OpenSSL in FIPS mode, with PKI
+logins over TLS to 8.2.1 (needs Docker, python3 and openssl):
+
+    make e2e-fips RPM=aerospike-asvalidation-3.0.0-1.el9.x86_64.rpm
+
+It forces FIPS mode with `OPENSSL_FORCE_FIPS_MODE=1`, not with a kernel in FIPS
+mode. The rpm must be for Docker's architecture.
 
 To compare this tree's scan speed with a release's (needs Docker and python3):
 

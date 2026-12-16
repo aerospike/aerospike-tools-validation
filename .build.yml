@@ -34,7 +34,6 @@ build:
   - name: default
     environment:
       CLIENTREPO: /work/source/client
-      OPENSSL_STATIC_PATH: /work/source/openssl-3.0.19
     script:
       - make -C client
       - make
