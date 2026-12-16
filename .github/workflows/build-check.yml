@@ -28,7 +28,7 @@ defaults:
 
 env:
   # The C client asvalidation links. Keep in step with .build.yml.
-  C_CLIENT_VERSION: "7.6.2"
+  C_CLIENT_VERSION: "8.0.0"
 
 jobs:
   naming-scripts:

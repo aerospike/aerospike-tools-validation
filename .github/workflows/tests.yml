@@ -16,7 +16,7 @@ env:
   # The C client asvalidation links. Keep in step with .build.yml. It also
   # needs the depth-limited deserializer (7.6.0+) that the strict differential
   # test compares against.
-  C_CLIENT_VERSION: "7.6.2"
+  C_CLIENT_VERSION: "8.0.0"
 
 jobs:
   unit:

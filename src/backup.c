@@ -1475,17 +1475,16 @@ usage(const char *name)
 	fprintf(stderr, " --tls-capath=TLS_CAPATH\n");
 	fprintf(stderr, "                      Path to a directory of trusted CA certificates.\n");
 	fprintf(stderr, " --tls-protocols=TLS_PROTOCOLS\n");
-	fprintf(stderr, "                      Set the TLS protocol selection criteria. This format\n"
-                    "                      is the same as Apache's SSLProtocol documented at http\n"
-                    "                      s://httpd.apache.org/docs/current/mod/mod_ssl.html#ssl\n"
-                    "                      protocol . If not specified the asvalidation will use '-all\n"
-                    "                      +TLSv1.2' if has support for TLSv1.2,otherwise it will\n"
-                    "                      be '-all +TLSv1'.\n");
+	fprintf(stderr, "                      The TLS versions to use: TLSv1, TLSv1.1, TLSv1.2, TLSv1.3\n"
+                    "                      or all, each with an optional + or -, separated by spaces\n"
+                    "                      or commas. TLSv1 and TLSv1.1 are deprecated.\n"
+                    "                      Default: '-all +TLSv1.2 +TLSv1.3'\n");
 	fprintf(stderr, " --tls-cipher-suite=TLS_CIPHER_SUITE\n");
-	fprintf(stderr, "                     Set the TLS cipher selection criteria. The format is\n"
-                	"                     the same as OpenSSL's Cipher List Format documented\n"
-                	"                     at https://www.openssl.org/docs/man1.0.2/apps/ciphers.\n"
-                	"                     html\n");
+	fprintf(stderr, "                      The ciphers to use, separated by colons: TLS 1.2 ciphers\n"
+                    "                      in OpenSSL's cipher list format, and TLS 1.3 suites by\n"
+                    "                      name, such as TLS_AES_256_GCM_SHA384. If it names no\n"
+                    "                      TLS 1.3 suite, TLS 1.3 connections use OpenSSL's default\n"
+                    "                      suites; --tls-protocols=TLSv1.2 turns TLS 1.3 off.\n");
 	fprintf(stderr, " --tls-keyfile=TLS_KEYFILE\n");
 	fprintf(stderr, "                      Path to the key for mutual authentication (if\n"
                     "                      Aerospike Cluster is supporting it).\n");

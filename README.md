@@ -177,7 +177,7 @@ Default number of partitions to scan: 0 to 4095: all partitions.
 | `-w N` or `--parallel N`                                           | 1, or 10 with `-l` | How many scans run at once. Without `-l`, the namespace's partitions, or a single `-X` range, are split into `N` ranges, and each range is scanned from every node at once, so each node serves `N` scans. With several `-X` filters, each filter is one scan. With `-l`, the number of listed nodes scanned at once. `--records-per-second` is divided among the scans, so no server returns more than it. The client's thread pool runs every scan on up to 32 nodes at once; on a larger cluster fewer scans run at once, with a warning. |
 | `-l HOST1:[TLSNAME1:]PORT1,...` or `--node-list HOST1:[TLSNAME1:]PORT1,...` | -       | Validate the given cluster nodes only, instead of `-h` and `-p`, which it can't be combined with. Mutually exclusive with [`--partition-list`](#partition-list). |
 | `--tls-enable`                                                     | disabled         | Indicates a TLS connection should be used. |
-| `-S` or `--services-alternate`                                     | false            | Connect to each node's [`alternate-access-address`](https://aerospike.com/docs/server/reference/configuration?context=all&version=7#network__alternate-access-address).                     |
+| `-S` or `--services-alternate`                                     | false            | Connect to each node's [`alternate-access-address`](https://aerospike.com/docs/server/reference/configuration?context=all&version=7#network__alternate-access-address). Every node must have one, or asvalidation exits with code 1. |
 | `--prefer-racks RACKID1,...`                                       | disabled         | A comma-separated list of rack IDs to read from, in order of preference: each partition is read from a node on the first listed rack that holds it, and from another node if none does. This limits cross-datacenter traffic. Cannot be combined with `-l`, which scans the nodes it names. |
 
 ### Output options
@@ -204,9 +204,9 @@ them. So were `-m`/`--machine` and the `machine` key: redirect standard error to
 |--------|---------|------------|
 | `--tls-cafile=TLS_CAFILE` | | Path to a trusted CA certificate file. |
 | `--tls-capath=TLS_CAPATH` | | Path to a directory of trusted CA certificates. |
-| `--tls-name=TLS_NAME` | | The TLS name of each host in `--host` that doesn't give one (`HOST:TLS_NAME:PORT`), which the server's certificate must match. With the recommended cluster name match setup, it's the cluster name.|
-| `--tls-protocols=TLS_PROTOCOLS` | | Set the TLS protocol selection criteria. This format is the same as Apache's [SSL Protocol](https://httpd.apache.org/docs/2.4/mod/mod_ssl.html). If not specified, `asvalidation` uses `TLSv1.2` if supported. Otherwise it uses `-all +TLSv1`. |
-| `--tls-cipher-suite=TLS_CIPHER_SUITE` | | Set the TLS cipher selection criteria. The format is the same as OpenSSL's [Cipher List Format](https://www.openssl.org/docs/man1.1.1/man1/ciphers.html). |
+| `--tls-name=TLS_NAME` | | The TLS name of each host in `--host` that doesn't give one (`HOST:TLS_NAME:PORT`), which the server's certificate must match in a subject alternative name (SAN). A match on only the certificate's common name (CN) is deprecated, and logs a warning. With the recommended cluster name match setup, it's the cluster name.|
+| `--tls-protocols=TLS_PROTOCOLS` | `-all +TLSv1.2 +TLSv1.3` | The TLS versions to use: `TLSv1`, `TLSv1.1`, `TLSv1.2`, `TLSv1.3` or `all`, each with an optional `+` or `-`, separated by spaces or commas. `TLSv1` and `TLSv1.1` are deprecated. |
+| `--tls-cipher-suite=TLS_CIPHER_SUITE` | | The ciphers to use, separated by colons: TLS 1.2 ciphers in OpenSSL's [cipher list format](https://docs.openssl.org/3.0/man1/openssl-ciphers/#cipher-list-format), and TLS 1.3 suites by name, such as `TLS_AES_256_GCM_SHA384`. If it names no TLS 1.3 suite, TLS 1.3 connections use OpenSSL's default suites, and a warning says so; `--tls-protocols=TLSv1.2` turns TLS 1.3 off. If it names only TLS 1.3 suites, set `--tls-protocols=TLSv1.3` too. |
 | `--tls-keyfile=TLS_KEYFILE` | | Path to the key for mutual authentication (if Aerospike cluster supports it). |
 | `--tls-keyfile-password=TLS_KEYFILE_PASSWORD` | | Password to load protected TLS-keyfile. Can be one of the following:<br/>1) Environment variable: `env:VAR`<br/>2) File: `file:PATH`<br/>3) String: `PASSWORD`<br/>User will be prompted on command line if `--tls-keyfile-password` specified and no password is given. |
 | `--tls-certfile=TLS_CERTFILE` | | Path to the chain file for mutual authentication (if Aerospike Cluster supports it). |
@@ -450,7 +450,7 @@ Building the validation tools requires the source code of the Aerospike C client
 Then build the client.
 
     cd aerospike-client-c
-    git checkout 7.6.2
+    git checkout 8.0.0
     git submodule update --init --recursive
     make
     cd ..
@@ -519,9 +519,9 @@ Docker image, and no macOS package. To build on a Mac, install the dependencies
 with Homebrew, then build the C client and asvalidation as above, pointing both
 at Homebrew's OpenSSL:
 
-    brew install libyaml openssl@3
-    export CPATH=$(brew --prefix openssl@3)/include
-    export OPENSSL_STATIC_PATH=$(brew --prefix openssl@3)/lib
+    brew install libyaml openssl
+    export CPATH=$(brew --prefix openssl)/include
+    export OPENSSL_STATIC_PATH=$(brew --prefix openssl)/lib
     make -C aerospike-client-c
     make -C aerospike-tools-validation
 
