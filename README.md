@@ -11,8 +11,8 @@ map bins nested deeper than 8.2 accepts (64 levels), and data that 8.2.1
 refuses as a vector, so they can be dealt with before an upgrade, and blobs
 that old clients serialized from language objects.
 
-Version 3.0.0 is tested against Aerospike Database 4.9.0, 5.7.0, 6.4.0, 7.2.0,
-8.0.0, 8.1.2 and 8.2.1.
+It works with Aerospike Database 4.9 and later. Version 3.0.0 is tested against
+4.9.0, 5.7.0, 6.4.0, 7.2.0, 8.0.0, 8.1.2 and 8.2.1.
 
 By default, no fixes are applied and the fix counts should report zero in
 the summary printout.  Aerospike recommends first running the validation tool without the fix
