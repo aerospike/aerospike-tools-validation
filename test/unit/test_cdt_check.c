@@ -27,6 +27,9 @@
 
 #include <cdt_check.h>
 
+#include "msgpack_in.h"
+#include "test_buf.h"
+
 //==========================================================
 // Typedefs & constants.
 //
@@ -397,8 +400,8 @@ check_sorted_pair(const char *name, const uint8_t *a, uint32_t a_sz,
 
 
 // The sorted duplicate key check finds equal keys in any encoding, keeps
-// different ones apart, and leaves lists, whose order NaN makes cyclic, to the
-// pairwise check.
+// different ones apart, and leaves lists with a NaN, which makes their order
+// cyclic, to the pairwise check.
 static void
 test_sorted_dup_keys(void)
 {
@@ -661,6 +664,256 @@ test_not_list_or_map(void)
 }
 
 
+// A str 32 or bin 32 length near 2^32, after a valid first element: the order
+// check compares the two before it sizes the second.
+static void
+test_length_wrap(void)
+{
+	static const uint8_t heads[] = { 0xc6, 0xdb };
+
+	for (size_t h = 0; h < sizeof(heads); h++) {
+		for (uint32_t low = 0xfb; low <= 0xff; low++) {
+			const uint8_t list[] = {
+				0x93, 0xc7, 0x00, 0x01, 0xa2, 0x03, 'a',
+				heads[h], 0xff, 0xff, 0xff, (uint8_t)low
+			};
+			const uint8_t map[] = {
+				0x83, 0xc7, 0x00, 0x01, 0xc0, 0xa2, 0x03, 'a', 0x01,
+				heads[h], 0xff, 0xff, 0xff, (uint8_t)low
+			};
+
+			check("ordered list, length wrap", list, sizeof(list),
+					(expected){ .cf_corrupt = 1 });
+			check("key-ordered map, length wrap", map, sizeof(map),
+					(expected){ .cf_corrupt = 1 });
+		}
+	}
+}
+
+static double
+seconds_since(const struct timespec *t0)
+{
+	struct timespec t1;
+
+	clock_gettime(CLOCK_MONOTONIC, &t1);
+
+	return (double)(t1.tv_sec - t0->tv_sec) +
+			(double)(t1.tv_nsec - t0->tv_nsec) / 1e9;
+}
+
+static void
+tb_double(tbuf *tb, uint64_t bits)
+{
+	tb_u8(tb, 0xcb);
+	tb_be(tb, bits, 8);
+}
+
+#define NAN_BITS 0x7ff8000000000000ULL
+
+// Many keys of the types that used to be compared pair by pair. Sorted, they
+// take milliseconds. Lists with a NaN inside can't be sorted, so their check
+// stops at its limit and says so.
+static void
+test_many_keys(void)
+{
+	static const char *const names[] = {
+		"100000 double keys", "100000 list keys", "100000 [NaN, n] keys"
+	};
+	enum { N = 100000 };
+
+	for (int kind = 0; kind < 3; kind++) {
+		tbuf tb = { 0 };
+
+		tb_u8(&tb, 0xdf);
+		tb_be(&tb, N, 4);
+
+		for (uint32_t i = 0; i < N; i++) {
+			if (kind == 0) {
+				tb_double(&tb, 0x4010000000000000ULL + i);
+			}
+			else if (kind == 1) {
+				tb_u8(&tb, 0x91);
+				tb_u8(&tb, 0xce);
+				tb_be(&tb, i, 4);
+			}
+			else {
+				tb_u8(&tb, 0x92);
+				tb_double(&tb, NAN_BITS);
+				tb_u8(&tb, 0xce);
+				tb_be(&tb, i, 4);
+			}
+
+			tb_u8(&tb, 0x00);
+		}
+
+		backup_config bc;
+		cdt_fix cf = { NULL };
+		struct timespec t0;
+
+		memset(&bc, 0, sizeof(bc));
+		clock_gettime(CLOCK_MONOTONIC, &t0);
+		cdt_need_fix(tb.buf, tb.sz, &cf, &bc);
+
+		double secs = seconds_since(&t0);
+
+		g_checks++;
+
+		if (secs > 5.0 || bc.cdt_map.cannot_fix != 0 ||
+				bc.cdt_dup_unchecked != (kind == 2 ? 1 : 0)) {
+			g_failures++;
+			fprintf(stderr, "FAIL %s: %.2f s, cannot_fix %lu, unchecked %lu\n",
+					names[kind], secs, (unsigned long)bc.cdt_map.cannot_fix,
+					(unsigned long)bc.cdt_dup_unchecked);
+		}
+
+		tb_free(&tb);
+	}
+}
+
+static uint32_t g_rand = 1;
+
+static uint32_t
+rnd(uint32_t n)
+{
+	g_rand = g_rand * 1103515245 + 12345;
+	return (g_rand >> 16) % n;
+}
+
+// A random key from a small pool, so that equal keys are common, in varied
+// encodings.
+static void
+random_key(tbuf *tb, uint32_t depth)
+{
+	static const uint64_t doubles[] = {
+		0, 0x8000000000000000ULL, 0x3ff0000000000000ULL, 0x4000000000000000ULL,
+		NAN_BITS, 0xfff8000000000001ULL
+	};
+
+	switch (rnd(depth < 2 ? 9 : 6)) {
+	case 0:
+		tb_u8(tb, (uint8_t)rnd(40));
+		break;
+	case 1:
+		tb_u8(tb, 0xcd);
+		tb_be(tb, rnd(40), 2);
+		break;
+	case 2:
+		tb_u8(tb, 0xa3);
+		tb_u8(tb, 0x03);
+		tb_be(tb, rnd(300), 2);
+		break;
+	case 3:
+		tb_double(tb, doubles[rnd(rnd(4) == 0 ? 6 : 4)]);
+		break;
+	case 4:
+		tb_u8(tb, 0xca);
+		tb_be(tb, rnd(2) == 0 ? 0x3f800000 : 0x40000000 + rnd(50), 4);
+		break;
+	case 5:
+		// fixext 1 and ext 8 with the same payload are equal.
+		if (rnd(2) == 0) {
+			tb_u8(tb, 0xd4);
+		}
+		else {
+			tb_u8(tb, 0xc7);
+			tb_u8(tb, 0x01);
+		}
+
+		tb_u8(tb, 0x05);
+		tb_u8(tb, (uint8_t)rnd(20));
+		break;
+	case 6:
+	case 7: {
+		uint32_t n = rnd(4);
+
+		tb_u8(tb, (uint8_t)(0x90 | n));
+
+		for (uint32_t i = 0; i < n; i++) {
+			random_key(tb, depth + 1);
+		}
+		break;
+	}
+	default: {
+		uint32_t n = rnd(3);
+
+		tb_u8(tb, (uint8_t)(0x80 | n));
+
+		for (uint32_t i = 0; i < 2 * n; i++) {
+			random_key(tb, depth + 1);
+		}
+		break;
+	}
+	}
+}
+
+// The duplicate-key check finds a duplicate exactly when comparing every pair
+// of keys does.
+static void
+test_dup_keys_against_pairs(void)
+{
+	uint32_t n_dup = 0;
+	uint32_t n_clean = 0;
+
+	for (uint32_t round = 0; round < 60000; round++) {
+		uint32_t n_keys = DUP_KEY_SORT_MIN + rnd(8);
+		uint32_t offs[DUP_KEY_SORT_MIN + 8];
+		tbuf tb = { 0 };
+
+		tb_u8(&tb, 0xde);
+		tb_be(&tb, n_keys, 2);
+
+		for (uint32_t i = 0; i < n_keys; i++) {
+			offs[i] = tb.sz;
+			random_key(&tb, 0);
+			tb_u8(&tb, (uint8_t)rnd(100));
+		}
+
+		// A leading ext key is the order flags, not a key.
+		if (tb.buf[offs[0]] == 0xd4 || tb.buf[offs[0]] == 0xc7) {
+			tb_free(&tb);
+			continue;
+		}
+
+		bool want = false;
+
+		for (uint32_t i = 0; i < n_keys; i++) {
+			for (uint32_t j = i + 1; j < n_keys; j++) {
+				msgpack_in a = { .buf = tb.buf, .buf_sz = tb.sz, .offset = offs[i] };
+				msgpack_in b = { .buf = tb.buf, .buf_sz = tb.sz, .offset = offs[j] };
+
+				want = want || msgpack_cmp_peek(&a, &b) == MSGPACK_CMP_EQUAL;
+			}
+		}
+
+		backup_config bc;
+		cdt_fix cf = { NULL };
+
+		memset(&bc, 0, sizeof(bc));
+		cdt_need_fix(tb.buf, tb.sz, &cf, &bc);
+		g_checks++;
+
+		if (bc.cdt_map.cf_dupkey != (want ? 1 : 0) ||
+				bc.cdt_map.cf_corrupt != 0 || bc.cdt_dup_unchecked != 0) {
+			g_failures++;
+			fprintf(stderr, "FAIL random map %u: dupkey %lu, every pair says %d\n",
+					round, (unsigned long)bc.cdt_map.cf_dupkey, want);
+		}
+
+		n_dup += want ? 1 : 0;
+		n_clean += want ? 0 : 1;
+		tb_free(&tb);
+	}
+
+	g_checks++;
+
+	if (n_dup < 1000 || n_clean < 1000) {
+		g_failures++;
+		fprintf(stderr, "FAIL random maps: %u with duplicates, %u without\n",
+				n_dup, n_clean);
+	}
+}
+
+
 //==========================================================
 // Main.
 //
@@ -677,6 +930,9 @@ main(void)
 	test_ext_cut_short();
 	test_not_list_or_map();
 	test_sorted_dup_keys();
+	test_length_wrap();
+	test_many_keys();
+	test_dup_keys_against_pairs();
 
 	printf("test_cdt_check: %u checks, %u failures\n", g_checks, g_failures);
 

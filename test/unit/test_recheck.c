@@ -107,6 +107,9 @@ test_lines(void)
 	check_ok("bytes key", line_of(buf, sizeof(buf), ",\"set\":\"s\"",
 			",\"user_key\":{\"type\":\"bytes\",\"value\":\"AP8Q\"}", D1), "s",
 			RECHECK_KEY_BYTES);
+	check_ok("bytes key, then an empty one", line_of(buf, sizeof(buf), "",
+			",\"user_key\":{\"type\":\"bytes\",\"value\":\"AP8Q\"},\"user_key\":{}",
+			D1), "", RECHECK_KEY_NONE);
 	check_ok("float key", line_of(buf, sizeof(buf), ",\"set\":\"s\"",
 			",\"user_key\":{\"type\":\"float\",\"value\":null}", D1), "s",
 			RECHECK_KEY_FLOAT);

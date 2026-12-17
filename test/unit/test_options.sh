@@ -354,5 +354,78 @@ expect 1 "TLS: enabled, session info logged, CRL check off" --only-config-file \
 write_conf "$conf" "[asvalidation]\noutput-file = \"$out\"\nrecords-per-second = 100\ninclude-bin-data = true\nmax-records = 3000000000\nparallel = 8\n"
 expect 1 "^validation of .* to $out" --only-config-file "$conf" "${base[@]}"
 
+# A long TLS name in a node list fits, for an IPv4 and an IPv6 address.
+long=$(printf 'n%.0s' {1..300})
+expect 1 "^validation of 127.0.0.1:$long " --no-config-file -n test -o "$out" \
+	-l "127.0.0.1:$long:1"
+expect 1 "^validation of \[::1\]:$long " --no-config-file -n test -o "$out" \
+	-l "[::1]:$long:1"
+expect 1 "^validation of \[::1\] " --no-config-file -n test -o "$out" -l "[::1]:1"
+write_conf "$conf" "[asvalidation]\nnode-list = \"127.0.0.1:$long:1\"\n"
+expect 1 "^validation of 127.0.0.1:$long " --only-config-file "$conf" -n test -o "$out"
+
+# Numbers out of range are refused, not cut to 32 bits.
+for n in 4294967296 18446744073709551616; do
+	expect 1 "Invalid records-per-second value $n" "${cli[@]}" -L $n
+	not_started
+done
+
+for setting in "cluster:port = 65537" "cluster:port = 0" "cluster:port = 4294967297" \
+	"asvalidation:records-per-second = 4294967296" \
+	"asvalidation:records-per-second = -1" "asvalidation:max-records = 0" \
+	"asvalidation:parallel = 4294967297"; do
+	key=${setting#*:}
+	write_conf "$conf" "[${setting%%:*}]\n$key\n"
+	expect 1 "Invalid parameter value for \`${key%% *}\`" --only-config-file "$conf" \
+		-n test -o "$out"
+	not_started
+done
+
+# A password from the environment or a file, on the command line or in a config
+# file.
+expect 1 "missing password environment variable ASVAL_NO_SUCH" "${cli[@]}" -U u \
+	-P env:ASVAL_NO_SUCH
+expect 1 "error while opening password file $work/none" "${cli[@]}" -U u \
+	-Pfile:"$work/none"
+: >"$work/empty"
+expect 1 "error while reading password file $work/empty" "${cli[@]}" -U u \
+	-Pfile:"$work/empty"
+echo secret >"$work/pw"
+expect 1 "Error while connecting" "${cli[@]}" -U u -P file:"$work/pw"
+export ASVAL_PW=secret
+expect 1 "Error while connecting" "${cli[@]}" -U u -P env:ASVAL_PW
+write_conf "$conf" "[cluster]\nuser = \"u\"\npassword = \"env:ASVAL_NO_SUCH\"\n"
+expect 1 "missing password environment variable ASVAL_NO_SUCH" \
+	--only-config-file "$conf" "${base[@]}" -o "$out"
+expect 1 "missing TLS key password environment variable ASVAL_NO_SUCH" \
+	"${cli[@]}" --tls-enable --tls-keyfile "$work/pw" \
+	--tls-keyfile-password=env:ASVAL_NO_SUCH
+
+# These config files hung the run.
+for text in "[cluster]\nhost = [\"a\",\n" "[cluster]\nhost = [" "[cluster]\nhost = {"; do
+	write_conf "$conf" "$text"
+	expect 1 "Error in config file" --only-config-file "$conf" "${base[@]}" -o "$out"
+	not_started
+done
+
+{
+	echo "[cluster]"
+	printf '%s = true\n' {s,S}{e,E}{r,R}{v,V}{i,I}{c,C}{e,E}{s,S}-{a,A}lternate
+} >"$conf"
+expect 1 "^validation of .* to $out" --only-config-file "$conf" "${base[@]}" -o "$out"
+
+# Without HOME there's no user config file, not one under "(null)".
+mkdir -p "$work/cwd/(null)/.aerospike"
+echo "[no" >"$work/cwd/(null)/.aerospike/astools.conf"
+checks=$((checks + 1))
+(cd "$work/cwd" && env -u HOME "$bin" "${base[@]}" -o "$out") \
+	>"$work/stdout" 2>"$work/stderr" </dev/null || true
+
+if grep -q 'null' "$work/stderr"; then
+	echo "  FAIL: without HOME, read a file in the current directory:"
+	sed 's/^/    /' "$work/stderr" | head -5
+	failures=$((failures + 1))
+fi
+
 echo "test_options: $checks checks, $failures failures"
 [ "$failures" -eq 0 ]

@@ -40,14 +40,16 @@ endif
 
 CC := cc
 
-DWARF := $(shell $(CC) -Wall -Wextra -O2 -o /tmp/asflags_$${$$} src/flags.c; \
-		/tmp/asflags_$${$$}; rm /tmp/asflags_$${$$})
+# src/flags.c is only preprocessed: no file is written to /tmp or run.
+DWARF := $(shell $(CC) -E -P src/flags.c)
 CFLAGS := -std=gnu99 $(DWARF) -O2 -fno-common -fno-strict-aliasing \
 		-Wall -Wextra -Wconversion -Wsign-conversion -Wmissing-declarations \
 		-D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -D_FORTIFY_SOURCE=2 -DMARCH_$(ARCH)
 
 ifeq ($(OS), Linux)
-  CFLAGS += -pthread -fstack-protector -Wa,--noexecstack
+  # Not every distro's compiler turns these on by itself. build_package.sh
+  # checks the binary for them.
+  CFLAGS += -pthread -fPIE -fstack-protector-strong -Wa,--noexecstack
 endif
 
 ifeq ($(ARCH), x86_64)
@@ -64,6 +66,10 @@ endif
 
 LD := $(CC)
 LDFLAGS := $(CFLAGS)
+
+ifeq ($(OS), Linux)
+  LDFLAGS += -pie -Wl,-z,relro,-z,now
+endif
 
 DIR_INC := include
 DIR_SRC := src

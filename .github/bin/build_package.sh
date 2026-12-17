@@ -70,6 +70,7 @@ function build_packages() {
 
 	echo "build_package.sh version: ${VERSION}"
 	echo "building package for $BUILD_DISTRO"
+	assert_hardening
 
 	case "$ENV_DISTRO" in
 	ubuntu* | debian*) make -C pkg deb VERSION="$VERSION" ;;
@@ -79,4 +80,30 @@ function build_packages() {
 		return 1
 		;;
 	esac
+}
+
+# Fails unless the binary is position independent, resolves and write-protects
+# its relocations at startup, and has stack protection.
+function assert_hardening() {
+	local bin="bin/asvalidation"
+	local header segments dynamic symbols fail=0
+
+	header=$(readelf -hW "$bin")
+	segments=$(readelf -lW "$bin")
+	dynamic=$(readelf -dW "$bin")
+	symbols=$(readelf --dyn-syms -W "$bin")
+
+	if ! grep -qE 'Type: +DYN' <<<"$header"; then
+		echo "asvalidation isn't a position-independent executable" >&2
+		fail=1
+	fi
+	if ! grep -q GNU_RELRO <<<"$segments" || ! grep -qE 'BIND_NOW|Flags:.* NOW' <<<"$dynamic"; then
+		echo "asvalidation isn't linked with full RELRO" >&2
+		fail=1
+	fi
+	if ! grep -q __stack_chk_fail <<<"$symbols"; then
+		echo "asvalidation has no stack protection" >&2
+		fail=1
+	fi
+	return $fail
 }
