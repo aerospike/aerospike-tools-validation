@@ -134,6 +134,7 @@ typedef struct {
 	uint64_t cdt_depth_over;            ///< Bins with a list/map holding elements or flags nested too deep.
 	uint64_t cdt_depth_over_strict;     ///< Bins too deep only through empty lists/maps.
 	uint64_t cdt_fix_skipped_depth;     ///< Fixes skipped because the record is too deep.
+	uint64_t cdt_dup_unchecked;         ///< Map bins whose duplicate-key check stopped early.
 	uint32_t cdt_deepest;               ///< Deepest list/map level seen, at most
 	                                    ///  cdt_max_depth + 1.
 

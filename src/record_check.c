@@ -63,31 +63,87 @@ extern bool as_cdt_add_packed(as_packer* pk, as_operations* ops, const as_bin_na
 // Local helpers.
 //
 
-// Fixes an ordered list's order, duplicates and padding. Returns the status
-// of the write, and on a failure, sets 'error'.
+// Writes a list fix's operations on one bin, unless the record changed or was
+// deleted since it was read, and keeps its TTL. Destroys 'ops'. On success,
+// the record's generation is the written one, for the next fix.
+static as_status
+write_list_fix(aerospike *as, as_record *rec, as_operations *ops,
+		cdt_stats *stat, as_error *error)
+{
+	as_policy_operate policy = as->config.policies.operate;
+
+	policy.gen = AS_POLICY_GEN_EQ;
+	policy.exists = AS_POLICY_EXISTS_UPDATE;
+	ops->gen = rec->gen;
+	ops->ttl = AS_RECORD_NO_CHANGE_TTL;
+
+	// Results go to their own record: passing the scanned record would replace
+	// its bins with the operation's results before it is written out.
+	as_record *op_rec = NULL;
+	as_status status = aerospike_key_operate(as, error, &policy, &rec->key,
+			ops, &op_rec);
+
+	if (status == AEROSPIKE_OK) {
+		if (op_rec != NULL) {
+			rec->gen = op_rec->gen;
+		}
+
+		atomic_incr(&stat->fixed);
+	}
+	else {
+		atomic_incr(&stat->nf_failed);
+
+		const as_digest *d = as_key_digest(&rec->key);
+		char dig[28 + 1] = "?";
+
+		if (d != NULL) {
+			cf_b64_encode(d->value, sizeof(as_digest_value), dig);
+			dig[cf_b64_encoded_len(sizeof(as_digest_value))] = 0;
+		}
+
+		if (status != AEROSPIKE_ERR_RECORD_GENERATION &&
+				status != AEROSPIKE_ERR_RECORD_NOT_FOUND) {
+			err("Record %s: list fix failed: %d - %s", dig, error->code,
+					error->message);
+		}
+		else if (verbose) {
+			ver("Record %s: updated or deleted since it was read, list fix not "
+					"applied", dig);
+		}
+	}
+
+	as_record_destroy(op_rec);
+	as_operations_destroy(ops);
+
+	return status;
+}
+
+// Fixes an ordered list's order, duplicates and padding, writing only its bin.
+// Returns the status of the write, and on a failure, sets 'error'.
 static as_status
 cdt_fix_list(aerospike *as, as_record *rec, as_bin *bin, cdt_fix *cf,
 		cdt_stats *stat, as_error *error)
 {
-	as_status status;
+	as_operations ops;
 
 	if (! cf->nf_list_order && cf->nf_padding != 0) { // fix padding only
 		as_bytes *b = (as_bytes *)bin->valuep;
+		as_bytes *value = as_bytes_new_wrap(as_bytes_get(b),
+				as_bytes_size(b) - cf->nf_padding, false);
 
-		as_bytes_truncate(b, cf->nf_padding);
-		status = aerospike_key_put(as, error, NULL, &rec->key, rec);
+		as_bytes_set_type(value, as_bytes_get_type(b));
+		as_operations_init(&ops, 1);
+		as_operations_add_write(&ops, bin->name, (as_bin_value *)value);
 
-		if (status != AEROSPIKE_OK) {
-			err("aerospike_key_put() returned %d - %s", error->code, error->message);
-			atomic_incr(&stat->nf_failed);
-			return status;
+		as_status status = write_list_fix(as, rec, &ops, stat, error);
+
+		if (status == AEROSPIKE_OK) {
+			as_bytes_truncate(b, cf->nf_padding);
 		}
 
-		atomic_incr(&stat->fixed);
-		return AEROSPIKE_OK;
+		return status;
 	}
 
-	as_operations ops;
 	as_operations_init(&ops, 2);
 
 	as_operations_add_list_clear(&ops, bin->name);
@@ -127,24 +183,7 @@ cdt_fix_list(aerospike *as, as_record *rec, as_bin *bin, cdt_fix *cf,
 				"could not build the list operation");
 	}
 
-	as_record *op_rec = NULL;
-
-	// Results go to their own record: passing the scanned record would replace
-	// its bins with the operation's results before it is written out.
-	status = aerospike_key_operate(as, error, NULL, &rec->key, &ops, &op_rec);
-
-	if (status != AEROSPIKE_OK) {
-		err("aerospike_key_operate() returned %d - %s", error->code, error->message);
-		as_operations_destroy(&ops);
-		atomic_incr(&stat->nf_failed);
-		return status;
-	}
-
-	as_record_destroy(op_rec);
-	as_operations_destroy(&ops);
-	atomic_incr(&stat->fixed);
-
-	return AEROSPIKE_OK;
+	return write_list_fix(as, rec, &ops, stat, error);
 }
 
 static void
@@ -426,19 +465,16 @@ report_vector_fix(record_report *rr, const as_vector *findings, uint32_t enabled
 	}
 }
 
-// A list fix that writes its own bin only, not the whole record. A server
-// checks only the values it is sent, so another bin's vector findings don't
-// stop it.
+// Whether a list fix runs while another bin of the record holds vector
+// findings. An order fix does. A padding fix waits for the vector fix.
 static bool
-single_bin_fix(const list_fix *lf)
+runs_beside_vectors(const list_fix *lf)
 {
 	return lf->cf.nf_list_order;
 }
 
-// Runs the vector fix, then the list fixes. A list fix's whole-record write
-// is refused by server 8.2.1 while the record holds vector findings, and
-// earlier servers would store the findings again. Sets each fix's result in
-// the report.
+// Runs the vector fix, then the list fixes, each of which writes only its own
+// bin. Sets each fix's result in the report.
 static void
 fix_record(aerospike *as, as_record *rec, backup_config *bc, record_state *rs)
 {
@@ -488,14 +524,15 @@ fix_record(aerospike *as, as_record *rec, backup_config *bc, record_state *rs)
 		}
 
 		// While vector findings are left, only an order fix of a list that
-		// holds no vector bytes runs, since it writes that bin alone.
+		// holds no vector bytes runs: servers refuse, or store again, the
+		// vector bytes of the list being written.
 		// Language blobs left don't count: servers accept them. After the
 		// vector or language blob write failed for another reason, none
 		// runs: the record may have changed since it was read.
 		bool holds_vectors = vf != NULL && (vf->kinds & CDT_WALK_VECTOR) != 0;
 
 		if (vo == VECTOR_FIX_UNKNOWN || (vo == VECTOR_FIX_LEFT &&
-				(holds_vectors || ! single_bin_fix(lf)))) {
+				(holds_vectors || ! runs_beside_vectors(lf)))) {
 			atomic_incr(&bc->cdt_fix_skipped_vector);
 			atomic_incr(&bc->cdt_list.fix_skipped);
 			set_list_fix(rs->report, lf->bin, FIX_SKIPPED,
@@ -505,8 +542,8 @@ fix_record(aerospike *as, as_record *rec, backup_config *bc, record_state *rs)
 			continue;
 		}
 
-		// After a vector fix, rec holds the fixed values. The padding fix
-		// writes every bin of rec.
+		// After a vector fix, rec holds the fixed values and the new
+		// generation.
 		as_error error;
 		as_status status = cdt_fix_list(as, rec, lf->bin, &lf->cf,
 				&bc->cdt_list, &error);

@@ -21,6 +21,8 @@
 
 #include <cdt_check.h>
 
+#include <math.h>
+
 #include "msgpack_in.h"
 
 
@@ -182,38 +184,87 @@ key_sort_find_dup(const uint8_t *contents, uint32_t content_sz, uint32_t *keys,
 	return false;
 }
 
-// Return true for key types that msgpack_cmp() orders totally, which the sort
-// needs to find every pair of equal keys. Lists and maps don't qualify: a NaN
-// inside a list makes the order cyclic, so [1.0, "m"] and [NaN, "m"] can sort
-// apart, and unordered maps don't compare reliably. Doubles are left out as a
-// precaution.
+// Whether the key at 'off', which ends at 'end', is or holds a NaN. A NaN
+// compares equal to any double, so keys with one have no consistent order. The
+// key has been sized, so its elements are complete.
 static bool
-key_sortable(const msgpack_in *mp)
+key_has_nan(const uint8_t *contents, uint32_t off, uint32_t end)
 {
-	switch (msgpack_peek_type(mp)) {
-	case MSGPACK_TYPE_NIL:
-	case MSGPACK_TYPE_FALSE:
-	case MSGPACK_TYPE_TRUE:
-	case MSGPACK_TYPE_NEGINT:
-	case MSGPACK_TYPE_INT:
-	case MSGPACK_TYPE_STRING:
-	case MSGPACK_TYPE_BYTES:
-	case MSGPACK_TYPE_GEOJSON:
-		return true;
-	default:
-		return false;
+	msgpack_in mp = { .buf = contents, .buf_sz = end, .offset = off };
+
+	while (mp.offset < end) {
+		double d;
+		uint32_t count;
+		bool ok;
+
+		switch (msgpack_peek_type(&mp)) {
+		case MSGPACK_TYPE_DOUBLE:
+			ok = msgpack_get_double(&mp, &d);
+
+			if (ok && isnan(d)) {
+				return true;
+			}
+			break;
+		case MSGPACK_TYPE_LIST:
+			ok = msgpack_get_list_ele_count(&mp, &count);
+			break;
+		case MSGPACK_TYPE_MAP:
+			ok = msgpack_get_map_ele_count(&mp, &count);
+			break;
+		default:
+			ok = msgpack_sz(&mp) != 0;
+			break;
+		}
+
+		// Can't happen on a sized key. The pairwise check takes any key.
+		if (! ok) {
+			return true;
+		}
 	}
+
+	return false;
+}
+
+// Compares each of the n_nan keys in 'nan' with the ones after it and with the
+// n_lists keys in 'lists'. Stops after DUP_KEY_MAX_PAIRS comparisons, and sets
+// *unchecked.
+static bool
+nan_keys_find_dup(const uint8_t *contents, uint32_t content_sz,
+		const uint32_t *nan, uint32_t n_nan, const uint32_t *lists,
+		uint32_t n_lists, bool *unchecked)
+{
+	uint32_t n_pairs = 0;
+
+	for (uint32_t i = 0; i < n_nan; i++) {
+		for (uint64_t j = i + 1; j < (uint64_t)n_nan + n_lists; j++) {
+			if (n_pairs++ == DUP_KEY_MAX_PAIRS) {
+				*unchecked = true;
+				return false;
+			}
+
+			uint32_t other = j < n_nan ? nan[j] : lists[j - n_nan];
+
+			if (key_cmp(contents, content_sz, nan[i], other) ==
+					MSGPACK_CMP_EQUAL) {
+				return true;
+			}
+		}
+	}
+
+	return false;
 }
 
 // Return true if two keys are equal. From DUP_KEY_SORT_MIN keys up, sorts the
-// keys key_sortable() accepts and compares the others pair by pair: those are
-// of other types, and msgpack_cmp() orders types first, so one of them can
-// only equal another. Wildcards, which compare equal to anything, never get
-// here: they are non-storage, which the caller rules out first. The contents
-// have already been parsed, so every element is complete.
+// keys, which msgpack_cmp() orders totally, except for those with a NaN. A NaN
+// equals any double, so it's a duplicate of any other double key. A list or map
+// with a NaN inside can only equal another list or map, and is compared with
+// each, up to DUP_KEY_MAX_PAIRS comparisons; past that, sets *unchecked.
+// Wildcards, which compare equal to anything, never get here: they are
+// non-storage, which the caller rules out first. The contents have already been
+// parsed, so every element is complete.
 static bool
 cdt_map_dup_key_check(uint32_t ele_count, const uint8_t *contents,
-		uint32_t content_sz)
+		uint32_t content_sz, bool *unchecked)
 {
 	if (ele_count < DUP_KEY_SORT_MIN) {
 		return dup_key_check_pairs(ele_count, contents, content_sz);
@@ -221,44 +272,72 @@ cdt_map_dup_key_check(uint32_t ele_count, const uint8_t *contents,
 
 	// A key and its value take at least 2 bytes, whatever the header claims.
 	uint32_t max_keys = content_sz / 2 < ele_count ? content_sz / 2 : ele_count;
-	// The sortable keys, the sort's scratch, and the other keys.
-	uint32_t *keys = cf_malloc(3 * (size_t)max_keys * sizeof(uint32_t));
+	// The keys to sort, the sort's scratch, the lists and maps among them, and
+	// the lists and maps with a NaN.
+	uint32_t *keys = cf_malloc(4 * (size_t)max_keys * sizeof(uint32_t));
 
 	if (keys == NULL) {
-		return dup_key_check_pairs(ele_count, contents, content_sz);
+		*unchecked = true;
+		return false;
 	}
 
-	uint32_t *others = keys + 2 * (size_t)max_keys;
+	uint32_t *tmp = keys + max_keys;
+	uint32_t *lists = tmp + max_keys;
+	uint32_t *nan = lists + max_keys;
+	uint32_t n_keys = 0;
+	uint32_t n_lists = 0;
+	uint32_t n_nan = 0;
+	uint32_t n_doubles = 0;
+	bool nan_double = false;
 	msgpack_in mp = {
 			.buf = contents,
 			.buf_sz = content_sz
 	};
 
-	uint32_t n_keys = 0;
-	uint32_t n_others = 0;
+	for (uint32_t i = 0; i < max_keys && mp.offset < content_sz; i++) {
+		uint32_t off = mp.offset;
+		msgpack_type type = msgpack_peek_type(&mp);
 
-	while (n_keys + n_others < max_keys && mp.offset < content_sz) {
-		if (key_sortable(&mp)) {
-			keys[n_keys++] = mp.offset;
-		}
-		else {
-			others[n_others++] = mp.offset;
+		if (msgpack_sz(&mp) == 0) {
+			break;
 		}
 
-		if (msgpack_sz_rep(&mp, 2) == 0) {
+		switch (type) {
+		case MSGPACK_TYPE_DOUBLE:
+			n_doubles++;
+
+			if (key_has_nan(contents, off, mp.offset)) {
+				nan_double = true;
+			}
+			else {
+				keys[n_keys++] = off;
+			}
+			break;
+		case MSGPACK_TYPE_LIST:
+		case MSGPACK_TYPE_MAP:
+			if (key_has_nan(contents, off, mp.offset)) {
+				nan[n_nan++] = off;
+			}
+			else {
+				lists[n_lists++] = off;
+				keys[n_keys++] = off;
+			}
+			break;
+		default:
+			keys[n_keys++] = off;
+			break;
+		}
+
+		// The value.
+		if (msgpack_sz(&mp) == 0) {
 			break;
 		}
 	}
 
-	bool dup = key_sort_find_dup(contents, content_sz, keys, keys + max_keys,
-			n_keys);
-
-	for (uint32_t i = 0; ! dup && i < n_others; i++) {
-		for (uint32_t j = i + 1; ! dup && j < n_others; j++) {
-			dup = key_cmp(contents, content_sz, others[i], others[j]) ==
-					MSGPACK_CMP_EQUAL;
-		}
-	}
+	bool dup = (nan_double && n_doubles > 1) ||
+			key_sort_find_dup(contents, content_sz, keys, tmp, n_keys) ||
+			nan_keys_find_dup(contents, content_sz, nan, n_nan, lists, n_lists,
+					unchecked);
 
 	cf_free(keys);
 
@@ -314,7 +393,8 @@ cdt_map_need_fix(const uint8_t *buf, uint32_t sz, cdt_fix *cf, cdt_stats *st)
 
 		cf->content_sz = (uint32_t)(mp.buf + mp.offset - cf->contents);
 
-		if (cdt_map_dup_key_check(ele_count, cf->contents, cf->content_sz)) {
+		if (cdt_map_dup_key_check(ele_count, cf->contents, cf->content_sz,
+				&cf->dup_unchecked)) {
 			cf->need_log = true;
 			atomic_incr(&st->cannot_fix);
 			atomic_incr(&st->cf_dupkey);
@@ -366,7 +446,7 @@ cdt_map_need_fix(const uint8_t *buf, uint32_t sz, cdt_fix *cf, cdt_stats *st)
 
 			if (mp.offset <= sz) {
 				if (cdt_map_dup_key_check(cf->ele_count, cf->contents,
-						cf->content_sz)) {
+						cf->content_sz, &cf->dup_unchecked)) {
 					cf->need_log = true;
 					atomic_incr(&st->cannot_fix);
 					atomic_incr(&st->cf_dupkey);
@@ -532,6 +612,10 @@ cdt_need_fix(const uint8_t *buf, uint32_t sz, cdt_fix *cf, backup_config *bc)
 	}
 
 	cdt_stats_add(total, &cf->st);
+
+	if (cf->dup_unchecked) {
+		atomic_incr(&bc->cdt_dup_unchecked);
+	}
 
 	return need_fix;
 }

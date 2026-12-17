@@ -54,6 +54,9 @@ RUN --mount=type=bind,source=.,target=/build-ctx \
     apt-get update -y && \
     apt-get install -y --no-install-recommends /tmp/asvalidation.deb && \
     command -v asvalidation >/dev/null && \
+    groupadd --gid 65532 asvalidation && \
+    useradd --uid 65532 --gid 65532 --no-create-home --home-dir /nonexistent \
+      --shell /usr/sbin/nologin asvalidation && \
     PKG_NAME="$(dpkg-deb -f /tmp/asvalidation.deb Package)" && \
     PKG_VERSION="$(dpkg-query -W -f='${Version}' "${PKG_NAME}")" && \
     mkdir -p /usr/local/share/asvalidation && \
@@ -69,3 +72,8 @@ RUN --mount=type=bind,source=.,target=/build-ctx \
 # after exec, asvalidation -- is PID 1 and gets `docker stop`'s SIGTERM.
 COPY --chmod=0755 ${ENTRYPOINT_SRC} /usr/local/bin/docker-entrypoint.sh
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
+
+# asvalidation needs no privileges. A report written to a bind mount, or a key
+# file only its owner can read, needs `docker run --user "$(id -u):$(id -g)"`.
+# Numeric, so Kubernetes can check runAsNonRoot.
+USER 65532:65532

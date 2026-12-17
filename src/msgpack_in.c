@@ -317,12 +317,12 @@ msgpack_get_bin_vec(msgpack_in_vec *mv, uint32_t *sz_r)
 		return NULL;
 	}
 
-	buf = mv->vecs[mv->idx].buf + mv->vecs[mv->idx].offset;
-	mv->vecs[mv->idx].offset += *sz_r;
-
-	if (mv->vecs[mv->idx].offset > mv->vecs[mv->idx].buf_sz) {
+	if (*sz_r > mv->vecs[mv->idx].buf_sz - mv->vecs[mv->idx].offset) {
 		return NULL;
 	}
+
+	buf = mv->vecs[mv->idx].buf + mv->vecs[mv->idx].offset;
+	mv->vecs[mv->idx].offset += *sz_r;
 
 	if (mv->vecs[mv->idx].offset == mv->vecs[mv->idx].buf_sz) {
 		mv->idx++;
@@ -876,12 +876,13 @@ msgpack_get_bin(msgpack_in *mp, uint32_t *sz_r)
 		return NULL;
 	}
 
-	buf = mp->buf + mp->offset;
-	mp->offset += *sz_r;
-
-	if (mp->offset > mp->buf_sz) {
+	// Checked before it's added, so a length near 4 GiB can't wrap the offset.
+	if (*sz_r > mp->buf_sz - mp->offset) {
 		return NULL;
 	}
+
+	buf = mp->buf + mp->offset;
+	mp->offset += *sz_r;
 
 	return buf;
 }
@@ -941,11 +942,12 @@ msgpack_get_ext(msgpack_in *mp, msgpack_ext *ext)
 	ext->type_offset = mp->offset;
 	ext->type = mp->buf[mp->offset++];
 	ext->data = mp->buf + mp->offset;
-	mp->offset += ext->size;
 
-	if (mp->offset > mp->buf_sz) {
+	if (ext->size > mp->buf_sz - mp->offset) {
 		return false;
 	}
+
+	mp->offset += ext->size;
 
 	return true;
 }
@@ -1529,7 +1531,8 @@ msgpack_cmp_parse(parse_meta *meta)
 		CMP_PARSE_BUF_CHECK(meta, 4);
 		meta->data = meta->buf + 4;
 		meta->len = cf_swap_from_be32(*(uint32_t *)meta->buf);
-		meta->buf += 4 + meta->len;
+		// 64-bit, so a length near 4 GiB can't wrap 4 + len.
+		meta->buf += 4 + (uint64_t)meta->len;
 		CMP_PARSE_BUF_CHECK(meta, 0);
 		meta->type = bytes_internal_to_type(meta->data, meta->len);
 		return;
@@ -1963,7 +1966,7 @@ msgpack_parse(const uint8_t *buf, const uint8_t * const end, uint32_t *count,
 		type = &dummy;
 	}
 
-	uint32_t ret;
+	uint64_t ret; // 64-bit, so a length near 4 GiB can't wrap it
 
 	switch (b) {
 	case 0xc0: // nil
@@ -2067,7 +2070,7 @@ msgpack_parse(const uint8_t *buf, const uint8_t * const end, uint32_t *count,
 
 		*not_compact = len <= 0xffff;
 		*type = MSGPACK_TYPE_BYTES;
-		ret = 4 + len;
+		ret = 4 + (uint64_t)len;
 
 		break;
 	}
@@ -2188,7 +2191,7 @@ msgpack_parse(const uint8_t *buf, const uint8_t * const end, uint32_t *count,
 
 		*not_compact = len <= 0xffff;
 		*type = MSGPACK_TYPE_EXT;
-		ret = 4 + 1 + len;
+		ret = 4 + 1 + (uint64_t)len;
 		break;
 	}
 	default:

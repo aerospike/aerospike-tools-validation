@@ -756,7 +756,8 @@ static toml_table_t* create_table_in_array(context_t* ctx,
 }
 
 
-#define SKIP_NEWLINES(ctx)  while (ctx->tok.tok == NEWLINE) next_token(ctx, 0)
+/* The end of the input is a NEWLINE token with eof set, again and again. */
+#define SKIP_NEWLINES(ctx)  while (ctx->tok.tok == NEWLINE && ! ctx->tok.eof) next_token(ctx, 0)
 #define EAT_TOKEN(ctx, typ) \
     if ((ctx)->tok.tok != typ) e_internal_error(ctx, FLINE); else next_token(ctx, 0)
 

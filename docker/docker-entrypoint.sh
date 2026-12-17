@@ -34,6 +34,11 @@ usage() {
     echo "  docker run --rm <image> asvalidation --usage"
     echo "  docker run --rm <image> asvalidation -h <host> -n <namespace> -o -"
     echo
+    echo "The image doesn't run as root. To write a report to a mounted directory,"
+    echo "run it as yourself:"
+    echo "  docker run --rm --user \"\$(id -u):\$(id -g)\" -v \"\$PWD:/out\" <image> \\"
+    echo "    asvalidation -h <host> -n <namespace> -o /out/report.ndjson"
+    echo
     echo "For a shell inside the image:"
     echo "  docker run --rm -ti --entrypoint bash <image>"
 }

@@ -83,6 +83,8 @@ concurrency:
 env:
   # The C client asvalidation links. Keep in step with .build.yml.
   C_CLIENT_VERSION: "8.0.0"
+  # The commit of that tag. It is what's built, since a tag can move.
+  C_CLIENT_SHA: "dd87f5dc0c0708befc00b0417055243c4f41ddf2"
 
 jobs:
   validate-inputs:
@@ -262,7 +264,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: aerospike/aerospike-client-c
-          ref: ${{ env.C_CLIENT_VERSION }}
+          ref: ${{ env.C_CLIENT_SHA }}
           submodules: recursive
           path: client
 
@@ -362,7 +364,7 @@ jobs:
     # gh-workflows-ref. It also passes the packages on unsigned, rather than
     # failing, when the GPG key is missing: organize-signed-artifacts verifies
     # every signature before anything is published.
-    uses: aerospike/shared-workflows/.github/workflows/reusable_sign-artifacts.yaml@v5.2.0
+    uses: aerospike/shared-workflows/.github/workflows/reusable_sign-artifacts.yaml@2d5c25e61a55016516634c1c75e465d79ec699b4 # v5.2.0
     with:
       gh-artifact-name: signed-artifacts-${{ needs.get-version.outputs.VERSION }}
       gh-unsigned-artifacts: unsigned-artifacts-${{ needs.get-version.outputs.VERSION }}
@@ -590,7 +592,7 @@ jobs:
     needs:
       - get-version
       - organize-signed-artifacts
-    uses: aerospike/shared-workflows/.github/workflows/reusable_deploy-artifacts.yaml@v3.7.0
+    uses: aerospike/shared-workflows/.github/workflows/reusable_deploy-artifacts.yaml@bd168dedaa4fc0b17a560541779d815540eded2d # v3.7.0
     with:
       jf-project: database
       jf-build-name: "aerospike-asvalidation"
@@ -711,6 +713,10 @@ jobs:
           [[ "${rc}" -eq 3 ]] \
             || { echo "ERROR: passthrough of \"sh -c 'exit 3'\" exited ${rc}, expected 3" >&2; exit 1; }
 
+          uid=$(docker run --rm "${IMAGE}" id -u)
+          [[ "${uid}" == 65532 ]] \
+            || { echo "ERROR: the image runs as uid ${uid}, expected 65532" >&2; exit 1; }
+
           if [[ -n "${SNYK_TOKEN:-}" ]]; then
             snyk container test "${IMAGE}" \
               --platform=linux/${{ matrix.arch }} \
@@ -731,7 +737,7 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-    uses: aerospike/shared-workflows/.github/workflows/reusable_docker-build-deploy.yaml@v4.1.0
+    uses: aerospike/shared-workflows/.github/workflows/reusable_docker-build-deploy.yaml@0d843cff870d70ac527048ab0d006c7c301fbb2f # v4.1.0
     with:
       # RELEASE, not BUILD_VERSION: rcN belongs in the package iteration,
       # never in an image tag.
@@ -831,7 +837,7 @@ jobs:
       - upload-artifacts-to-jfrog
       - docker-build
       - docker-test
-    uses: aerospike/shared-workflows/.github/workflows/reusable_create-release-bundle.yaml@v3.7.0
+    uses: aerospike/shared-workflows/.github/workflows/reusable_create-release-bundle.yaml@bd168dedaa4fc0b17a560541779d815540eded2d # v3.7.0
     with:
       jf-project: "database"
       # The package build-info is published under VERSION by
