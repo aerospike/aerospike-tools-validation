@@ -6,6 +6,25 @@ the record from a backup, fails afterwards. asvalidation finds such data, and
 fixes what it can, so it can be dealt with before the upgrade. Each section
 covers one release; for an upgrade across several, follow each of them.
 
+## Aerospike Database 7.1
+
+Server 7.1 and later accept a map key only if it's an integer, a string, or a
+blob of the generic blob type (particle type 4). Empty strings and empty generic
+blobs are accepted. They refuse every other key: nil, booleans, floats and
+doubles, lists, maps, GeoJSON, HLL, vector bytes, and blobs that a Java, C#,
+Python, Ruby, PHP or Erlang client serialized. Earlier servers stored such keys.
+
+Run asvalidation on every namespace before the upgrade. It checks the maps at
+any depth, reports each bin that has such a key as Invalid Keys, and with
+`--fail-on-invalid-keys` exits with code 5 if there are any. A depth-only pass
+checks map keys too, and is the fastest:
+
+    asvalidation -n NAMESPACE -o keys.ndjson --cdt-check-depth-only --fail-on-invalid-keys
+
+No fix option changes a map key, so the application has to rewrite those maps.
+Aerospike's [upgrade page for 7.1](https://aerospike.com/docs/database/advanced/special-upgrades/710-upgrade/)
+covers the rest of the upgrade.
+
 ## Aerospike Database 8.2
 
 Server 8.2 rejects list and map values nested deeper than 64 levels. Earlier
@@ -179,9 +198,9 @@ but 2.x rejected them; they're gone from the documentation.
 ## `--parallel` and the scan
 
 2.x scanned node by node, and `--parallel` and the `parallel` config key set
-how many nodes it scanned at once (10 by default), one scan each. 3.0 scans by partition, unless `-l` names
-nodes: the namespace splits into `--parallel` ranges (1 by default), and each
-range is scanned from every node at once. So `--parallel N` now means N scans
+how many nodes it scanned at once (10 by default), one scan each. 3.0 scans by
+partition, unless `-l` names nodes: the namespace splits into `--parallel`
+ranges (1 by default), and each range is scanned from every node at once. So `--parallel N` now means N scans
 on every node. Leave it out to put the load of 2.x on each node. With `-l`,
 `--parallel` still sets the nodes scanned at once, 10 by default.
 `--records-per-second` is divided among the scans that run at once, so no
@@ -189,6 +208,14 @@ server returns more than it, as in 2.x. The client runs each scan's node
 commands on a pool of 32 threads per `--parallel` scan, so up to 32 nodes
 serve all `--parallel` scans; on a larger cluster asvalidation runs fewer at
 once and says so.
+
+## Config files
+
+A key asvalidation doesn't know, or a value it can't read, now stops the run
+with exit code 1; 2.4 printed the error and exited 0 without scanning. So check
+that a script's config file is read: the [README](README.md#configuration-file-options)
+lists the keys. Two aren't named like their option: `bin_list`, for
+`--bin-list`, and `tls-crl-check-all`, for `--tls-crl-checkall`.
 
 ## New findings, and new options
 
