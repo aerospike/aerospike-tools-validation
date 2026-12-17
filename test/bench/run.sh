@@ -73,6 +73,7 @@ if [ ! -x "$base_bin" ]; then
 	echo "building $baseline"
 	git worktree remove --force "$tree" >/dev/null 2>&1 || true
 	git worktree add --detach "$tree" "$baseline" >/dev/null 2>&1
+	git -C "$tree" submodule --quiet update --init
 	make -C "$tree" >"$work/baseline-build.log" 2>&1 ||
 		{ tail -20 "$work/baseline-build.log"; exit 1; }
 	cp "$tree/bin/asvalidation" "$base_bin"

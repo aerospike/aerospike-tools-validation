@@ -1,0 +1,6 @@
+[submodule "modules/secret-agent-client"]
+	path = modules/secret-agent-client
+	url = https://github.com/aerospike/secret-agent-client-c.git
+[submodule "modules/jansson"]
+	path = modules/jansson
+	url = https://github.com/aerospike/jansson.git

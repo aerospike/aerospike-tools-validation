@@ -28,6 +28,7 @@
 
 #include <shared.h>
 #include <lang_blob.h>
+#include <password.h>
 #include <scan_plan.h>
 #include <vector_check.h>
 
@@ -101,6 +102,7 @@ typedef struct {
 	                                    ///  has more than one set.
 
 	as_config_tls tls;
+	sa_config sa;                       ///< The Secret Agent, for secrets: passwords.
 
 	aerospike* as;                      ///< The Aerospike client to be used for the node scans.
 	as_policy_scan* policy;             ///< The scan policy to be used for the node scans.

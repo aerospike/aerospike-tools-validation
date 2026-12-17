@@ -267,9 +267,13 @@ lists the keys. Two aren't named like their option: `bin_list`, for
   record deleted meanwhile. In 3.0 such a record is left as it is and counts
   under "Fix failed"; run the fix again for it. The fix now writes only the list
   bin and keeps the record's TTL.
-* `--password` and the `password` key take `env:VAR` and `file:PATH`, so the
-  password needn't be on the command line. A password that itself starts with
-  `env:` or `file:` must now be given in one of those ways.
+* `--password` and the `password` key take the password from an environment
+  variable, base64, a file or the Aerospike Secret Agent, so it needn't be on the
+  command line, and `--tls-keyfile-password` takes base64 and the Secret Agent
+  too. See [Passwords](README.md#passwords). A password that itself starts with
+  `env:`, `env-b64:`, `b64:`, `file:` or `secrets:` must now be given as `b64:`.
+* A TLS key password typed at the prompt is used as typed. 2.x read one that
+  started with `env:` or `file:` as a variable or a file.
 * `-L` and the `port`, `parallel` and `records-per-second` keys refuse values out
   of range. 2.x cut them to 32 bits, so `-L 4294967296` meant no limit.
 * The Docker image runs as user 65532, not root. To write a report to a mounted

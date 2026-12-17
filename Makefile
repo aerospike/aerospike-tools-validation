@@ -78,6 +78,9 @@ DIR_BIN := bin
 DIR_DOCS := docs
 DIR_ENV := env
 DIR_TOML := src/toml
+# Submodules: the Aerospike Secret Agent's client, and the JSON library it uses.
+DIR_SA := modules/secret-agent-client/src
+DIR_JANSSON := modules/jansson
 
 VERSION_STAMP := $(DIR_OBJ)/version.stamp
 
@@ -88,6 +91,7 @@ endif
 
 INCLUDES := -I$(DIR_INC)
 INCLUDES += -I$(DIR_TOML)
+INCLUDES += -I$(DIR_SA)/include
 INCLUDES += -I$(CLIENTREPO)/src/include
 INCLUDES += -I$(CLIENTREPO)/modules/common/src/include
 INCLUDES += -I/usr/local/opt/openssl/include
@@ -119,9 +123,18 @@ src_to_obj = $(1:$(DIR_SRC)/%.c=$(DIR_OBJ)/%.o)
 obj_to_dep = $(1:%.o=%.d)
 src_to_lib =
 
-BACKUP_INC := $(DIR_INC)/backup.h $(DIR_INC)/cdt_check.h $(DIR_INC)/cdt_walk.h $(DIR_INC)/shared.h $(DIR_INC)/utils.h $(DIR_INC)/msgpack_in.h $(DIR_INC)/vector_check.h $(DIR_INC)/vector_fix.h $(DIR_INC)/record_check.h $(DIR_INC)/report.h $(DIR_INC)/scan_plan.h $(DIR_INC)/lang_blob.h $(DIR_INC)/summary.h $(DIR_INC)/recheck.h $(DIR_INC)/textbuf.h
-BACKUP_SRC := $(DIR_SRC)/backup.c $(DIR_SRC)/cdt_check.c $(DIR_SRC)/cdt_walk.c $(DIR_SRC)/conf.c $(DIR_SRC)/utils.c $(DIR_SRC)/msgpack_in.c $(DIR_SRC)/vector_check.c $(DIR_SRC)/vector_fix.c $(DIR_SRC)/record_check.c $(DIR_SRC)/report.c $(DIR_SRC)/scan_plan.c $(DIR_SRC)/summary.c $(DIR_SRC)/recheck.c $(DIR_SRC)/textbuf.c
+BACKUP_INC := $(DIR_INC)/backup.h $(DIR_INC)/cdt_check.h $(DIR_INC)/cdt_walk.h $(DIR_INC)/shared.h $(DIR_INC)/utils.h $(DIR_INC)/msgpack_in.h $(DIR_INC)/vector_check.h $(DIR_INC)/vector_fix.h $(DIR_INC)/record_check.h $(DIR_INC)/report.h $(DIR_INC)/scan_plan.h $(DIR_INC)/lang_blob.h $(DIR_INC)/summary.h $(DIR_INC)/recheck.h $(DIR_INC)/textbuf.h $(DIR_INC)/password.h
+BACKUP_SRC := $(DIR_SRC)/backup.c $(DIR_SRC)/cdt_check.c $(DIR_SRC)/cdt_walk.c $(DIR_SRC)/conf.c $(DIR_SRC)/utils.c $(DIR_SRC)/msgpack_in.c $(DIR_SRC)/vector_check.c $(DIR_SRC)/vector_fix.c $(DIR_SRC)/record_check.c $(DIR_SRC)/report.c $(DIR_SRC)/scan_plan.c $(DIR_SRC)/summary.c $(DIR_SRC)/recheck.c $(DIR_SRC)/textbuf.c $(DIR_SRC)/password.c
 BACKUP_OBJ := $(call src_to_obj, $(BACKUP_SRC))
+# Built here rather than by their own Makefiles, so they get the same flags and
+# OpenSSL as the rest, and jansson needs no autotools.
+SA_SRC := $(addprefix $(DIR_SA)/main/, sa_b64.c sa_client.c sa_logging.c \
+		sa_secrets.c sa_socket.c sa_tls.c)
+JANSSON_SRC := $(addprefix $(DIR_JANSSON)/src/, dump.c error.c hashtable.c \
+		hashtable_seed.c load.c memory.c pack_unpack.c strbuffer.c strconv.c \
+		utf.c value.c version.c)
+MODULE_OBJ := $(SA_SRC:$(DIR_SA)/main/%.c=$(DIR_OBJ)/%.o) \
+		$(JANSSON_SRC:$(DIR_JANSSON)/src/%.c=$(DIR_OBJ)/jansson_%.o)
 BACKUP_DEP := $(call obj_to_dep, $(BACKUP_OBJ))
 
 BACKUP := $(DIR_BIN)/asvalidation
@@ -129,8 +142,8 @@ TOML := $(DIR_TOML)/libtoml.a
 
 INCS := $(BACKUP_INC)
 SRCS := $(BACKUP_SRC)
-OBJS := $(BACKUP_OBJ)
-DEPS := $(BACKUP_DEP)
+OBJS := $(BACKUP_OBJ) $(MODULE_OBJ)
+DEPS := $(BACKUP_DEP) $(call obj_to_dep, $(MODULE_OBJ))
 BINS := $(TOML) $(BACKUP)
 
 # sort removes duplicates
@@ -162,7 +175,8 @@ TESTS := $(DIR_TEST_BIN)/test_cdt_walk $(DIR_TEST_BIN)/test_cdt_diff \
 		$(DIR_TEST_BIN)/test_msgpack_in $(DIR_TEST_BIN)/test_record_check \
 		$(DIR_TEST_BIN)/test_report $(DIR_TEST_BIN)/test_scan_plan \
 		$(DIR_TEST_BIN)/test_hosts $(DIR_TEST_BIN)/test_sets \
-		$(DIR_TEST_BIN)/test_summary $(DIR_TEST_BIN)/test_recheck
+		$(DIR_TEST_BIN)/test_summary $(DIR_TEST_BIN)/test_recheck \
+		$(DIR_TEST_BIN)/test_password
 
 E2E_CFLAGS := -std=gnu99 -g -O2 -fno-strict-aliasing -Wall -Wextra \
 		-Wconversion -Wsign-conversion -Wmissing-declarations -D_GNU_SOURCE \
@@ -197,6 +211,23 @@ $(DIR_BIN):
 
 $(DIR_OBJ)/%.o: $(DIR_SRC)/%.c | $(DIR_OBJ)
 	$(CC) $(CFLAGS) -MMD -o $@ -c $(INCLUDES) $<
+
+# The submodules' code isn't held to this code's warnings.
+MODULE_CFLAGS = $(filter-out -Wextra -Wconversion -Wsign-conversion -Wmissing-declarations, $(CFLAGS)) \
+		-DHAVE_CONFIG_H -I$(DIR_SRC)/jansson -I$(DIR_JANSSON)/android \
+		-I$(DIR_JANSSON)/src -I$(DIR_SA)/include -I/usr/local/opt/openssl/include
+
+$(DIR_OBJ)/sa_%.o: $(DIR_SA)/main/sa_%.c | $(DIR_OBJ)
+	$(CC) $(MODULE_CFLAGS) -MMD -o $@ -c $<
+
+$(DIR_OBJ)/jansson_%.o: $(DIR_JANSSON)/src/%.c | $(DIR_OBJ)
+	$(CC) $(MODULE_CFLAGS) -MMD -o $@ -c $<
+
+$(DIR_OBJ)/password.o: | $(DIR_SA)/include/sa_client.h
+
+# Only when they're missing.
+$(DIR_SA)/include/sa_client.h $(SA_SRC) $(JANSSON_SRC):
+	@echo "$@ is missing. Run: git submodule update --init" >&2; exit 1
 
 $(DIR_OBJ)/backup.o: CFLAGS += -DTOOL_VERSION=\"$(VERSION)\"
 
@@ -275,6 +306,12 @@ $(DIR_TEST_BIN)/test_recheck: $(DIR_TEST)/test_recheck.c $(DIR_SRC)/recheck.c \
 		$(DIR_TEST)/test_recheck.c $(DIR_SRC)/recheck.c $(DIR_SRC)/utils.c \
 		$(TEST_LIBRARIES)
 
+$(DIR_TEST_BIN)/test_password: $(DIR_TEST)/test_password.c $(DIR_SRC)/password.c \
+		$(DIR_SRC)/utils.c $(MODULE_OBJ) $(INCS) | $(DIR_TEST_BIN)
+	$(CC) $(TEST_CFLAGS) -fno-sanitize=alignment $(TEST_INCLUDES) \
+		-isystem $(DIR_SA)/include -o $@ $(DIR_TEST)/test_password.c \
+		$(DIR_SRC)/password.c $(DIR_SRC)/utils.c $(MODULE_OBJ) $(TEST_LIBRARIES)
+
 $(DIR_TEST_BIN)/test_msgpack_in: $(DIR_TEST)/test_msgpack_in.c \
 		$(DIR_SRC)/msgpack_in.c $(INCS) | $(DIR_TEST_BIN)
 	$(CC) $(TEST_CFLAGS) -fno-sanitize=alignment $(TEST_INCLUDES) -o $@ \
@@ -299,11 +336,12 @@ $(DIR_TEST_BIN)/gen_vector: $(GEN_VECTOR_SRC) $(DIR_TEST)/test_buf.h $(INCS) \
 	$(CC) $(E2E_CFLAGS) $(TEST_INCLUDES) -o $@ \
 		$(GEN_VECTOR_SRC) $(TEST_LIBRARIES)
 
-# Needs docker and openssl; see test/e2e/run.sh, vector.sh and tls.sh.
+# Needs docker and openssl; see test/e2e/run.sh, vector.sh, tls.sh and password.sh.
 e2e: all $(DIR_TEST_BIN)/gen_cdt $(DIR_TEST_BIN)/gen_vector
 	test/e2e/run.sh
 	test/e2e/vector.sh
 	test/e2e/tls.sh
+	test/e2e/password.sh
 
 # Checks an el9 rpm on OpenSSL in FIPS mode: make e2e-fips RPM=FILE
 e2e-fips: $(DIR_TEST_BIN)/gen_vector
@@ -317,12 +355,12 @@ e2e-images:
 bench: all $(DIR_TEST_BIN)/bench_load
 	test/bench/run.sh $(BENCH_ARGS)
 
-$(BACKUP): $(BACKUP_OBJ) | $(DIR_BIN)
-	$(CC) $(LDFLAGS) -o $(BACKUP) $(BACKUP_OBJ) $(LIBRARIES)
+$(BACKUP): $(BACKUP_OBJ) $(MODULE_OBJ) | $(DIR_BIN)
+	$(CC) $(LDFLAGS) -o $(BACKUP) $(BACKUP_OBJ) $(MODULE_OBJ) $(LIBRARIES)
 
 $(TOML):
 	$(MAKE) -C $(DIR_TOML)
 
--include $(BACKUP_DEP)
+-include $(DEPS)
 -include $(RESTORE_DEP)
 

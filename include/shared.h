@@ -115,6 +115,17 @@ typedef enum {
 	CONFIG_FILE_OPT_ONLY_CONFIG_FILE,
 } cfgfile_opt;
 
+///
+/// Identifies the Secret Agent command line options.
+///
+typedef enum {
+	SA_OPT_ADDRESS = 2100,
+	SA_OPT_PORT,
+	SA_OPT_TIMEOUT,
+	SA_OPT_CA_FILE,
+	SA_OPT_CAFILE,              ///< The C asbackup's spelling, deprecated.
+} sa_opt;
+
 #define CDT_FIX_OPT 3000
 #define CDT_PRINT 3001
 #define CDT_MAP_KEYS 3002
