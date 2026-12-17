@@ -712,16 +712,18 @@ tb_double(tbuf *tb, uint64_t bits)
 
 // Many keys of the types that used to be compared pair by pair. Sorted, they
 // take milliseconds. Lists with a NaN inside can't be sorted, so their check
-// stops at its limit and says so. Long ones that differ only at the end took
-// seconds before the limit counted bytes.
+// stops at its limit and says so. 200 long ones that differ only at the end
+// make far fewer pairs than DUP_KEY_MAX_PAIRS but far more bytes than
+// DUP_KEY_MAX_BYTES, so only the byte limit can stop them: without it, the
+// check would finish and say nothing, however fast the machine.
 static void
 test_many_keys(void)
 {
 	static const char *const names[] = {
 		"100000 double keys", "100000 list keys", "100000 [NaN, n] keys",
-		"1415 [NaN, 0 x 725, n] keys"
+		"200 [NaN, 0 x 7250, n] keys"
 	};
-	enum { N = 100000, N_LONG = 1415, ZEROS = 725 };
+	enum { N = 100000, N_LONG = 200, ZEROS = 7250 };
 
 	for (int kind = 0; kind < 4; kind++) {
 		tbuf tb = { 0 };
@@ -773,7 +775,7 @@ test_many_keys(void)
 
 		g_checks++;
 
-		if (secs > (kind == 3 ? 1.0 : 5.0) || bc.cdt_map.cannot_fix != 0 ||
+		if (secs > 5.0 || bc.cdt_map.cannot_fix != 0 ||
 				bc.cdt_dup_unchecked != (kind >= 2 ? 1 : 0)) {
 			g_failures++;
 			fprintf(stderr, "FAIL %s: %.2f s, cannot_fix %lu, unchecked %lu\n",
