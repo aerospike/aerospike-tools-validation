@@ -56,9 +56,11 @@
 //
 char *DEFAULTPASSWORD = "SomeDefaultRandomPassword";
 
-// A config file set a key that asvalidation 3.0 removed. That stops the run
-// even from an include directory, which skips files with other errors.
-static bool removed_key = false;
+// A config file set a key that asvalidation 3.0 removed, or has a bad
+// secret-agent section, without which the password could be asked of another
+// agent, or without TLS. Either stops the run even from an include directory,
+// which skips files with other errors.
+static bool stop_run = false;
 
 //=========================================================
 // Forward Declarations.
@@ -76,8 +78,7 @@ static bool config_backup(toml_table_t *conftab, backup_config *c, const char *i
 static bool config_include(toml_table_t *conftab, void *c, const char *instance, int level);
 static bool config_from_dir(void *c, const char *instance, char *dirname, int level);
 
-static bool password_env(const char *var, const char *what, char **ptr);
-static bool password_file(const char *path, const char *what, char **ptr);
+static bool config_secret_agent(toml_table_t *conftab, backup_config *c, const char *instance, char errbuf[]);
 
 //=========================================================
 // Public API.
@@ -98,7 +99,11 @@ config_from_file(void *c, const char *instance, const char *fname, int level)
 		status = true;
 	}
 	else {
-		if (! config_backup_cluster(conftab, (backup_config*) c, instance,
+		if (! config_secret_agent(conftab, (backup_config*) c, instance,
+				errbuf)) {
+			stop_run = true;
+			status = false;
+		} else if (! config_backup_cluster(conftab, (backup_config*) c, instance,
 				errbuf)) {
 			status = false;
 		} else if (! config_backup(conftab, (backup_config*)c, instance,
@@ -157,22 +162,6 @@ config_from_files(void *c, const char *instance, const char *cmd_config_fname)
 	return true;
 }
 
-bool
-read_password(char *value, const char *what, char **ptr)
-{
-	if (strncmp(value, "env:", 4) == 0) {
-		return password_env(value + 4, what, ptr);
-	}
-
-	if (strncmp(value, "file:", 5) == 0) {
-		return password_file(value + 5, what, ptr);
-	}
-
-	*ptr = value;
-	return true;
-}
-
-
 //=========================================================
 // Local API.
 //
@@ -225,6 +214,114 @@ config_bool(toml_table_t *curtab, const char *name, void *ptr)
 		return true;
 	}
 	return false;
+}
+
+// The text of a string or an integer, which the caller frees, or NULL.
+static char *
+config_text(toml_table_t *curtab, const char *name)
+{
+	char *str;
+
+	if (config_str(curtab, name, &str)) {
+		return str;
+	}
+
+	int64_t n;
+
+	if (! config_int(curtab, name, INT64_MIN, INT64_MAX, &n)) {
+		return NULL;
+	}
+
+	char buf[24];
+
+	snprintf(buf, sizeof(buf), "%" PRId64, n);
+	return strdup(buf);
+}
+
+// Reads [secret-agent], or [secret-agent_INSTANCE] instead if there is one.
+static bool
+config_secret_agent(toml_table_t *conftab, backup_config *c,
+		const char *instance, char errbuf[])
+{
+	char section[256] = "secret-agent";
+	toml_table_t *curtab = toml_table_in(conftab, section);
+
+	if (instance) {
+		char name[256];
+
+		snprintf(name, sizeof(name), "secret-agent_%s", instance);
+
+		if (toml_table_in(conftab, name)) {
+			curtab = toml_table_in(conftab, name);
+			strcpy(section, name);
+		}
+	}
+
+	if (! curtab) {
+		return true;
+	}
+
+	// sa-cafile is how the C asbackup spells sa-ca-file, which beats it.
+	static const char *const names[] = {
+		"sa-address", "sa-port", "sa-timeout", "sa-ca-file", "sa-cafile"
+	};
+	enum { SA_ADDRESS, SA_PORT, SA_TIMEOUT, SA_CA_FILE, SA_CAFILE, N_NAMES };
+	char *values[N_NAMES] = { NULL };
+	const char *bad = NULL;
+	const char *name;
+
+	for (int i = 0; bad == NULL && (name = toml_key_in(curtab, i)) != NULL; i++) {
+		int k = 0;
+
+		while (k < N_NAMES && strcasecmp(names[k], name) != 0) {
+			k++;
+		}
+
+		if (k == N_NAMES) {
+			snprintf(errbuf, ERR_BUF_SIZE, "Unknown parameter `%s` in `%s` section.",
+					name, section);
+			goto done;
+		}
+
+		free(values[k]);
+		values[k] = k == SA_ADDRESS || k >= SA_CA_FILE ? NULL : config_text(curtab, name);
+
+		if (k == SA_ADDRESS || k >= SA_CA_FILE) {
+			config_str(curtab, name, &values[k]);
+		}
+
+		if (values[k] == NULL) {
+			bad = names[k];
+		}
+	}
+
+	if (bad == NULL) {
+		bad = sa_config_set_address(&c->sa, values[SA_ADDRESS], values[SA_PORT]);
+	}
+
+	if (bad == NULL && values[SA_TIMEOUT] != NULL &&
+			! sa_config_set_timeout(&c->sa, values[SA_TIMEOUT])) {
+		bad = names[SA_TIMEOUT];
+	}
+
+	for (int k = SA_CAFILE; k >= SA_CA_FILE; k--) {
+		if (bad == NULL && values[k] != NULL &&
+				! sa_config_set_ca_file(&c->sa, values[k])) {
+			bad = names[k];
+		}
+	}
+
+	if (bad != NULL) {
+		snprintf(errbuf, ERR_BUF_SIZE, "Invalid parameter value for `%s` in `%s` "
+				"section. It must be %s.", bad, section, sa_config_expected(bad));
+	}
+
+done:
+	for (int k = 0; k < N_NAMES; k++) {
+		free(values[k]);
+	}
+
+	return errbuf[0] == 0;
 }
 
 static bool
@@ -358,7 +455,7 @@ config_from_dir(void *c, const char *instance, char *dirname, int level)
 
 		if (S_ISDIR(statbuf.st_mode)) {
 			if (! config_from_dir(c, instance, path, level)) {
-				if (removed_key) {
+				if (stop_run) {
 					closedir(dp);
 					return false;
 				}
@@ -369,7 +466,7 @@ config_from_dir(void *c, const char *instance, char *dirname, int level)
 
 		} else if (S_ISREG(statbuf.st_mode)) {
 			if (! config_from_file(c, instance, path, level)) {
-				if (removed_key) {
+				if (stop_run) {
 					closedir(dp);
 					return false;
 				}
@@ -549,7 +646,7 @@ config_backup(toml_table_t *conftab, backup_config *c, const char *instance,
 			snprintf(errbuf, ERR_BUF_SIZE, "`%s` in `%s` section was removed in "
 					"asvalidation 3.0. Redirect standard error to read the JSON "
 					"status and summary lines.", name, asbackup);
-			removed_key = true;
+			stop_run = true;
 			return false;
 
 		} else if (! strcasecmp("directory", name) ||
@@ -557,14 +654,14 @@ config_backup(toml_table_t *conftab, backup_config *c, const char *instance,
 			snprintf(errbuf, ERR_BUF_SIZE, "`%s` in `%s` section was removed in "
 					"asvalidation 3.0. Write the output to one file with "
 					"`output-file`.", name, asbackup);
-			removed_key = true;
+			stop_run = true;
 			return false;
 
 		} else if (! strcasecmp("bandwidth", name)) {
 			snprintf(errbuf, ERR_BUF_SIZE, "`%s` in `%s` section was removed in "
 					"asvalidation 3.0. Limit the scan with `records-per-second`.",
 					name, asbackup);
-			removed_key = true;
+			stop_run = true;
 			return false;
 
 		} else if (! strcasecmp("compact", name)) {
@@ -572,14 +669,14 @@ config_backup(toml_table_t *conftab, backup_config *c, const char *instance,
 					"asvalidation 3.0. The report holds bin values only with "
 					"--include-bin-data, which base64-encodes them.",
 					name, asbackup);
-			removed_key = true;
+			stop_run = true;
 			return false;
 
 		} else if (! strcasecmp("no-bins", name)) {
 			snprintf(errbuf, ERR_BUF_SIZE, "`%s` in `%s` section was removed in "
 					"asvalidation 3.0, because a scan without bins checks nothing.",
 					name, asbackup);
-			removed_key = true;
+			stop_run = true;
 			return false;
 
 		} else {
@@ -594,68 +691,5 @@ config_backup(toml_table_t *conftab, backup_config *c, const char *instance,
 			return false;
 		}
 	}
-	return true;
-}
-
-static bool
-password_env(const char *var, const char *what, char **ptr)
-{
-	char *pw = getenv(var);
-
-	if (pw == NULL) {
-		err("missing %s environment variable %s", what, var);
-		return false;
-	}
-
-	if (pw[0] == 0) {
-		err("empty %s environment variable %s", what, var);
-		return false;
-	}
-
-	*ptr = strdup(pw);
-	return true;
-}
-
-static bool
-password_file(const char *path, const char *what, char **ptr)
-{
-	FILE *fh = fopen(path, "r");
-
-	if (fh == NULL) {
-		err_code("error while opening %s file %s", what, path);
-		return false;
-	}
-
-	char pw[5000];
-	char *res = fgets(pw, sizeof(pw), fh);
-
-	fclose(fh);
-
-	if (res == NULL) {
-		err("error while reading %s file %s", what, path);
-		return false;
-	}
-
-	int32_t pw_len;
-
-	for (pw_len = 0; pw[pw_len] != 0; pw_len++) {
-		if (pw[pw_len] == '\n' || pw[pw_len] == '\r') {
-			break;
-		}
-	}
-
-	if (pw_len == sizeof(pw) - 1) {
-		err("%s in file %s too long", what, path);
-		return false;
-	}
-
-	pw[pw_len] = 0;
-
-	if (pw_len == 0) {
-		err("empty %s file %s", what, path);
-		return false;
-	}
-
-	*ptr = strdup(pw);
 	return true;
 }

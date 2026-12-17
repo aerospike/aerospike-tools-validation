@@ -388,7 +388,7 @@ expect 1 "missing password environment variable ASVAL_NO_SUCH" "${cli[@]}" -U u 
 expect 1 "error while opening password file $work/none" "${cli[@]}" -U u \
 	-Pfile:"$work/none"
 : >"$work/empty"
-expect 1 "error while reading password file $work/empty" "${cli[@]}" -U u \
+expect 1 "the password from file $work/empty is empty" "${cli[@]}" -U u \
 	-Pfile:"$work/empty"
 echo secret >"$work/pw"
 expect 1 "Error while connecting" "${cli[@]}" -U u -P file:"$work/pw"
@@ -400,6 +400,66 @@ expect 1 "missing password environment variable ASVAL_NO_SUCH" \
 expect 1 "missing TLS key password environment variable ASVAL_NO_SUCH" \
 	"${cli[@]}" --tls-enable --tls-keyfile "$work/pw" \
 	--tls-keyfile-password=env:ASVAL_NO_SUCH
+
+expect 1 "from the b64: value isn't valid base64" "${cli[@]}" -U u -P b64:xyzzy
+expect 1 "Error while connecting" "${cli[@]}" -U u -P b64:c2VjcmV0
+write_conf "$conf" "[cluster]\nuser = \"u\"\npassword = \"b64:xyzzy\"\n"
+expect 1 "from the b64: value isn't valid base64" \
+	--only-config-file "$conf" "${base[@]}" -o "$out"
+
+# The Secret Agent's settings. Nothing listens on port 1, so the error names
+# the agent that was asked.
+agent="from the Secret Agent at"
+expect 1 "could not get the password secrets:r:k $agent ::1 port 1$" "${cli[@]}" \
+	-U u -P secrets:r:k --sa-address "[::1]:1"
+expect 1 "$agent 127.0.0.1 port 1$" "${cli[@]}" --sa-port 1 -U u -P secrets:r:k
+expect 1 "could not get the TLS key password secrets:k $agent 127.0.0.1 port 1$" \
+	"${cli[@]}" --tls-enable --tls-keyfile "$work/pw" --tls-keyfile-password=secrets:k \
+	--sa-port 1
+expect 1 "Invalid --sa-address value a:b:c; it must be <host>" "${cli[@]}" --sa-address a:b:c
+not_started
+expect 1 "Invalid --sa-port value 0; it must be an integer" "${cli[@]}" --sa-port 0
+not_started
+expect 1 "Invalid --sa-timeout value 1s; it must be an integer" "${cli[@]}" --sa-timeout 1s
+not_started
+expect 1 "Invalid --sa-ca-file value" "${cli[@]}" --sa-ca-file ""
+not_started
+
+# The old spelling works, with a warning, and the new one beats it.
+sa=("${cli[@]}" -U u -P secrets:r:k --sa-port 1)
+expect 1 "Warning: --sa-cafile is deprecated" "${sa[@]}" --sa-cafile "$work/old"
+expect 1 "opening Secret Agent CA file $work/old" "${sa[@]}" --sa-cafile "$work/old"
+expect 1 "CA file $work/new" "${sa[@]}" --sa-cafile "$work/old" --sa-ca-file "$work/new"
+expect 1 "CA file $work/new" "${sa[@]}" --sa-ca-file "$work/new" --sa-cafile "$work/old"
+
+# The same in a config file, which the command line beats.
+sa=(--only-config-file "$conf" "${base[@]}" -o "$out" -U u -P secrets:r:k)
+write_conf "$conf" "[secret-agent]\nsa-address = \"localhost:2\"\nsa-port = 1\nsa-timeout = 900\n"
+expect 1 "$agent localhost port 1$" "${sa[@]}"
+expect 1 "$agent 127.0.0.1 port 1$" "${sa[@]}" --sa-address 127.0.0.1
+expect 1 "$agent localhost port 1$" "${sa[@]}" --instance none
+write_conf "$conf" "[secret-agent]\nsa-port = 2\n[secret-agent_a]\nsa-port = \"1\"\n"
+expect 1 "$agent 127.0.0.1 port 1$" "${sa[@]}" --instance a
+write_conf "$conf" "[secret-agent]\nsa-ca-file = \"$work/new\"\nsa-cafile = \"$work/old\"\n"
+expect 1 "CA file $work/new" "${sa[@]}"
+write_conf "$conf" "[secret-agent]\nsa-cafile = \"$work/old\"\n"
+expect 1 "CA file $work/old" "${sa[@]}"
+
+# A bad section stops the run, even in an include directory, whose other bad
+# files are skipped: without it, another agent could be asked, or without TLS.
+mkdir "$work/include"
+write_conf "$conf" "[include]\ndirectory = \"$work/include\"\n"
+
+for setting in 'sa-port = 0' 'sa-port = "x"' 'sa-timeout = -1' 'sa-address = 5' \
+	'sa-address = "a:b:c"' 'sa-ca-file = ""'; do
+	printf '[secret-agent]\n%s\n' "$setting" >"$work/include/a.conf"
+	expect 1 "Invalid parameter value for \`${setting%% *}\` in \`secret-agent\`" "${sa[@]}"
+	not_started
+done
+
+printf '[secret-agent]\nsa-host = "x"\n' >"$work/include/a.conf"
+expect 1 "Unknown parameter \`sa-host\`" "${sa[@]}"
+not_started
 
 # These config files hung the run.
 for text in "[cluster]\nhost = [\"a\",\n" "[cluster]\nhost = [" "[cluster]\nhost = {"; do

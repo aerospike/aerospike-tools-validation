@@ -1198,6 +1198,14 @@ read_order(aerospike *as, const char *ns, const char *k, const gc_data *d,
 	return read;
 }
 
+// Whether a record still has the TTL it was written with. The client works it out
+// from its own clock, so it reads high if the server's clock is ahead.
+static bool
+ttl_kept(uint32_t ttl)
+{
+	return ttl <= TTL + 60 && ttl > TTL - 3600;
+}
+
 // Checks bin s on the server, and the record's generation.
 static void
 check_order_stored(aerospike *as, const char *ns, const char *k,
@@ -1208,8 +1216,7 @@ check_order_stored(aerospike *as, const char *ns, const char *k,
 
 	check(after != NULL && after->gen == want_gen &&
 			bytes_are(find_bin(after, "s"), AS_BYTES_LIST, want), what, k, NULL);
-	check(after != NULL && after->ttl <= TTL && after->ttl > TTL - 3600,
-			"TTL not kept", k, NULL);
+	check(after != NULL && ttl_kept(after->ttl), "TTL not kept", k, NULL);
 	as_record_destroy(after);
 }
 
@@ -1686,8 +1693,7 @@ verify(aerospike *as, const char *ns, bool fixed)
 					rec->gen, gen);
 		}
 
-		check(rec->ttl <= TTL && rec->ttl > TTL - 3600, "TTL not kept",
-				r->key, NULL);
+		check(ttl_kept(rec->ttl), "TTL not kept", r->key, NULL);
 		check(rec->bins.size == r->n_bins, "bin count", r->key, NULL);
 
 		for (uint32_t j = 0; j < r->n_bins; j++) {

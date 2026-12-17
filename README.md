@@ -189,7 +189,7 @@ Default number of partitions to scan: 0 to 4095: all partitions.
 | `-h HOST1:TLSNAME1:PORT1,...` or `--host HOST1:TLSNAME1:PORT1,...` | 127.0.0.1        | The host that acts as the entry point to the cluster. Any nodes in the cluster can be specified. The remaining nodes are discovered automatically.                                                                                                                                                                                                                                                                       |
 | `-p PORT` or `--port PORT`                                         | 3000             | Port to connect to.                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `-U USER` or `--user USER`                                         | -                | User name with read permission. **Mandatory if the server has security enabled.**                                                                                                                                                                                                                                                                                                                                                    |
-| `-P PASSWORD` or `--password`                                      | -                | Password to authenticate the given user. The first form takes the password from an environment variable with `env:VAR`, from the first line of a file with `file:PATH`, or as given. Other users of the host can see one given on the command line. The second form prompts for the password.                                                                                                                                                                                                                                                                                           |
+| `-P PASSWORD` or `--password`                                      | -                | Password to authenticate the given user. The first form gives the password, or [where to get it from](#passwords). The second form prompts for it.                                                                                                                                                                                                                                                                                           |
 | `-A` or `--auth`                                                   | INTERNAL         | The authentication mode: INTERNAL, EXTERNAL (for LDAP), EXTERNAL_INSECURE or PKI. PKI logs in with the client certificate from `--tls-certfile` and `--tls-keyfile`, without `-U` and `-P`.                                                                                                                                                                                                                                      |
 | `-w N` or `--parallel N`                                           | 1, or 10 with `-l` | How many scans run at once, up to 100. Without `-l`, the namespace's partitions, or a single `-X` range, are split into `N` ranges, and each range is scanned from every node at once, so each node serves `N` scans. With several `-X` filters, each filter is one scan. With `-l`, the number of listed nodes scanned at once. `--records-per-second` is divided among the scans, so no server returns more than it. The client's thread pool runs every scan on up to 32 nodes at once; on a larger cluster fewer scans run at once, with a warning. With `--recheck`, the number of batches read at once. |
 | `-l HOST1:[TLSNAME1:]PORT1,...` or `--node-list HOST1:[TLSNAME1:]PORT1,...` | -       | Validate the given cluster nodes only, instead of `-h` and `-p`, which it can't be combined with. Mutually exclusive with [`--partition-list`](#partition-list). |
@@ -233,7 +233,7 @@ log in with `--auth PKI`: the password modes hash the password outside OpenSSL.
 | `--tls-protocols=TLS_PROTOCOLS` | `-all +TLSv1.2 +TLSv1.3` | The TLS versions to use: `TLSv1`, `TLSv1.1`, `TLSv1.2`, `TLSv1.3` or `all`, each with an optional `+` or `-`, separated by spaces or commas. `TLSv1` and `TLSv1.1` are deprecated. |
 | `--tls-cipher-suite=TLS_CIPHER_SUITE` | | The ciphers to use, separated by colons: TLS 1.2 ciphers in OpenSSL's [cipher list format](https://docs.openssl.org/3.0/man1/openssl-ciphers/#cipher-list-format), and TLS 1.3 suites by name, such as `TLS_AES_256_GCM_SHA384`. If it names no TLS 1.3 suite, TLS 1.3 connections use OpenSSL's default suites, and a warning says so; `--tls-protocols=TLSv1.2` turns TLS 1.3 off. If it names only TLS 1.3 suites, set `--tls-protocols=TLSv1.3` too. |
 | `--tls-keyfile=TLS_KEYFILE` | | Path to the key for mutual authentication (if Aerospike cluster supports it). |
-| `--tls-keyfile-password=TLS_KEYFILE_PASSWORD` | | Password to load protected TLS-keyfile. Can be one of the following:<br/>1) Environment variable: `env:VAR`<br/>2) File: `file:PATH`<br/>3) String: `PASSWORD`<br/>User will be prompted on command line if `--tls-keyfile-password` specified and no password is given. |
+| `--tls-keyfile-password=TLS_KEYFILE_PASSWORD` | | Password to load protected TLS-keyfile, or [where to get it from](#passwords). User will be prompted on command line if `--tls-keyfile-password` specified and no password is given. |
 | `--tls-certfile=TLS_CERTFILE` | | Path to the chain file for mutual authentication (if Aerospike Cluster supports it). |
 | `--tls-cert-blacklist <path>` | | Path to a certificate blocklist file. The file should contain one line for each blocklisted certificate. Each line starts with the certificate serial number expressed in hex. Each entry may optionally specify the issuer name of the certificate (serial numbers are only required to be unique per issuer). Example: `867EC87482B2 /C=US/ST=CA/O=Acme/OU=Engineering/CN=TestChainCA` |
 | `--tls-crl-check` | | Enable CRL checking for leaf certificate. An error occurs if a valid CRL files cannot be found in `TLS_CAPATH`. |
@@ -241,6 +241,37 @@ log in with `--auth PKI`: the password modes hash the password outside OpenSSL.
 | `--tls-log-session-info` | | Enable logging session information for each TLS connection. |
 
 `TLS_NAME` is only used when connecting with a secure TLS enabled server.
+
+### Passwords
+
+`--password` and `--tls-keyfile-password`, and their keys in a config file, take
+a password in any of these forms:
+
+| Form | The password is |
+|------|-----------------|
+| `env:VAR` | The value of the environment variable `VAR`. |
+| `env-b64:VAR` | The same, decoded from base64. |
+| `b64:BASE64` | `BASE64`, decoded. |
+| `file:PATH` | The contents of the file, without the line end at its end. For `--tls-keyfile-password`, its first line. |
+| `secrets:RESOURCE:KEY` or `secrets:KEY` | Fetched from the [Aerospike Secret Agent](https://aerospike.com/docs/tools/secret-agent). |
+| Anything else | As given. |
+
+Other users of the host can see what's on the command line, so there, use
+`env:`, `env-b64:`, `file:` or `secrets:`. A password that itself starts with one
+of these prefixes must be given as `b64:`, or typed at the prompt.
+
+What's found is used as it is: a secret whose value is `env:VAR` is that text. If
+a password can't be found, `asvalidation` exits with code 1 and names where it
+looked, never the password.
+
+These options say how to reach the Secret Agent:
+
+| Option | Default | Description|
+|--------|---------|------------|
+| `--sa-address=HOST[:PORT]` | 127.0.0.1 | Its host name or IP address. An IPv6 address with a port goes in brackets: `[::1]:3005`. |
+| `--sa-port=PORT` | 3005 | Its port, over one in `--sa-address`. |
+| `--sa-timeout=MS` | 1000 | How long to wait for it to connect, and then for each step, in milliseconds. |
+| `--sa-ca-file=PATH` | | The file with the CA certificate to check its certificate with, which must name the host in `--sa-address`. Connects with TLS; without it, the password crosses the network unencrypted. |
 
 ### Other options
 
@@ -255,7 +286,7 @@ log in with `--auth PKI`: the password modes hash the password outside OpenSSL.
 | Option | Default | Description|
 |--------|---------|------------|
 | --no-config-file | disabled | Do not read any config file. |
-| --instance NAME | - | Section with this instance is read. e.g. in case instance a is specified, sections cluster_a, asvalidation_a is read. |
+| --instance NAME | - | Section with this instance is read. e.g. in case instance a is specified, sections cluster_a, asvalidation_a, secret-agent_a is read. |
 | --config-file PATH | - | Read this file after default configuration file. |
 | --only-config-file PATH | - | Read only this configuration file. |
 
@@ -270,6 +301,7 @@ noted, each is named for its option and does the same:
 |---------|------|
 | `[cluster]` | `host`, `port`, `user`, `password`, `auth`, `services-alternate`, `tls-enable`, `tls-name`, `tls-cafile`, `tls-capath`, `tls-protocols`, `tls-cipher-suite`, `tls-keyfile`, `tls-keyfile-password`, `tls-certfile`, `tls-cert-blacklist`, `tls-crl-check`, `tls-crl-check-all` (for `--tls-crl-checkall`), `tls-log-session-info` |
 | `[asvalidation]` | `namespace`, `set`, `bin_list` (for `--bin-list`), `output-file`, `include-bin-data`, `max-records`, `records-per-second`, `parallel`, `node-list`, `prefer-racks` |
+| `[secret-agent]` | `sa-address`, `sa-port`, `sa-timeout`, `sa-ca-file` |
 | `[include]` | `file`, `directory` |
 
 The other options, among them `--recheck`, `--partition-list`, `--remove-files`
@@ -526,6 +558,7 @@ Now clone the source code of the Aerospike validation tools from GitHub.
 Then build the validation tools and generate the Doxygen documentation.
 
     cd aerospike-tools-validation
+    git submodule update --init
     make
     make docs
 
@@ -537,10 +570,10 @@ To run the unit tests (no server needed):
 
 To run the end-to-end tests (needs Docker, python3 and openssl), which start
 Aerospike 4.9.0, 5.7.0, 6.4.0, 7.2.0, 8.0.0, 8.1.2 and 8.2.1 containers for the
-depth and vector checks, and check TLS 1.2 and 1.3 connections on 8.2.1. 8.2.1
-runs from the Enterprise image, since no CE image of 8.2.1 is published yet, as
-a single node on its bundled evaluation feature key. The other servers run from
-the CE images.
+depth and vector checks, and check TLS 1.2 and 1.3 connections, and each source
+of passwords with a Secret Agent container, on 8.2.1. 8.2.1 runs from the
+Enterprise image, since no CE image of 8.2.1 is published yet, as a single node
+on its bundled evaluation feature key. The other servers run from the CE images.
 
     make e2e
 

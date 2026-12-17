@@ -1490,10 +1490,15 @@ usage(const char *name)
 	fprintf(stderr, " -U USER, --user=USER User name used to authenticate with cluster. Default: none\n");
 	fprintf(stderr, " -P, --password\n");
 	fprintf(stderr, "                      Password used to authenticate with cluster. Default: none\n");
-	fprintf(stderr, "                      It can be one of the following:\n");
-	fprintf(stderr, "                      1) Environment variable: 'env:<VAR>'\n");
-	fprintf(stderr, "                      2) File: 'file:<PATH>'\n");
-	fprintf(stderr, "                      3) String: 'PASSWORD', which other users can see\n");
+	fprintf(stderr, "                      It can be one of the following:\n"
+                    "                      1) Environment variable: 'env:<VAR>'\n"
+                    "                      2) The same, base64-encoded: 'env-b64:<VAR>'\n"
+                    "                      3) Base64-encoded value: 'b64:<BASE64>'\n"
+                    "                      4) File: 'file:<PATH>'\n"
+                    "                      5) Aerospike Secret Agent: 'secrets:[<RESOURCE>:]<KEY>'\n"
+                    "                      6) String: 'PASSWORD', which other users can see\n"
+                    "                      A password that starts with one of these prefixes must\n"
+                    "                      be given as 'b64:'.\n");
 	fprintf(stderr, "                      User will be prompted on command line if -P specified and no\n");
 	fprintf(stderr, "                      password is given.\n");
 	fprintf(stderr, " -A, --auth\n");
@@ -1525,8 +1530,13 @@ usage(const char *name)
 	fprintf(stderr, "                      Password to load protected tls-keyfile.\n"
                     "                      It can be one of the following:\n"
                     "                      1) Environment variable: 'env:<VAR>'\n"
-                    "                      2) File: 'file:<PATH>'\n"
-                    "                      3) String: 'PASSWORD'\n"
+                    "                      2) The same, base64-encoded: 'env-b64:<VAR>'\n"
+                    "                      3) Base64-encoded value: 'b64:<BASE64>'\n"
+                    "                      4) File: 'file:<PATH>', its first line\n"
+                    "                      5) Aerospike Secret Agent: 'secrets:[<RESOURCE>:]<KEY>'\n"
+                    "                      6) String: 'PASSWORD', which other users can see\n"
+                    "                      A password that starts with one of these prefixes must\n"
+                    "                      be given as 'b64:'.\n"
                     "                      Default: none\n"
                     "                      User will be prompted on command line if --tls-keyfile-password\n"
                     "                      specified and no password is given.\n");
@@ -1554,6 +1564,15 @@ usage(const char *name)
                     "                      --host.\n");
 	fprintf(stderr, " --tls-log-session-info\n");
 	fprintf(stderr, "                      Log TLS session information for each connection.\n");
+	fprintf(stderr, " --sa-address=HOST[:PORT]\n");
+	fprintf(stderr, "                      The Aerospike Secret Agent to get 'secrets:' passwords\n"
+                    "                      from. An IPv6 address with a port goes in brackets.\n"
+                    "                      Default: %s:%s\n", SA_DEFAULT_HOST, SA_DEFAULT_PORT);
+	fprintf(stderr, " --sa-port=PORT       Its port, over one in --sa-address.\n");
+	fprintf(stderr, " --sa-timeout=MS      How long to wait for it, in milliseconds. Default: %d\n",
+			SA_DEFAULT_TIMEOUT_MS);
+	fprintf(stderr, " --sa-ca-file=PATH    The CA certificate file to check its certificate with.\n"
+                    "                      Connects to it with TLS. Default: no TLS\n");
 
 
 	fprintf(stderr, "[asvalidation]\n");
@@ -1693,6 +1712,13 @@ main(int32_t argc, char **argv)
 		{ "tls-crl-checkall", no_argument, NULL, TLS_OPT_CRL_CHECK_ALL },
 		{ "tls-cert-blacklist", required_argument, NULL, TLS_OPT_CERT_BLACK_LIST },
 
+		// secret-agent section in config file
+		{ "sa-address", required_argument, NULL, SA_OPT_ADDRESS },
+		{ "sa-port", required_argument, NULL, SA_OPT_PORT },
+		{ "sa-timeout", required_argument, NULL, SA_OPT_TIMEOUT },
+		{ "sa-ca-file", required_argument, NULL, SA_OPT_CA_FILE },
+		{ "sa-cafile", required_argument, NULL, SA_OPT_CAFILE },
+
 		// asvalidation section in config file
 		{ "parallel", required_argument, NULL, 'w' },
 		{ "bin-list", required_argument, NULL, 'B' },
@@ -1723,6 +1749,9 @@ main(int32_t argc, char **argv)
 
 	int32_t res = EXIT_FAILURE;
 	char *node_host = NULL;
+	const char *sa_address = NULL;
+	const char *sa_port = NULL;
+	bool sa_ca_file_set = false;
 
 	log_init();
 	enable_client_log();
@@ -2009,6 +2038,40 @@ main(int32_t argc, char **argv)
 		case CONFIG_FILE_OPT_ONLY_CONFIG_FILE:
 			break;
 
+		case SA_OPT_ADDRESS:
+			sa_address = optarg;
+			break;
+
+		case SA_OPT_PORT:
+			sa_port = optarg;
+			break;
+
+		case SA_OPT_TIMEOUT:
+			if (! sa_config_set_timeout(&conf.sa, optarg)) {
+				err("Invalid --sa-timeout value %s; it must be %s", optarg,
+						sa_config_expected("sa-timeout"));
+				goto cleanup1;
+			}
+			break;
+
+		case SA_OPT_CAFILE:
+			err("Warning: --sa-cafile is deprecated. Use --sa-ca-file.");
+
+			// --sa-ca-file beats it, whichever comes first.
+			if (sa_ca_file_set) {
+				break;
+			}
+			// fall through
+		case SA_OPT_CA_FILE:
+			if (! sa_config_set_ca_file(&conf.sa, optarg)) {
+				err("Invalid --sa-ca-file value; it must be %s",
+						sa_config_expected("sa-ca-file"));
+				goto cleanup1;
+			}
+
+			sa_ca_file_set = sa_ca_file_set || opt == SA_OPT_CA_FILE;
+			break;
+
 		case CDT_FIX_OPT:
 			conf.cdt_fix = true;
 			break;
@@ -2071,6 +2134,15 @@ main(int32_t argc, char **argv)
 
 	if (optind < argc) {
 		err("Unexpected trailing argument %s", argv[optind]);
+		goto cleanup1;
+	}
+
+	const char *bad_sa = sa_config_set_address(&conf.sa, sa_address, sa_port);
+
+	if (bad_sa != NULL) {
+		err("Invalid --%s value %s; it must be %s", bad_sa,
+				strcmp(bad_sa, "sa-port") == 0 ? sa_port : sa_address,
+				sa_config_expected(bad_sa));
 		goto cleanup1;
 	}
 
@@ -2297,28 +2369,37 @@ main(int32_t argc, char **argv)
 	}
 
 	if (conf.user) {
-		if (strcmp(conf.password, DEFAULTPASSWORD) == 0) {
-			conf.password = getpass("Enter Password: ");
-		}
-		else if (! read_password(conf.password, "password", &conf.password)) {
+		char *password = strcmp(conf.password, DEFAULTPASSWORD) == 0 ?
+				password_ask("Enter Password: ", "password") :
+				password_find(conf.password, "password", AS_PASSWORD_SIZE - 1,
+						false, &conf.sa);
+
+		if (password == NULL) {
 			goto cleanup2;
 		}
 
-		if (! as_config_set_user(&as_conf, conf.user, conf.password)) {
+		bool set = as_config_set_user(&as_conf, conf.user, password);
+
+		cf_free(password);
+
+		if (! set) {
 			err("Invalid password for user name `%s`", conf.user);
 			goto cleanup2;
 		}
 	}
 
 	if (conf.tls.keyfile && conf.tls.keyfile_pw) {
-		if (strcmp(conf.tls.keyfile_pw, DEFAULTPASSWORD) == 0) {
-			conf.tls.keyfile_pw = getpass("Enter TLS-Keyfile Password: ");
-		}
+		char *password = strcmp(conf.tls.keyfile_pw, DEFAULTPASSWORD) == 0 ?
+				password_ask("Enter TLS-Keyfile Password: ", "TLS key password") :
+				password_find(conf.tls.keyfile_pw, "TLS key password",
+						TLS_KEY_PASSWORD_MAX, true, &conf.sa);
 
-		if (! read_password(conf.tls.keyfile_pw, "TLS key password",
-				&conf.tls.keyfile_pw)) {
+		if (password == NULL) {
 			goto cleanup2;
 		}
+
+		cf_free(conf.tls.keyfile_pw);
+		conf.tls.keyfile_pw = password;
 	}
 
 	memcpy(&as_conf.tls, &conf.tls, sizeof(as_config_tls));
@@ -2731,6 +2812,7 @@ cleanup2:
 
 cleanup1:
 	cf_free(node_host);
+	sa_config_destroy(&conf.sa);
 
 	if (conf.node_list != NULL) {
 		cf_free(conf.node_list);
@@ -2836,4 +2918,5 @@ config_default(backup_config *conf)
 	conf->fail_on_invalid_keys = false;
 
 	memset(&conf->tls, 0, sizeof(as_config_tls));
+	sa_config_init(&conf->sa);
 }
