@@ -36,8 +36,11 @@
 #define DUP_KEY_SORT_MIN 8
 
 // Lists and maps with a NaN inside can't be sorted. As keys, they are compared
-// pair by pair, this many times at most, so one map can't hold up the run.
+// pair by pair, this many times at most, and over this many bytes of keys at
+// most, so one map can't hold up the run: long keys that differ only at the
+// end take as long to compare as to read.
 #define DUP_KEY_MAX_PAIRS 1000000
+#define DUP_KEY_MAX_BYTES (64 * 1024 * 1024)
 
 typedef struct cdt_fix_s {
 	const uint8_t *contents;

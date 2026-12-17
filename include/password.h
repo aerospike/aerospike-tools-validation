@@ -38,6 +38,7 @@ typedef struct sa_config_s {
 	char *port;
 	int timeout_ms;
 	char *ca_file; // turns TLS on
+	char *skipped_file; // a config file that was skipped, which could set the above
 } sa_config;
 
 #define SA_DEFAULT_HOST "127.0.0.1"
@@ -68,6 +69,10 @@ bool sa_config_set_timeout(sa_config *sa, const char *timeout_ms);
 // Sets the CA file. Returns false if the path is empty.
 bool sa_config_set_ca_file(sa_config *sa, const char *path);
 
+// Notes a config file that was skipped. Its settings for the agent are unknown,
+// so password_find() then refuses to ask the agent. Only the first is kept.
+void sa_config_note_skipped(sa_config *sa, const char *path);
+
 // What a valid value of the option is, for an error message.
 const char *sa_config_expected(const char *option);
 
@@ -84,12 +89,15 @@ const char *sa_config_expected(const char *option);
 // longer than max_len is an error. 'what' names the password in errors, which
 // name where it comes from, never its value.
 //
-// Returns the password, which the caller frees with cf_free(), or NULL with the
-// error logged.
+// Returns the password, which the caller frees with password_free(), or NULL
+// with the error logged.
 char *password_find(const char *value, const char *what, size_t max_len,
 		bool first_line, const sa_config *sa);
 
 // Asks for a password on the terminal, and returns it as it's typed. The caller
-// frees it with cf_free(). Returns NULL, with the error logged, if there's no
-// terminal.
+// frees it with password_free(). Returns NULL, with the error logged, if there's
+// no terminal.
 char *password_ask(const char *prompt, const char *what);
+
+// Wipes a password from password_find() or password_ask(), and frees it.
+void password_free(char *pw);

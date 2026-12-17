@@ -219,6 +219,14 @@ that a script's config file is read: the [README](README.md#configuration-file-o
 lists the keys. Two aren't named like their option: `bin_list`, for
 `--bin-list`, and `tls-crl-check-all`, for `--tls-crl-checkall`.
 
+A file named with `--config-file` or `[include]`'s `file` that can't be read
+also stops the run; 2.4 went on without it. A link to a file in an `[include]`
+directory is now followed; 2.4 passed over it.
+
+`-o` refuses a path that's there and isn't a regular file, such as
+`/dev/stdout`: use `-o -` for standard output. With `-r`, 2.4 removed it, which
+as root could delete a device such as `/dev/null`.
+
 ## New findings, and new options
 
 * The full check also finds language-specific blobs: bins of particle types 7

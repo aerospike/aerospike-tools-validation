@@ -355,10 +355,11 @@ e2e-images:
 bench: all $(DIR_TEST_BIN)/bench_load
 	test/bench/run.sh $(BENCH_ARGS)
 
-$(BACKUP): $(BACKUP_OBJ) $(MODULE_OBJ) | $(DIR_BIN)
+$(BACKUP): $(BACKUP_OBJ) $(MODULE_OBJ) $(TOML) | $(DIR_BIN)
 	$(CC) $(LDFLAGS) -o $(BACKUP) $(BACKUP_OBJ) $(MODULE_OBJ) $(LIBRARIES)
 
-$(TOML):
+# Rebuilt when the parser changes, and asvalidation relinked with it.
+$(TOML): $(DIR_TOML)/toml.c $(DIR_TOML)/toml.h
 	$(MAKE) -C $(DIR_TOML)
 
 -include $(DEPS)

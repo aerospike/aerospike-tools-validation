@@ -317,6 +317,30 @@ not_started
 expect 1 'mutually exclusive' --no-config-file --only-config-file "$conf" \
 	"${base[@]}" -o "$out"
 
+# A config file that was named must be read. 2.4.0 went on without it.
+none=$work/none.conf
+expect 1 "Error in config file \[0:$none\]: Cannot read the file: No such file" \
+	--config-file "$none" "${base[@]}" -o "$out"
+not_started
+expect 1 "Error in config file \[0:$none\]: Cannot read the file" \
+	--only-config-file "$none" "${base[@]}" -o "$out"
+not_started
+write_conf "$conf" "[include]\nfile = \"$none\"\n"
+expect 1 "Error in config file \[1:$none\]: Cannot read the file" \
+	--only-config-file "$conf" "${base[@]}" -o "$out"
+not_started
+
+# A default file that's there but can't be read is passed over, as in aql.
+if [ "$(id -u)" != 0 ]; then
+	mkdir "$work/.aerospike"
+	write_conf "$work/.aerospike/astools.conf" '[asvalidation]\nnamespace = "x"\n'
+	chmod 000 "$work/.aerospike/astools.conf"
+	expect 1 "Warning: cannot read config file $work/.aerospike/astools.conf" \
+		"${base[@]}" -o "$out"
+	expect 1 "^validation of .* to $out" "${base[@]}" -o "$out"
+	rm -rf "$work/.aerospike"
+fi
+
 # Other errors in an include directory are still skipped.
 rm -r "$work/conf.d/sub"
 write_conf "$work/conf.d/bad.conf" '[asvalidation]\nno-such-key = 1\n'
@@ -460,6 +484,63 @@ done
 printf '[secret-agent]\nsa-host = "x"\n' >"$work/include/a.conf"
 expect 1 "Unknown parameter \`sa-host\`" "${sa[@]}"
 not_started
+
+# A file in an include directory that's skipped for another reason may hold the
+# agent's settings, so a secrets: password isn't fetched without them. Other
+# passwords still are.
+skipped="not asking the Secret Agent for the password secrets:r:k, because config file"
+printf '[secret-agent]\nsa-ca-file = "%s\n' "$work/ca.pem" >"$work/include/a.conf"
+expect 1 "$skipped $work/include/a.conf was skipped" "${sa[@]}"
+expect 1 "Skipped config file $work/include/a.conf" "${sa[@]}"
+expect 1 "Error while connecting" --only-config-file "$conf" "${base[@]}" -o "$out" \
+	-U u -P b64:c2VjcmV0
+rm "$work/include/a.conf"
+
+ln -s "$work/none.conf" "$work/include/broken.conf"
+expect 1 "$skipped $work/include/broken.conf was skipped" "${sa[@]}"
+rm "$work/include/broken.conf"
+
+if [ "$(id -u)" != 0 ]; then
+	printf '[secret-agent]\nsa-port = 1\n' >"$work/include/a.conf"
+	chmod 000 "$work/include/a.conf"
+	expect 1 "$skipped $work/include/a.conf was skipped" "${sa[@]}"
+	rm -f "$work/include/a.conf"
+fi
+
+# A link to a file is followed, as a Kubernetes ConfigMap mounts its files, but
+# not a link to a directory.
+mkdir -p "$work/linked/sub"
+printf '[secret-agent]\nsa-port = 2\n' >"$work/linked/a.conf"
+printf '[secret-agent]\nsa-port = 0\n' >"$work/linked/sub/bad.conf"
+ln -s "$work/linked/a.conf" "$work/include/a.conf"
+ln -s "$work/linked/sub" "$work/include/sub"
+expect 1 "$agent 127.0.0.1 port 2$" "${sa[@]}"
+rm -r "$work/include/a.conf" "$work/include/sub" "$work/linked"
+
+# Deep nesting overflowed the parser's stack.
+deep=$(printf '%*s' 100000 '' | tr ' ' '[')
+printf '[asvalidation]\nnamespace = %s\n' "$deep" >"$conf"
+expect 1 "Error in config file \[0:$conf\]: line 2: nested too deep" \
+	--only-config-file "$conf" "${base[@]}" -o "$out"
+not_started
+printf '[cluster]\nx = %s1%s\n' "$(printf '%*s' 100 '' | tr ' ' '[')" \
+	"$(printf '%*s' 100 '' | tr ' ' ']')" >"$conf"
+expect 1 "Unknown parameter \`x\`" --only-config-file "$conf" "${base[@]}" -o "$out"
+
+# A TLS name of megabytes in --node-list, from a config file, overflowed the
+# stack.
+long=$(printf '%*s' 9000000 '' | tr ' ' 'a')
+printf '[asvalidation]\nnode-list = "127.0.0.1:%s:1"\n' "$long" >"$conf"
+expect 1 "^validation of 127.0.0.1:aaaa" --only-config-file "$conf" -n test -o "$out"
+
+# -r removed whatever the output path was, such as a device when run as root.
+expect 1 "Output file /dev/null isn't a regular file" --no-config-file "${base[@]}" \
+	-r -o /dev/null
+not_started
+ln -s "$work/report.target" "$work/link.ndjson"
+expect 1 "Output file $work/link.ndjson isn't a regular file" \
+	--no-config-file "${base[@]}" -r -o "$work/link.ndjson"
+rm "$work/link.ndjson"
 
 # These config files hung the run.
 for text in "[cluster]\nhost = [\"a\",\n" "[cluster]\nhost = [" "[cluster]\nhost = {"; do

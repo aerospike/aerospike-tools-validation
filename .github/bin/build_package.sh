@@ -48,6 +48,8 @@ function assert_system_openssl() {
 	return $fail
 }
 
+CLIENT_HARDENING="-fstack-protector-strong -D_FORTIFY_SOURCE=2"
+
 function build_packages() {
 	if [ "${ENV_DISTRO:-}" = "" ]; then
 		echo "ENV_DISTRO is not set" >&2
@@ -57,7 +59,10 @@ function build_packages() {
 	cd "$GIT_DIR" || exit 1
 
 	export CLIENTREPO="$GIT_DIR/client"
-	make -C "$CLIENTREPO" -j"$(nproc)"
+	# The client parses all the server sends, so it gets the hardening that
+	# asvalidation's own code gets. Ubuntu's compiler adds it by default; EL's,
+	# Amazon Linux's and Debian's don't.
+	make -C "$CLIENTREPO" -j"$(nproc)" EXT_CFLAGS="$CLIENT_HARDENING"
 
 	# VERSION goes on the command line so the binary and the package names
 	# both use it; build/version would add a dev-branch suffix of its own.
@@ -83,10 +88,11 @@ function build_packages() {
 }
 
 # Fails unless the binary is position independent, resolves and write-protects
-# its relocations at startup, and has stack protection.
+# its relocations at startup, and has stack protection and FORTIFY_SOURCE
+# checks, in its own code and in the C client's.
 function assert_hardening() {
 	local bin="bin/asvalidation"
-	local header segments dynamic symbols fail=0
+	local header segments dynamic symbols client fail=0
 
 	header=$(readelf -hW "$bin")
 	segments=$(readelf -lW "$bin")
@@ -103,6 +109,22 @@ function assert_hardening() {
 	fi
 	if ! grep -q __stack_chk_fail <<<"$symbols"; then
 		echo "asvalidation has no stack protection" >&2
+		fail=1
+	fi
+	if ! grep -qE '__[a-z]+_chk' <<<"$(grep -v __stack_chk_fail <<<"$symbols")"; then
+		echo "asvalidation isn't built with FORTIFY_SOURCE" >&2
+		fail=1
+	fi
+
+	# The binary's symbols can't show which objects have the checks, so look at
+	# the client's library.
+	client=$(nm -u "$CLIENTREPO"/target/*/lib/libaerospike.a 2>/dev/null)
+	if ! grep -q __stack_chk_fail <<<"$client"; then
+		echo "the C client has no stack protection" >&2
+		fail=1
+	fi
+	if ! grep -qE '__[a-z]+_chk$' <<<"$(grep -v __stack_chk_fail <<<"$client")"; then
+		echo "the C client isn't built with FORTIFY_SOURCE" >&2
 		fail=1
 	fi
 	return $fail

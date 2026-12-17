@@ -86,7 +86,7 @@ A minimal set of options to run this tool.
 
 |config|definition|
 |------|---|
-|--cdt-fix-ordered-list-unique|Fix ordered lists that were not stored in order, remove their duplicate elements, and remove padding from lists. Only the list bin is written, with a generation check, and the record's TTL is kept.|
+|--cdt-fix-ordered-list-unique|Fix ordered lists that were not stored in order, remove their duplicate elements, and remove padding from lists. Only the list bin is written, with a generation check, and the record's TTL is kept. Like any generation check, it can't tell a record that was deleted and written again since it was read, at the same generation; in an AP namespace, durable deletes rule that out.|
 |--no-cdt-check-map-keys | Skip the check for map keys that Aerospike Database 7.1 and later refuse.|
 |--cdt-check-depth-only | Only check list/map nesting depth (and map keys, unless `--no-cdt-check-map-keys`), plus the vector checks. Records with vector findings go in the report, and the mode works with `--vector-fix` and `--fail-on-vector`. Faster; cannot be combined with `--cdt-fix-ordered-list-unique` or `--language-blob-fix`.|
 |--fail-on-cdt-depth | Exit with code 3 if any list or map is nested deeper than 64 levels.|
@@ -103,7 +103,7 @@ A minimal set of options to run this tool.
 |Reason|Description|Disposition|
 |------|---|---|
 |Has non-storage|The bin contains an infinite or wildcard element which is not allowed as storage.|This type of error is unfixable without your manual intervention.|
-|Has duplicate keys|A map bin has duplicate key entries. A map with over a thousand list or map keys that hold a NaN isn't checked in full, and a warning says so.|This type of error is unfixable without your manual intervention.|
+|Has duplicate keys|A map bin has duplicate key entries. A map whose list or map keys that hold a NaN are too many, or too long, to compare them all in a fraction of a second isn't checked in full, and a warning says so.|This type of error is unfixable without your manual intervention.|
 |Corrupted|The bytes can't be read as a list or map, for example because the header is cut short or claims more elements than the bytes can hold.|This type of error is unfixable without your manual intervention.|
 |Invalid Keys|A map in the bin, at any depth, has a key that Aerospike Database 7.1 and later refuse: anything but an integer, a string, or a blob of the generic blob type. Empty strings and empty generic blobs are accepted.|This type of error is unfixable without your manual intervention.|
 |Order|The bin has elements out of order.|In a list, can be fixed by reordering it with the --cdt-fix-ordered-list-unique option. Not fixable in a map. See server version requirements in Recommendations and Server Versions for When to Run asvalidation.|
@@ -201,7 +201,7 @@ Default number of partitions to scan: 0 to 4095: all partitions.
 
 | Option | Default | Description|
 |--------|---------|------------|
-| `-o PATH` or `--output-file PATH` | - | The file the findings report goes to. Only its owner can read it. `-` means `stdout`. **Mandatory.** See [Findings report](#findings-report). |
+| `-o PATH` or `--output-file PATH` | - | The file the findings report goes to. Only its owner can read it. `-` means `stdout`. A path that's there must be a regular file, not a link or a device. **Mandatory.** See [Findings report](#findings-report). |
 | `--include-bin-data` | disabled | Add each reported bin's stored bytes, as read before any fix, to the report, base64-encoded. |
 | `-r` or `--remove-files` | - | Remove an existing output file. By default, `asvalidation` refuses to overwrite one. |
 
@@ -306,7 +306,19 @@ noted, each is named for its option and does the same:
 
 The other options, among them `--recheck`, `--partition-list`, `--remove-files`
 and the check, fix and `--fail-on` options, are for the command line only. A key
-that isn't listed stops the run with exit code 1.
+that isn't listed stops the run with exit code 1, and so does a file named with
+`--config-file`, `--only-config-file` or `[include]`'s `file` that can't be
+read. A default file that's there but can't be read gets a warning.
+
+Files in an `[include]` `directory` are read in turn, and a link to a file is
+followed, but not a link to a directory. A file there with an error is skipped,
+unless its `[secret-agent]` section has the error, which stops the run. After a
+file was skipped, a `secrets:` password isn't fetched, because the agent's
+settings could have been in it.
+
+An instance section, such as `[secret-agent_dc2]` with `--instance dc2`,
+replaces its default section in the same file. So repeat `sa-ca-file` in it to
+keep TLS to the agent.
 
 ## Output
 

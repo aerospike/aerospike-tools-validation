@@ -397,7 +397,8 @@ safe_strdup(const char *string)
 	char *res = cf_strdup(string);
 
 	if (res == NULL) {
-		err_code("Error while duplicating string %s", string);
+		// Not the string itself, which can be a password.
+		err_code("Error while duplicating a string of %zu bytes", strlen(string));
 		exit(EXIT_FAILURE);
 	}
 

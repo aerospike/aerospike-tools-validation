@@ -60,6 +60,7 @@ parse_positive(const char *str, uint64_t max, uint64_t *val)
 	return better_atoi(str, val) && *val >= 1 && *val <= max;
 }
 
+// Copies len bytes and a NUL. Unlike safe_strdup(), it never logs the text.
 static char *
 copy_n(const char *str, size_t len)
 {
@@ -68,6 +69,26 @@ copy_n(const char *str, size_t len)
 	memcpy(copy, str, len);
 	copy[len] = 0;
 	return copy;
+}
+
+// Zeroes a buffer that held a password, in a way the compiler can't drop.
+static void
+wipe(void *buf, size_t size)
+{
+	volatile uint8_t *p = buf;
+
+	for (size_t i = 0; i < size; i++) {
+		p[i] = 0;
+	}
+}
+
+static void
+wipe_free(void *buf, size_t size)
+{
+	if (buf != NULL) {
+		wipe(buf, size);
+		cf_free(buf);
+	}
 }
 
 static bool
@@ -82,7 +103,7 @@ parse_port(const char *str, char **port)
 	char buf[8];
 
 	snprintf(buf, sizeof(buf), "%u", (uint32_t)n);
-	*port = safe_strdup(buf);
+	*port = copy_n(buf, strlen(buf));
 	return true;
 }
 
@@ -152,8 +173,8 @@ parse_address(const char *address, char **host, char **port)
 	return true;
 }
 
-// Reads at most max bytes of a file. Returns NULL, with the error logged, if it
-// can't be read.
+// Reads at most max bytes of a file into a buffer of max + 1 bytes. Returns
+// NULL, with the error logged, if it can't be read.
 static char *
 read_file(const char *path, const char *what, size_t max, size_t *len)
 {
@@ -170,7 +191,7 @@ read_file(const char *path, const char *what, size_t max, size_t *len)
 	if (ferror(fh)) {
 		err_code("error while reading %s file %s", what, path);
 		fclose(fh);
-		cf_free(buf);
+		wipe_free(buf, max + 1);
 		return NULL;
 	}
 
@@ -180,10 +201,11 @@ read_file(const char *path, const char *what, size_t max, size_t *len)
 	return buf;
 }
 
-// Checks a password that was found, 'len' bytes and a NUL, and takes it.
-// 'source' and 'name' say where it's from.
+// Checks a password that was found, the first 'len' bytes of a buffer of 'size'
+// bytes, and returns a copy of just those bytes. The buffer is wiped and freed
+// either way. 'source' and 'name' say where it's from.
 static char *
-checked(char *pw, size_t len, const char *what, size_t max_len,
+checked(char *pw, size_t len, size_t size, const char *what, size_t max_len,
 		const char *source, const char *name)
 {
 	const char *why = len == 0 ? "empty" :
@@ -197,10 +219,13 @@ checked(char *pw, size_t len, const char *what, size_t max_len,
 				max_len);
 	}
 	else {
-		return pw;
+		char *copy = copy_n(pw, len);
+
+		wipe_free(pw, size);
+		return copy;
 	}
 
-	cf_free(pw);
+	wipe_free(pw, size);
 	return NULL;
 }
 
@@ -252,7 +277,7 @@ from_file(const char *path, const char *what, size_t max_len, bool first_line)
 	}
 
 	pw[len] = 0;
-	return checked(pw, len, what, max_len, "file ", path);
+	return checked(pw, len, max_len + 4, what, max_len, "file ", path);
 }
 
 // 'source' and 'name' say where the base64 is from.
@@ -260,7 +285,18 @@ static char *
 from_b64(const char *b64, const char *what, size_t max_len, const char *source,
 		const char *name)
 {
-	char *clean = safe_malloc(strlen(b64) + 1);
+	size_t raw_len = strlen(b64);
+	size_t encoded_len = (max_len + 3) / 3 * 4;
+
+	// Anything longer than this, line ends included, decodes to more than
+	// max_len bytes, and a lot more could overflow the decoder's size.
+	if (raw_len > 2 * encoded_len + 64) {
+		err("the %s from %s%s is longer than %zu bytes", what, source, name,
+				max_len);
+		return NULL;
+	}
+
+	char *clean = safe_malloc(raw_len + 1);
 	uint32_t n = 0;
 
 	// base64 wraps its output in lines.
@@ -271,16 +307,17 @@ from_b64(const char *b64, const char *what, size_t max_len, const char *source,
 	}
 
 	uint32_t len = 0;
-	char *pw = safe_malloc(cf_b64_decoded_buf_size(n) + 1);
+	size_t size = cf_b64_decoded_buf_size(n) + 1;
+	char *pw = safe_malloc(size);
 
 	if (n != 0 && ! cf_b64_validate_and_decode(clean, n, (uint8_t *)pw, &len)) {
 		err("the %s from %s%s isn't valid base64", what, source, name);
-		cf_free(clean);
-		cf_free(pw);
+		wipe_free(clean, raw_len + 1);
+		wipe_free(pw, size);
 		return NULL;
 	}
 
-	cf_free(clean);
+	wipe_free(clean, raw_len + 1);
 
 	// "echo password | base64" encodes the line end too.
 	if (len != 0 && pw[len - 1] == '\n') {
@@ -288,7 +325,7 @@ from_b64(const char *b64, const char *what, size_t max_len, const char *source,
 	}
 
 	pw[len] = 0;
-	return checked(pw, len, what, max_len, source, name);
+	return checked(pw, len, size, what, max_len, source, name);
 }
 
 // The agent client's log. Its lines hold nothing of the password, but one can
@@ -316,6 +353,14 @@ static char *
 from_agent(const char *path, const char *what, size_t max_len,
 		const sa_config *sa)
 {
+	// Its settings may be in the file that was skipped, and without them the
+	// password could go to another agent, or without TLS.
+	if (sa->skipped_file != NULL) {
+		err("not asking the Secret Agent for the %s %s, because config file %s "
+				"was skipped", what, path, sa->skipped_file);
+		return NULL;
+	}
+
 	sa_cfg cfg;
 
 	sa_cfg_init(&cfg);
@@ -327,9 +372,17 @@ from_agent(const char *path, const char *what, size_t max_len,
 		size_t len;
 
 		cfg.tls.ca_string = read_file(sa->ca_file, "Secret Agent CA",
-				CA_FILE_MAX, &len);
+				CA_FILE_MAX + 1, &len);
 
 		if (cfg.tls.ca_string == NULL) {
+			return NULL;
+		}
+
+		// Its later certificates would be lost.
+		if (len > CA_FILE_MAX) {
+			err("the Secret Agent CA file %s is larger than %d bytes",
+					sa->ca_file, CA_FILE_MAX);
+			cf_free(cfg.tls.ca_string);
 			return NULL;
 		}
 
@@ -357,9 +410,12 @@ from_agent(const char *path, const char *what, size_t max_len,
 		return NULL;
 	}
 
-	// The client leaves room for a NUL.
-	secret[len] = 0;
-	return checked((char *)secret, len, what, max_len, "", path);
+	// The client allocated it, so it's freed here rather than by checked().
+	char *pw = copy_n((const char *)secret, len);
+
+	wipe(secret, len);
+	free(secret);
+	return checked(pw, len, len + 1, what, max_len, "", path);
 }
 
 
@@ -374,6 +430,7 @@ sa_config_init(sa_config *sa)
 	sa->port = safe_strdup(SA_DEFAULT_PORT);
 	sa->timeout_ms = SA_DEFAULT_TIMEOUT_MS;
 	sa->ca_file = NULL;
+	sa->skipped_file = NULL;
 }
 
 void
@@ -382,7 +439,16 @@ sa_config_destroy(sa_config *sa)
 	cf_free(sa->host);
 	cf_free(sa->port);
 	cf_free(sa->ca_file);
+	cf_free(sa->skipped_file);
 	memset(sa, 0, sizeof(*sa));
+}
+
+void
+sa_config_note_skipped(sa_config *sa, const char *path)
+{
+	if (sa->skipped_file == NULL) {
+		sa->skipped_file = copy_n(path, strlen(path));
+	}
 }
 
 const char *
@@ -506,10 +572,14 @@ password_find(const char *value, const char *what, size_t max_len,
 				return NULL;
 			}
 
-			return i == ENV_B64 ?
-					from_b64(var, what, max_len, "environment variable ", arg) :
-					checked(safe_strdup(var), strlen(var), what, max_len,
-							"environment variable ", arg);
+			if (i == ENV_B64) {
+				return from_b64(var, what, max_len, "environment variable ", arg);
+			}
+
+			size_t var_len = strlen(var);
+
+			return checked(copy_n(var, var_len), var_len, var_len + 1, what,
+					max_len, "environment variable ", arg);
 		}
 		case B64:
 			return from_b64(arg, what, max_len, "the b64: value", "");
@@ -525,7 +595,7 @@ password_find(const char *value, const char *what, size_t max_len,
 		return NULL;
 	}
 
-	return safe_strdup(value);
+	return copy_n(value, strlen(value));
 }
 
 char *
@@ -539,5 +609,17 @@ password_ask(const char *prompt, const char *what)
 		return NULL;
 	}
 
-	return safe_strdup(typed);
+	char *copy = copy_n(typed, strlen(typed));
+
+	// getpass() keeps it in a static buffer.
+	wipe((char *)typed, strlen(typed));
+	return copy;
+}
+
+void
+password_free(char *pw)
+{
+	if (pw != NULL) {
+		wipe_free(pw, strlen(pw) + 1);
+	}
 }

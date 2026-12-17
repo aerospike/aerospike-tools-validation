@@ -122,6 +122,23 @@ close_file(FILE **fd, void **fd_buf)
 /// @param file_path   The path of the output file to be created, or "-" for stdout.
 /// @param fd          The file descriptor of the created output file.
 /// @param fd_buf      The I/O buffer allocated for the file descriptor.
+// Whether the output file is missing or a regular file, which may be removed.
+// remove() would delete a device, such as /dev/null when run as root, an empty
+// directory, or a link, such as /dev/stdout.
+static bool
+output_path_ok(const char *file_path)
+{
+	struct stat st;
+
+	if (lstat(file_path, &st) == 0 && ! S_ISREG(st.st_mode)) {
+		err("Output file %s isn't a regular file. Give a file, or - for "
+				"standard output.", file_path);
+		return false;
+	}
+
+	return true;
+}
+
 ///
 /// @result            `true`, if successful.
 ///
@@ -141,6 +158,10 @@ open_file(const char *file_path, FILE **fd, void **fd_buf)
 	} else {
 		if (verbose) {
 			ver("Creating output file");
+		}
+
+		if (! output_path_ok(file_path)) {
+			return false;
 		}
 
 		int32_t res = remove(file_path);
@@ -713,6 +734,10 @@ clean_output_file(const char *file_path, bool clear)
 		return true;
 	}
 
+	if (! output_path_ok(file_path)) {
+		return false;
+	}
+
 	struct stat buf;
 
 	if (stat(file_path, &buf) < 0) {
@@ -1019,13 +1044,12 @@ parse_node_list(char *node_list, node_spec **node_specs, uint32_t *n_node_specs)
 		if (new_colon != NULL) {
 			node_str = node_str + length + 1;
 			length = (size_t)(new_colon - node_str);
-			char tls_name[length + 1];
-			memcpy(tls_name, node_str, length);
-			tls_name[length] = '\0';
 
-			(*node_specs)[i].tls_name_str =
-					safe_malloc(sizeof(char) * (length + 1));
-			memcpy((*node_specs)[i].tls_name_str, tls_name, length + 1);
+			// Straight to the heap: a copy on the stack overflowed it for a
+			// name of megabytes, from a config file.
+			(*node_specs)[i].tls_name_str = safe_malloc(length + 1);
+			memcpy((*node_specs)[i].tls_name_str, node_str, length);
+			(*node_specs)[i].tls_name_str[length] = '\0';
 
 			colon = new_colon;
 		}
@@ -1493,7 +1517,8 @@ usage(const char *name)
 	fprintf(stderr, "                      It can be one of the following:\n"
                     "                      1) Environment variable: 'env:<VAR>'\n"
                     "                      2) The same, base64-encoded: 'env-b64:<VAR>'\n"
-                    "                      3) Base64-encoded value: 'b64:<BASE64>'\n"
+                    "                      3) Base64-encoded value: 'b64:<BASE64>', which other users\n"
+                    "                         can see and decode\n"
                     "                      4) File: 'file:<PATH>'\n"
                     "                      5) Aerospike Secret Agent: 'secrets:[<RESOURCE>:]<KEY>'\n"
                     "                      6) String: 'PASSWORD', which other users can see\n"
@@ -1531,7 +1556,8 @@ usage(const char *name)
                     "                      It can be one of the following:\n"
                     "                      1) Environment variable: 'env:<VAR>'\n"
                     "                      2) The same, base64-encoded: 'env-b64:<VAR>'\n"
-                    "                      3) Base64-encoded value: 'b64:<BASE64>'\n"
+                    "                      3) Base64-encoded value: 'b64:<BASE64>', which other users\n"
+                    "                         can see and decode\n"
                     "                      4) File: 'file:<PATH>', its first line\n"
                     "                      5) Aerospike Secret Agent: 'secrets:[<RESOURCE>:]<KEY>'\n"
                     "                      6) String: 'PASSWORD', which other users can see\n"
@@ -2192,6 +2218,10 @@ main(int32_t argc, char **argv)
 		goto cleanup1;
 	}
 
+	if (strcmp(conf.output_file, "-") != 0 && ! output_path_ok(conf.output_file)) {
+		goto cleanup1;
+	}
+
 	if (conf.cdt_depth_only && conf.cdt_fix) {
 		err("Invalid options: --cdt-check-depth-only is mutually exclusive with "
 				"--cdt-fix-ordered-list-unique.");
@@ -2380,7 +2410,7 @@ main(int32_t argc, char **argv)
 
 		bool set = as_config_set_user(&as_conf, conf.user, password);
 
-		cf_free(password);
+		password_free(password);
 
 		if (! set) {
 			err("Invalid password for user name `%s`", conf.user);
