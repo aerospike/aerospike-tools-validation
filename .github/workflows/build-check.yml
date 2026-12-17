@@ -50,9 +50,11 @@ jobs:
       - name: Install bats
         env:
           BATS_VERSION: "1.11.0"
+          BATS_SHA256: "aeff09fdc8b0c88b3087c99de00cf549356d7a2f6a69e3fcec5e0e861d2f9063"
         run: |
           set -euo pipefail
           curl -fsSL --retry 3 "https://github.com/bats-core/bats-core/archive/refs/tags/v${BATS_VERSION}.tar.gz" -o /tmp/bats.tgz
+          echo "${BATS_SHA256}  /tmp/bats.tgz" | sha256sum -c -
           tar -xzf /tmp/bats.tgz -C /tmp
           sudo "/tmp/bats-core-${BATS_VERSION}/install.sh" /usr/local
           bats --version
@@ -250,9 +252,11 @@ jobs:
       - name: Install bats
         env:
           BATS_VERSION: "1.11.0"
+          BATS_SHA256: "aeff09fdc8b0c88b3087c99de00cf549356d7a2f6a69e3fcec5e0e861d2f9063"
         run: |
           set -euo pipefail
           curl -fsSL --retry 3 "https://github.com/bats-core/bats-core/archive/refs/tags/v${BATS_VERSION}.tar.gz" -o /tmp/bats.tgz
+          echo "${BATS_SHA256}  /tmp/bats.tgz" | sha256sum -c -
           tar -xzf /tmp/bats.tgz -C /tmp
           "/tmp/bats-core-${BATS_VERSION}/install.sh" /usr/local
 
@@ -285,7 +289,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: aerospike/aerospike-client-c
-          ref: ${{ env.C_CLIENT_VERSION }}
+          ref: ${{ env.C_CLIENT_SHA }}
           submodules: recursive
           path: client
 

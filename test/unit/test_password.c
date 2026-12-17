@@ -304,6 +304,16 @@ test_env(void)
 	check_fails("b64 of a NUL", "b64:eHl6enkAYQ==", NULL, "NUL byte");
 	check_fails("b64 of a line feed", "b64:Cg==", NULL, "is empty");
 	check_fails("b64 of nothing", "b64:", NULL, "b64: needs a base64 value");
+
+	// Far too long to be a password. A config file could hold 1.5 GB of it,
+	// which overflowed the decoder's size.
+	char *huge = malloc(100004);
+
+	memcpy(huge, "b64:", 4);
+	memset(huge + 4, 'A', 100000);
+	huge[100003] = 0;
+	check_fails("b64 too long", huge, NULL, "from the b64: value is longer than 63 bytes");
+	free(huge);
 }
 
 static void
@@ -454,6 +464,30 @@ test_agent(void)
 	expect(sa_config_set_ca_file(&sa, "/none/ca.pem"), "CA file", "refused");
 	check_fails("no CA file", "secrets:r:k", &sa,
 			"error while opening Secret Agent CA file /none/ca.pem");
+
+	// A bigger CA file would lose its later certificates.
+	char ca[64];
+	char *ca_data = calloc(1, 1024 * 1024 + 1);
+
+	snprintf(ca, sizeof(ca), "%s/ca.pem", g_dir);
+	memset(ca_data, 'x', 1024 * 1024);
+
+	FILE *f = fopen(ca, "w");
+
+	fwrite(ca_data, 1, 1024 * 1024 + 1, f);
+	fclose(f);
+	free(ca_data);
+	sa_config_set_ca_file(&sa, ca);
+	check_fails("CA file too big", "secrets:r:k", &sa, "is larger than 1048576 bytes");
+	unlink(ca);
+
+	// A config file that was skipped could have set the agent, so it isn't
+	// asked.
+	sa_config_note_skipped(&sa, "/etc/conf.d/a.conf");
+	sa_config_note_skipped(&sa, "/etc/conf.d/b.conf");
+	check_fails("a config file skipped", "secrets:r:k", &sa,
+			"not asking the Secret Agent for the password secrets:r:k, because "
+			"config file /etc/conf.d/a.conf was skipped");
 	sa_config_destroy(&sa);
 
 	check_fails("secret without a name", "secrets:", NULL,

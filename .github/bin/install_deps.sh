@@ -16,7 +16,7 @@ function build_libyaml_static() {
 	echo "${LIBYAML_SHA256}  yaml.tar.gz" | sha256sum -c -
 	tar -xzf yaml.tar.gz
 	cd "yaml-${LIBYAML_VERSION}"
-	./configure --prefix=/usr --libdir=/usr/lib64 --enable-static --disable-shared CFLAGS="-O2 -fPIC"
+	./configure --prefix=/usr --libdir=/usr/lib64 --enable-static --disable-shared CFLAGS="-O2 -fPIC -fstack-protector-strong -D_FORTIFY_SOURCE=2"
 	make -j"$(nproc)"
 	make install
 	popd

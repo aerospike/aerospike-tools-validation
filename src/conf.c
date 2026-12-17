@@ -19,6 +19,7 @@
 // Includes.
 //
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -69,7 +70,9 @@ static bool stop_run = false;
 static bool config_str(toml_table_t *curtab, const char *name, void *ptr);
 static bool config_int(toml_table_t *curtab, const char *name, int64_t min, int64_t max, int64_t *val);
 static bool config_bool(toml_table_t *curtab, const char *name, void *ptr);
-static bool config_parse_file(const char *fname, toml_table_t **tab, char errbuf[]);
+static bool config_parse_file(const char *fname, toml_table_t **tab, bool optional, char errbuf[]);
+static bool load_file(void *c, const char *instance, const char *fname, int level, bool optional);
+static void note_skipped(void *c, const char *path);
 
 
 static bool config_backup_cluster(toml_table_t *conftab, backup_config *c, const char *instance, char errbuf[]);
@@ -87,12 +90,19 @@ static bool config_secret_agent(toml_table_t *conftab, backup_config *c, const c
 bool
 config_from_file(void *c, const char *instance, const char *fname, int level)
 {
+	return load_file(c, instance, fname, level, false);
+}
+
+// 'optional' is for the default files, which needn't exist.
+static bool
+load_file(void *c, const char *instance, const char *fname, int level,
+		bool optional)
+{
 	bool status = true;
-	//fprintf(stderr, "Load file %d:%s\n", level, fname);
 	toml_table_t *conftab = NULL;
 
 	char errbuf[ERR_BUF_SIZE] = {""};
-	if (! config_parse_file((char*)fname, &conftab, errbuf)) {
+	if (! config_parse_file(fname, &conftab, optional, errbuf)) {
 		status = false;
 	}
 	else if (! conftab) {
@@ -131,7 +141,7 @@ bool
 config_from_files(void *c, const char *instance, const char *cmd_config_fname)
 {
 	// Load /etc/aerospike/astools.conf
-	if (! config_from_file(c, instance, "/etc/aerospike/astools.conf", 0)) {
+	if (! load_file(c, instance, "/etc/aerospike/astools.conf", 0, true)) {
 		return false;
 	}
 
@@ -148,7 +158,7 @@ config_from_files(void *c, const char *instance, const char *cmd_config_fname)
 			return false;
 		}
 
-		if (! config_from_file(c, instance, user_config_fname, 0)) {
+		if (! load_file(c, instance, user_config_fname, 0, true)) {
 			return false;
 		}
 	}
@@ -425,6 +435,8 @@ config_backup_cluster(toml_table_t *conftab, backup_config *c, const char *insta
 	return true;
 }
 
+// A file in the directory that can't be read is skipped, and noted, so that a
+// "secrets:" password isn't fetched without the agent settings it may hold.
 static bool
 config_from_dir(void *c, const char *instance, char *dirname, int level)
 {
@@ -432,7 +444,8 @@ config_from_dir(void *c, const char *instance, char *dirname, int level)
 	struct dirent *entry;
 
 	if ((dp = opendir(dirname)) == NULL) {
-		fprintf(stderr, "Failed to open directory %s\n", dirname);
+		fprintf(stderr, "Failed to open directory %s: %s\n", dirname,
+				strerror(errno));
 		return false;
 	}
 
@@ -449,36 +462,51 @@ config_from_dir(void *c, const char *instance, char *dirname, int level)
 		struct stat statbuf;
 
 		if (lstat(path, &statbuf) != 0) {
-			fprintf(stderr, "Failed to read %s\n", path);
+			fprintf(stderr, "Skipped config file %s: %s\n", path, strerror(errno));
+			note_skipped(c, path);
 			continue;
 		}
 
-		if (S_ISDIR(statbuf.st_mode)) {
-			if (! config_from_dir(c, instance, path, level)) {
-				if (stop_run) {
-					closedir(dp);
-					return false;
-				}
+		// As in aql and asadm, a link to a file is followed, but not a link to
+		// a directory, so a loop of links isn't walked. A Kubernetes ConfigMap
+		// mounts its files as links.
+		bool link = S_ISLNK(statbuf.st_mode);
 
-				// ignore file loading error inside include directory
-				fprintf(stderr, "Skipped .....\n");
+		if (link && stat(path, &statbuf) != 0) {
+			fprintf(stderr, "Skipped config file %s: %s\n", path, strerror(errno));
+			note_skipped(c, path);
+			continue;
+		}
+
+		bool loaded = true;
+
+		if (S_ISDIR(statbuf.st_mode) && ! link) {
+			loaded = config_from_dir(c, instance, path, level);
+		}
+		else if (S_ISREG(statbuf.st_mode)) {
+			loaded = load_file(c, instance, path, level, false);
+		}
+
+		if (! loaded) {
+			if (stop_run) {
+				closedir(dp);
+				return false;
 			}
 
-		} else if (S_ISREG(statbuf.st_mode)) {
-			if (! config_from_file(c, instance, path, level)) {
-				if (stop_run) {
-					closedir(dp);
-					return false;
-				}
-
-				// ignore file loading error inside include directory
-				fprintf(stderr, "Skipped .....\n");
-			}
+			// ignore file loading error inside include directory
+			fprintf(stderr, "Skipped config file %s\n", path);
+			note_skipped(c, path);
 		}
 	}
 
 	closedir(dp);
 	return true;
+}
+
+static void
+note_skipped(void *c, const char *path)
+{
+	sa_config_note_skipped(&((backup_config *)c)->sa, path);
 }
 
 static bool
@@ -505,7 +533,7 @@ config_include(toml_table_t *conftab, void *c, const char *instance, int level)
 			status = config_str(curtab, name, (void*)&fname);
 
 			if (status) {
-				if (! config_from_file(c, instance, fname, level + 1)) {
+				if (! load_file(c, instance, fname, level + 1, false)) {
 					free(fname);
 					return false;
 				}
@@ -538,13 +566,27 @@ config_include(toml_table_t *conftab, void *c, const char *instance, int level)
 }
 
 static bool
-config_parse_file(const char *fname, toml_table_t **tab, char errbuf[])
+config_parse_file(const char *fname, toml_table_t **tab, bool optional,
+		char errbuf[])
 {
 	FILE *fp = fopen(fname, "r");
 
 	if (! fp) {
-		// it ok if file is not found
-		return true;
+		if (optional && errno == ENOENT) {
+			return true;
+		}
+
+		// As in aql, a default file that's there but can't be read is passed
+		// over. One that was named must be read.
+		if (optional) {
+			fprintf(stderr, "Warning: cannot read config file %s: %s\n", fname,
+					strerror(errno));
+			return true;
+		}
+
+		snprintf(errbuf, ERR_BUF_SIZE, "Cannot read the file: %s.",
+				strerror(errno));
+		return false;
 	}
 
 	*tab = toml_parse_file(fp, errbuf, ERR_BUF_SIZE);

@@ -226,28 +226,39 @@ key_has_nan(const uint8_t *contents, uint32_t off, uint32_t end)
 }
 
 // Compares each of the n_nan keys in 'nan' with the ones after it and with the
-// n_lists keys in 'lists'. Stops after DUP_KEY_MAX_PAIRS comparisons, and sets
-// *unchecked.
+// n_lists keys in 'lists'. Stops after DUP_KEY_MAX_PAIRS comparisons or
+// DUP_KEY_MAX_BYTES bytes of keys, and sets *unchecked.
 static bool
 nan_keys_find_dup(const uint8_t *contents, uint32_t content_sz,
 		const uint32_t *nan, uint32_t n_nan, const uint32_t *lists,
 		uint32_t n_lists, bool *unchecked)
 {
 	uint32_t n_pairs = 0;
+	uint64_t n_bytes = 0;
 
 	for (uint32_t i = 0; i < n_nan; i++) {
 		for (uint64_t j = i + 1; j < (uint64_t)n_nan + n_lists; j++) {
-			if (n_pairs++ == DUP_KEY_MAX_PAIRS) {
+			if (n_pairs++ == DUP_KEY_MAX_PAIRS ||
+					n_bytes >= DUP_KEY_MAX_BYTES) {
 				*unchecked = true;
 				return false;
 			}
 
 			uint32_t other = j < n_nan ? nan[j] : lists[j - n_nan];
+			msgpack_in ma = { .buf = contents, .buf_sz = content_sz,
+					.offset = nan[i] };
+			msgpack_in mb = { .buf = contents, .buf_sz = content_sz,
+					.offset = other };
 
-			if (key_cmp(contents, content_sz, nan[i], other) ==
-					MSGPACK_CMP_EQUAL) {
+			// It moves past both keys, so the bytes it read are the
+			// offsets' change.
+			msgpack_cmp_type cmp = msgpack_cmp(&ma, &mb);
+
+			if (cmp == MSGPACK_CMP_EQUAL) {
 				return true;
 			}
+
+			n_bytes += (uint64_t)(ma.offset - nan[i]) + (mb.offset - other);
 		}
 	}
 

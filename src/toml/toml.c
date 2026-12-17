@@ -300,6 +300,9 @@ struct context_t {
     toml_table_t* root;
     toml_table_t* curtab;
 
+    /* how deep inline tables and arrays nest; each level recurses */
+    int depth;
+
     struct {
 	int     top;
 	char*   key[10];
@@ -768,7 +771,35 @@ static void parse_keyval(context_t* ctx, toml_table_t* tab);
 /* We are at '{ ... }'.
  * Parse the table.
  */
+/* asvalidation: deeper nesting overflowed the stack. */
+#define MAX_NESTING 100
+
+static void parse_table_body(context_t* ctx, toml_table_t* tab);
+static void parse_array_body(context_t* ctx, toml_array_t* arr);
+
 static void parse_table(context_t* ctx, toml_table_t* tab)
+{
+    if (++ctx->depth > MAX_NESTING) {
+	e_syntax_error(ctx, ctx->tok.lineno, "nested too deep");
+	return;		/* not reached */
+    }
+
+    parse_table_body(ctx, tab);
+    ctx->depth--;
+}
+
+static void parse_array(context_t* ctx, toml_array_t* arr)
+{
+    if (++ctx->depth > MAX_NESTING) {
+	e_syntax_error(ctx, ctx->tok.lineno, "nested too deep");
+	return;		/* not reached */
+    }
+
+    parse_array_body(ctx, arr);
+    ctx->depth--;
+}
+
+static void parse_table_body(context_t* ctx, toml_table_t* tab)
 {
     EAT_TOKEN(ctx, LBRACE);
 
@@ -818,7 +849,7 @@ static int valtype(const char* val)
 
 
 /* We are at '[...]' */
-static void parse_array(context_t* ctx, toml_array_t* arr)
+static void parse_array_body(context_t* ctx, toml_array_t* arr)
 {
     EAT_TOKEN(ctx, LBRACKET);
 

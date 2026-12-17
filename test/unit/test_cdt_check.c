@@ -712,22 +712,27 @@ tb_double(tbuf *tb, uint64_t bits)
 
 // Many keys of the types that used to be compared pair by pair. Sorted, they
 // take milliseconds. Lists with a NaN inside can't be sorted, so their check
-// stops at its limit and says so.
+// stops at its limit and says so. 200 long ones that differ only at the end
+// make far fewer pairs than DUP_KEY_MAX_PAIRS but far more bytes than
+// DUP_KEY_MAX_BYTES, so only the byte limit can stop them: without it, the
+// check would finish and say nothing, however fast the machine.
 static void
 test_many_keys(void)
 {
 	static const char *const names[] = {
-		"100000 double keys", "100000 list keys", "100000 [NaN, n] keys"
+		"100000 double keys", "100000 list keys", "100000 [NaN, n] keys",
+		"200 [NaN, 0 x 7250, n] keys"
 	};
-	enum { N = 100000 };
+	enum { N = 100000, N_LONG = 200, ZEROS = 7250 };
 
-	for (int kind = 0; kind < 3; kind++) {
+	for (int kind = 0; kind < 4; kind++) {
 		tbuf tb = { 0 };
+		uint32_t n = kind == 3 ? N_LONG : N;
 
 		tb_u8(&tb, 0xdf);
-		tb_be(&tb, N, 4);
+		tb_be(&tb, n, 4);
 
-		for (uint32_t i = 0; i < N; i++) {
+		for (uint32_t i = 0; i < n; i++) {
 			if (kind == 0) {
 				tb_double(&tb, 0x4010000000000000ULL + i);
 			}
@@ -736,9 +741,21 @@ test_many_keys(void)
 				tb_u8(&tb, 0xce);
 				tb_be(&tb, i, 4);
 			}
-			else {
+			else if (kind == 2) {
 				tb_u8(&tb, 0x92);
 				tb_double(&tb, NAN_BITS);
+				tb_u8(&tb, 0xce);
+				tb_be(&tb, i, 4);
+			}
+			else {
+				tb_u8(&tb, 0xdc);
+				tb_be(&tb, ZEROS + 2, 2);
+				tb_double(&tb, NAN_BITS);
+
+				for (uint32_t z = 0; z < ZEROS; z++) {
+					tb_u8(&tb, 0x00);
+				}
+
 				tb_u8(&tb, 0xce);
 				tb_be(&tb, i, 4);
 			}
@@ -759,7 +776,7 @@ test_many_keys(void)
 		g_checks++;
 
 		if (secs > 5.0 || bc.cdt_map.cannot_fix != 0 ||
-				bc.cdt_dup_unchecked != (kind == 2 ? 1 : 0)) {
+				bc.cdt_dup_unchecked != (kind >= 2 ? 1 : 0)) {
 			g_failures++;
 			fprintf(stderr, "FAIL %s: %.2f s, cannot_fix %lu, unchecked %lu\n",
 					names[kind], secs, (unsigned long)bc.cdt_map.cannot_fix,
