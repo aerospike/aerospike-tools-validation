@@ -1422,7 +1422,8 @@ usage(const char *name)
 	fprintf(stderr, "                      plus the vector checks, skipping the order,\n");
 	fprintf(stderr, "                      duplicate key and padding checks. Records with\n");
 	fprintf(stderr, "                      vector findings go in the report. Cannot be\n");
-	fprintf(stderr, "                      used with --cdt-fix-ordered-list-unique.\n");
+	fprintf(stderr, "                      used with --cdt-fix-ordered-list-unique or\n");
+	fprintf(stderr, "                      --language-blob-fix.\n");
 	fprintf(stderr, " --fail-on-cdt-depth\n");
 	fprintf(stderr, "                      Exit with code %d if any list/map is nested\n",
 			EXIT_CDT_DEPTH);
@@ -1447,8 +1448,9 @@ usage(const char *name)
 	fprintf(stderr, " --vector-check-only\n");
 	fprintf(stderr, "                      Only run the vector checks and the depth check\n");
 	fprintf(stderr, "                      that shares their walk. Cannot be used with\n");
-	fprintf(stderr, "                      --cdt-check-depth-only or\n");
-	fprintf(stderr, "                      --cdt-fix-ordered-list-unique.\n");
+	fprintf(stderr, "                      --cdt-check-depth-only,\n");
+	fprintf(stderr, "                      --cdt-fix-ordered-list-unique or\n");
+	fprintf(stderr, "                      --language-blob-fix.\n");
 	fprintf(stderr, " --fail-on-vector\n");
 	fprintf(stderr, "                      Exit with code %d if any bin is a malformed vector\n",
 			EXIT_VECTOR);
@@ -1581,7 +1583,8 @@ usage(const char *name)
 	fprintf(stderr, "                      every node at once, so each node serves this many\n");
 	fprintf(stderr, "                      scans. Default: 1. --records-per-second is divided\n");
 	fprintf(stderr, "                      among them. Clusters of more than 32 nodes run\n");
-	fprintf(stderr, "                      fewer at once, with a warning.\n");
+	fprintf(stderr, "                      fewer at once, with a warning. With --recheck, the\n");
+	fprintf(stderr, "                      number of batches read at once.\n");
 	fprintf(stderr, "  --prefer-racks <rack id 1>[,<rack id 2>[,...]]\n");
 	fprintf(stderr, "                      Read each partition from a node on these racks,\n");
 	fprintf(stderr, "                      in this order of preference, when one holds it.\n");

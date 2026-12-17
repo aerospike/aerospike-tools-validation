@@ -6,9 +6,14 @@ Each record with a finding gets a line in the findings report (`-o`, required):
 which bins have findings, what each finding is, and in a fix run, what the fix
 did. Records without findings are left out.
 
-It also finds list and map bins nested deeper than Aerospike Database 8.2
-accepts (64 levels), and data that Aerospike Database 8.2.1 refuses as a
-vector, so they can be dealt with before an upgrade.
+It also finds map keys that Aerospike Database 7.1 and later refuse, list and
+map bins nested deeper than 8.2 accepts (64 levels), and data that 8.2.1
+refuses as a vector, so they can be dealt with before an upgrade, and blobs
+that old clients serialized from language objects.
+
+It supports Aerospike Database 5.7 and later. Version 3.0.0 is tested against
+5.7.0, 6.4.0, 7.2.0, 8.0.0, 8.1.2 and 8.2.1. It also works with 4.9, which is
+tested but not supported; there, `-s` takes a single set.
 
 By default, no fixes are applied and the fix counts should report zero in
 the summary printout.  Aerospike recommends first running the validation tool without the fix
@@ -21,6 +26,17 @@ modified record bins with **Ordered List** CDTs under a pre-4.6 server
 release.  There exist edge cases in this scenario that could result in
 some CDTs becoming corrupted: the validation tool is designed to
 detect &mdash;and if possible correct&mdash; those bins.
+
+### Before upgrading to Aerospike Database 7.1
+
+Server 7.1 and later refuse a map key that isn't an integer, a string, or a blob
+of the generic blob type. Earlier servers stored such keys. To find them, and
+exit with code 5 if there are any:
+
+    asvalidation -n NAMESPACE -o keys.ndjson --cdt-check-depth-only --fail-on-invalid-keys
+
+No fix option changes a map key, so these need a change in the application.
+[UPGRADING.md](UPGRADING.md#aerospike-database-71) lists the keys refused.
 
 ### Before upgrading to Aerospike Database 8.2 or 8.2.1
 
@@ -70,8 +86,8 @@ A minimal set of options to run this tool.
 
 |config|definition|
 |------|---|
-|--cdt-fix-ordered-list-unique|Fix ordered lists that were not stored in order and also remove duplicate elements. Only the list bin is written, with a generation check, and the record's TTL is kept.|
-|--no-cdt-check-map-keys | Do not check cdt map keys.|
+|--cdt-fix-ordered-list-unique|Fix ordered lists that were not stored in order, remove their duplicate elements, and remove padding from lists. Only the list bin is written, with a generation check, and the record's TTL is kept.|
+|--no-cdt-check-map-keys | Skip the check for map keys that Aerospike Database 7.1 and later refuse.|
 |--cdt-check-depth-only | Only check list/map nesting depth (and map keys, unless `--no-cdt-check-map-keys`), plus the vector checks. Records with vector findings go in the report, and the mode works with `--vector-fix` and `--fail-on-vector`. Faster; cannot be combined with `--cdt-fix-ordered-list-unique` or `--language-blob-fix`.|
 |--fail-on-cdt-depth | Exit with code 3 if any list or map is nested deeper than 64 levels.|
 |--vector-fix | Rewrite what server 8.2.1 refuses as a vector: a malformed type-16 bin as a blob with the same bytes, and bytes with subtype 16 in a list or map as subtype 4 (blob). Only those bins are written, with a generation check. Valid vector bins are left alone. Vector bytes in a map key or an ordered list are not changed and count as fix failed.|
@@ -88,10 +104,10 @@ A minimal set of options to run this tool.
 |------|---|---|
 |Has non-storage|The bin contains an infinite or wildcard element which is not allowed as storage.|This type of error is unfixable without your manual intervention.|
 |Has duplicate keys|A map bin has duplicate key entries. A map with over a thousand list or map keys that hold a NaN isn't checked in full, and a warning says so.|This type of error is unfixable without your manual intervention.|
-|Corrupted|A problem not attributable to any of the other categories of errors.|This type of error is unfixable without your manual intervention.|
-|Invalid Keys|The bin has a map with at least one invalid key.|This type of error is unfixable without your manual intervention.|
-|Order|The bin has elements out of order.|Can be fixed by reordering the list with the --cdt-fix-ordered-list-unique option. See server version requirements in Recommendations and Server Versions for When to Run asvalidation.|
-|Padding|The bin has garbage bytes after the valid list or map.|Can be fixed by truncating the extra bytes. See server version requirements in Recommendations and Server Versions for When to Run asvalidation.|
+|Corrupted|The bytes can't be read as a list or map, for example because the header is cut short or claims more elements than the bytes can hold.|This type of error is unfixable without your manual intervention.|
+|Invalid Keys|A map in the bin, at any depth, has a key that Aerospike Database 7.1 and later refuse: anything but an integer, a string, or a blob of the generic blob type. Empty strings and empty generic blobs are accepted.|This type of error is unfixable without your manual intervention.|
+|Order|The bin has elements out of order.|In a list, can be fixed by reordering it with the --cdt-fix-ordered-list-unique option. Not fixable in a map. See server version requirements in Recommendations and Server Versions for When to Run asvalidation.|
+|Padding|The bin has garbage bytes after the valid list or map.|In a list, can be fixed by truncating the extra bytes with the --cdt-fix-ordered-list-unique option. Not fixable in a map. See server version requirements in Recommendations and Server Versions for When to Run asvalidation.|
 |Rejected by server 8.2+|A list or map that holds elements or flags is nested deeper than 64 levels. An empty ordered list or map holds its order flags, so it counts here.|Not fixable by this tool. Reduce the nesting in the application before upgrading. The list fix skips records with such bins, but `--vector-fix` still rewrites their other vector findings.|
 |Only via empty lists/maps|Only empty lists or maps without flags are nested deeper than 64 levels. Server 8.2.0 accepts the record, but server 8.2.1+ rejects it and C client 7.6+ and UDFs cannot read it.|Not fixable by this tool. Reduce the nesting in the application.|
 |Malformed vector|A bin of particle type 16 fails one of server 8.2.1's vector rules, counted under the first it fails: Short, Version, Element type, No dimensions, Too many dimensions, Size or Non-finite.|Can be fixed with `--vector-fix`, which rewrites the bin as a blob with the same bytes.|
@@ -100,12 +116,13 @@ A minimal set of options to run this tool.
 |List/Map bins with language blobs|A list element, map value or map key is bytes with type byte 7 to 12, found before the walk reaches a part nested deeper than 64 levels. A language blob map key is also an Invalid Keys finding. The full check only.|Can be fixed with `--language-blob-fix`, which changes the type byte to 4 (blob), except in a map key or inside an ordered list.|
 
 ## asvalidation Modes
-asvalidation can be run in the following modes. Records without CDTs or detected errors are ignored. Records with detected errors are saved unless otherwise specified. By default, no fixes are applied.
+asvalidation can be run in the following modes. Records without findings are left out of the report. By default, no fixes are applied.
 
 * "Validation" mode discovers problems and produces a report.
 * "Fix" mode, triggered by the --cdt-fix-ordered-list-unique option, attempts to correct discovered problems where possible.
 * Vector fix mode, triggered by the --vector-fix option, rewrites what server 8.2.1 refuses as a vector. It can be combined with either mode above. In fix mode, the list fix of a record that holds vector findings waits for the vector fix, then runs on the fixed values. While vector findings are left, with or without --vector-fix, only an order fix of a list that holds no vector bytes itself still runs, since it writes that bin alone. The other list fixes of such a record are skipped. After a vector fix write fails for another reason, such as the record changing since it was read, every list fix of the record is skipped.
 * Language blob fix mode, triggered by the --language-blob-fix option, rewrites language-specific blobs as blobs. It can be combined with the modes above, and with --vector-fix it writes both kinds of fix to a record at once. Language blobs left in a record don't hold back its list fixes.
+
 You should probably run asvalidation first in validation mode to see the kinds of errors it discovers before running it in fix mode to fix them.
 
 ## Options
@@ -173,8 +190,8 @@ Default number of partitions to scan: 0 to 4095: all partitions.
 | `-p PORT` or `--port PORT`                                         | 3000             | Port to connect to.                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `-U USER` or `--user USER`                                         | -                | User name with read permission. **Mandatory if the server has security enabled.**                                                                                                                                                                                                                                                                                                                                                    |
 | `-P PASSWORD` or `--password`                                      | -                | Password to authenticate the given user. The first form takes the password from an environment variable with `env:VAR`, from the first line of a file with `file:PATH`, or as given. Other users of the host can see one given on the command line. The second form prompts for the password.                                                                                                                                                                                                                                                                                           |
-| `-A` or `--auth`                                                   | INTERNAL         | Set authentication mode when user and password are defined. Modes are (INTERNAL, EXTERNAL, EXTERNAL_INSECURE, PKI) and the default is INTERNAL. This mode must be set EXTERNAL when using LDAP.                                                                                                                                                                                                                                      |
-| `-w N` or `--parallel N`                                           | 1, or 10 with `-l` | How many scans run at once. Without `-l`, the namespace's partitions, or a single `-X` range, are split into `N` ranges, and each range is scanned from every node at once, so each node serves `N` scans. With several `-X` filters, each filter is one scan. With `-l`, the number of listed nodes scanned at once. `--records-per-second` is divided among the scans, so no server returns more than it. The client's thread pool runs every scan on up to 32 nodes at once; on a larger cluster fewer scans run at once, with a warning. |
+| `-A` or `--auth`                                                   | INTERNAL         | The authentication mode: INTERNAL, EXTERNAL (for LDAP), EXTERNAL_INSECURE or PKI. PKI logs in with the client certificate from `--tls-certfile` and `--tls-keyfile`, without `-U` and `-P`.                                                                                                                                                                                                                                      |
+| `-w N` or `--parallel N`                                           | 1, or 10 with `-l` | How many scans run at once, up to 100. Without `-l`, the namespace's partitions, or a single `-X` range, are split into `N` ranges, and each range is scanned from every node at once, so each node serves `N` scans. With several `-X` filters, each filter is one scan. With `-l`, the number of listed nodes scanned at once. `--records-per-second` is divided among the scans, so no server returns more than it. The client's thread pool runs every scan on up to 32 nodes at once; on a larger cluster fewer scans run at once, with a warning. With `--recheck`, the number of batches read at once. |
 | `-l HOST1:[TLSNAME1:]PORT1,...` or `--node-list HOST1:[TLSNAME1:]PORT1,...` | -       | Validate the given cluster nodes only, instead of `-h` and `-p`, which it can't be combined with. Mutually exclusive with [`--partition-list`](#partition-list). |
 | `--tls-enable`                                                     | disabled         | Indicates a TLS connection should be used. |
 | `-S` or `--services-alternate`                                     | false            | Connect to each node's [`alternate-access-address`](https://aerospike.com/docs/server/reference/configuration?context=all&version=7#network__alternate-access-address). Every node must have one, or asvalidation exits with code 1. |
@@ -196,9 +213,17 @@ code 1. Write the output to one file with `-o`. To limit the load, use
 `--records-per-second`, which caps the records each server returns, or a lower
 `--parallel`. `-C`/`--compact` and the `compact` key were removed too: the
 report holds bin values only with `--include-bin-data`, which base64-encodes
-them. So were `-m`/`--machine` and the `machine` key: redirect standard error to read the status and summary as JSON lines.
+them. So were `-m`/`--machine` and the `machine` key: redirect standard error
+to read the status and summary as JSON lines.
 
 ### TLS options
+
+`--tls-enable` needs `--tls-cafile` or `--tls-capath`: without either, no server
+certificate is trusted and the connection fails.
+
+TLS uses the operating system's OpenSSL, so its security updates, its settings
+in `openssl.cnf` and its FIPS mode apply. With the host's OpenSSL in FIPS mode,
+log in with `--auth PKI`: the password modes hash the password outside OpenSSL.
 
 | Option | Default | Description|
 |--------|---------|------------|
@@ -237,6 +262,19 @@ them. So were `-m`/`--machine` and the `machine` key: redirect standard error to
 Default configuration files are read from the following files in the given order:
 * /etc/aerospike/astools.conf
 * ~/.aerospike/astools.conf
+
+Options on the command line override them. These keys are read; except where
+noted, each is named for its option and does the same:
+
+| Section | Keys |
+|---------|------|
+| `[cluster]` | `host`, `port`, `user`, `password`, `auth`, `services-alternate`, `tls-enable`, `tls-name`, `tls-cafile`, `tls-capath`, `tls-protocols`, `tls-cipher-suite`, `tls-keyfile`, `tls-keyfile-password`, `tls-certfile`, `tls-cert-blacklist`, `tls-crl-check`, `tls-crl-check-all` (for `--tls-crl-checkall`), `tls-log-session-info` |
+| `[asvalidation]` | `namespace`, `set`, `bin_list` (for `--bin-list`), `output-file`, `include-bin-data`, `max-records`, `records-per-second`, `parallel`, `node-list`, `prefer-racks` |
+| `[include]` | `file`, `directory` |
+
+The other options, among them `--recheck`, `--partition-list`, `--remove-files`
+and the check, fix and `--fail-on` options, are for the command line only. A key
+that isn't listed stops the run with exit code 1.
 
 ## Output
 
@@ -278,7 +316,7 @@ Language blob bins: Java 1, C# 0, Python 0, Ruby 0, PHP 0, Erlang 0
   records expected, the rate, and the time left. The records expected come from
   the servers' object counts: the namespace's, or the listed sets' with `-s`, the
   listed nodes' with `-l`, the share of the partitions with `-X`, and at most
-  `--max-records`.
+  `--max-records`. With `--recheck`, they are the records the report names.
 * Records with findings are the report's lines. The CDT counts are per bin,
   and the counts under a heading needn't add up: a list can be both out of
   order and padded. "Fix skipped" counts the bins whose list fix was skipped,
@@ -345,9 +383,9 @@ takes precedence over 4, and 4 over 5.
 Other corruption reasons:
 * Has non-storage -- The bin contains an infinite or wildcard element which are not allowed as storage (unfixable).
 * Has duplicate keys -- The map bin has duplicate key entries (unfixable).
-* Corrupted -- Unfixable corruption not covered by the above.
-* Order -- The bin has elements out of order. Can be fixed by reordering list or map.
-* Padding -- The bin has garbage bytes after the valid list or map. Can be fixed by truncating the extra bytes.
+* Corrupted -- The bytes can't be read as a list or map (unfixable).
+* Order -- The bin has elements out of order. Can be fixed in a list, not in a map.
+* Padding -- The bin has garbage bytes after the valid list or map. Can be fixed in a list, not in a map.
 
 ## Findings report
 
@@ -378,9 +416,21 @@ whenever the summary counts a fix result for it, so the report's results add up
 to the summary's Fixed, Fix failed and Fix skipped. That includes some findings
 with `fixable` false: vector bytes or a language blob in an ordered list or a
 map key, which the fix counts as failed, and a map's Order or Padding, when the
-vector fix rewrote the map or the list fix skipped it. A failed or skipped fix
-has a `reason`, such as "record changed since it was read" or "record has a bin
-nested too deep".
+vector fix rewrote the map or the list fix skipped it.
+
+A failed or skipped fix has a `reason`:
+
+| `fix` | `reason` |
+|-------|----------|
+| `failed` | `record changed since it was read` |
+| `failed` | `error <code>: <message>`, from the server or the client |
+| `failed` | `the bytes are a map key or in an ordered list, or the bin is nested too deep or corrupted` |
+| `failed` | `the bytes could not be retyped` |
+| `skipped` | `record has a bin nested too deep` |
+| `skipped` | `bin has an invalid map key` |
+| `skipped` | `bin is corrupted` |
+| `skipped` | `vector findings left in the record` |
+| `skipped` | `the record's vector or language blob fix failed` |
 
 | Label | Fixed by |
 |-------|----------|
