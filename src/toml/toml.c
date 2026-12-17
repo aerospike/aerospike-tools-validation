@@ -768,15 +768,15 @@ static toml_table_t* create_table_in_array(context_t* ctx,
 static void parse_keyval(context_t* ctx, toml_table_t* tab);
 
 
-/* We are at '{ ... }'.
- * Parse the table.
- */
-/* asvalidation: deeper nesting overflowed the stack. */
+/* asvalidation: bounds the recursion, so deep nesting can't overflow the stack. */
 #define MAX_NESTING 100
 
 static void parse_table_body(context_t* ctx, toml_table_t* tab);
 static void parse_array_body(context_t* ctx, toml_array_t* arr);
 
+/* We are at '{ ... }'.
+ * Parse the table.
+ */
 static void parse_table(context_t* ctx, toml_table_t* tab)
 {
     if (++ctx->depth > MAX_NESTING) {

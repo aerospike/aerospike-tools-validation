@@ -40,7 +40,7 @@ make_certs() {
 	chmod 644 "$certs"/*.key
 }
 
-# Writes test/e2e/aerospike.conf with a TLS service on port 4333:
+# Writes to file a copy of test/e2e/aerospike.conf with a TLS service on port 4333:
 # write_conf file protocols client-auth
 write_conf() {
 	local access=

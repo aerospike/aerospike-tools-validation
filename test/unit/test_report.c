@@ -310,7 +310,8 @@ test_float_keys(void)
 		const char *json;
 	} keys[] = {
 		{ 1.5, "1.5" }, { -0.25, "-0.25" }, { NAN, "null" },
-		{ INFINITY, "null" }, { -INFINITY, "null" }
+		{ INFINITY, "null" }, { -INFINITY, "null" },
+		{ 0.1, "0.10000000000000001" }
 	};
 
 	for (uint32_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {

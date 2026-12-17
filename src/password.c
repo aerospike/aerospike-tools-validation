@@ -60,7 +60,7 @@ parse_positive(const char *str, uint64_t max, uint64_t *val)
 	return better_atoi(str, val) && *val >= 1 && *val <= max;
 }
 
-// Copies len bytes and a NUL. Unlike safe_strdup(), it never logs the text.
+// Copies len bytes, which needn't end in a NUL, and adds one.
 static char *
 copy_n(const char *str, size_t len)
 {

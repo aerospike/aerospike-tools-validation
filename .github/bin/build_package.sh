@@ -111,7 +111,7 @@ function assert_hardening() {
 		echo "asvalidation has no stack protection" >&2
 		fail=1
 	fi
-	if ! grep -qE '__[a-z]+_chk' <<<"$(grep -v __stack_chk_fail <<<"$symbols")"; then
+	if ! grep -qE '__[a-z]+_chk@' <<<"$(grep -v __stack_chk_fail <<<"$symbols")"; then
 		echo "asvalidation isn't built with FORTIFY_SOURCE" >&2
 		fail=1
 	fi

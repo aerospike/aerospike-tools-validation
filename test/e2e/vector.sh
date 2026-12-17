@@ -214,7 +214,7 @@ fix_leg() {
 check_scan_abort() {
 	[ "$image" = "${images[0]%%,*}" ] || return 0
 
-	opts=(-r 800)
+	local opts=(-r 800)
 	load_data bulk >/dev/null || { fail "bulk load"; return; }
 	abort_checked=yes
 

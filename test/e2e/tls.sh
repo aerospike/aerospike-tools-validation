@@ -120,8 +120,12 @@ done
 
 expect_counts "validation without TLS" "$found" -h "$host"
 expect_counts "validation" "$found" "${tls[@]}" --parallel 4
-expect_counts "fix" "$n_records:$n_records:$n_records:0" "${tls[@]}" --vector-fix
+cp "$work/report.ndjson" "$work/check.ndjson"
+expect_counts "fix through a recheck" "$n_records:$n_records:$n_records:0" \
+	"${tls[@]}" --vector-fix --recheck "$work/check.ndjson"
 cp "$work/report.ndjson" "$work/fix.ndjson"
+[ "$(grep -c '"set":"vec-bulk"' "$work/fix.ndjson")" = "$n_records" ] ||
+	fail "fix through a recheck: the report lost the set"
 expect_counts "recheck of the fix report" "$n_records:0:0:0" "${tls[@]}" \
 	--recheck "$work/fix.ndjson"
 expect_counts "validation after the fix" "$n_records:0:0:0" "${tls[@]}"

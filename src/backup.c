@@ -352,6 +352,7 @@ recheck_batch(per_node_context *pnc, const backup_thread_args *args,
 	as_policy_batch_init(&policy);
 	// The list and map bins come as their stored bytes, as a scan's do.
 	policy.deserialize = false;
+	policy.concurrent = true;
 	policy.base.socket_timeout = conf->policy->base.socket_timeout;
 	policy.base.total_timeout = 0;
 
@@ -375,7 +376,8 @@ recheck_batch(per_node_context *pnc, const backup_thread_args *args,
 			return status;
 		}
 
-		for (uint32_t i = 0; i < k && ! atomic_load(&pnc->failed); i++) {
+		for (uint32_t i = 0; i < k && ! stop && ! atomic_load(&pnc->failed);
+				i++) {
 			as_batch_read_record *r = as_vector_get(&batch->list, i);
 			const recheck_rec *want = &recs[off + i];
 
@@ -1045,8 +1047,8 @@ parse_node_list(char *node_list, node_spec **node_specs, uint32_t *n_node_specs)
 			node_str = node_str + length + 1;
 			length = (size_t)(new_colon - node_str);
 
-			// Straight to the heap: a copy on the stack overflowed it for a
-			// name of megabytes, from a config file.
+			// On the heap: a TLS name from a config file can be megabytes
+			// long.
 			(*node_specs)[i].tls_name_str = safe_malloc(length + 1);
 			memcpy((*node_specs)[i].tls_name_str, node_str, length);
 			(*node_specs)[i].tls_name_str[length] = '\0';

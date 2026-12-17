@@ -250,10 +250,12 @@ check_partitions() {
 	done
 }
 
-# The server's scan and query jobs, as one count: 4.9 and 5.7 list scans apart.
+# The server's scan and query jobs, as one count: 4.9 lists scans with
+# scan-list, 5.7 with scan-show, and 6.0 on with query-show.
 n_scans() {
 	{ docker exec "$name" asinfo -v 'query-show' 2>/dev/null
-	  docker exec "$name" asinfo -v 'scan-show' 2>/dev/null; } |
+	  docker exec "$name" asinfo -v 'scan-show' 2>/dev/null
+	  docker exec "$name" asinfo -v 'scan-list' 2>/dev/null; } |
 		tr ';' '\n' | grep -c 'trid=' || true
 }
 
@@ -266,6 +268,7 @@ check_recheck() {
 	run bin/asvalidation -h "$host" -n test -o "$work/first.ndjson" -r \
 		2>"$work/log" || rc=$?
 	n=$(wc -l <"$work/first.ndjson" | tr -d ' ')
+	[ "$rc" = 0 ] && [ "$n" -gt 0 ] || fail "--recheck: the first scan exited $rc and reported $n records"
 	{ cat "$work/first.ndjson"
 	  head -1 "$work/first.ndjson"
 	  echo '{"version":1,"namespace":"test","set":"none","digest":"0000000000000000000000000000000000000000"}'
@@ -298,6 +301,16 @@ check_recheck() {
 			cmp -s - "$work/recheck.digests" ||
 			fail "--recheck from $src: not the same records"
 	done
+
+	# 1001 or more records at 500 a second take at least 2 seconds.
+	local start=$SECONDS secs
+	rc=0
+	run bin/asvalidation -h "$host" -n test --recheck "$work/recheck.in" \
+		-o "$work/recheck.ndjson" -r -L 500 --parallel 3 2>"$work/log" || rc=$?
+	secs=$((SECONDS - start))
+	echo "$1 --recheck -L 500 --parallel 3: exit $rc in ${secs}s"
+	[ "$rc" = 0 ] || fail "--recheck -L 500: exit code $rc"
+	[ "$secs" -ge 2 ] || fail "--recheck -L 500: took ${secs}s, so it read more than 500 records a second"
 }
 
 # check version: the full check and the depth-only mode.

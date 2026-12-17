@@ -301,7 +301,7 @@ noted, each is named for its option and does the same:
 |---------|------|
 | `[cluster]` | `host`, `port`, `user`, `password`, `auth`, `services-alternate`, `tls-enable`, `tls-name`, `tls-cafile`, `tls-capath`, `tls-protocols`, `tls-cipher-suite`, `tls-keyfile`, `tls-keyfile-password`, `tls-certfile`, `tls-cert-blacklist`, `tls-crl-check`, `tls-crl-check-all` (for `--tls-crl-checkall`), `tls-log-session-info` |
 | `[asvalidation]` | `namespace`, `set`, `bin_list` (for `--bin-list`), `output-file`, `include-bin-data`, `max-records`, `records-per-second`, `parallel`, `node-list`, `prefer-racks` |
-| `[secret-agent]` | `sa-address`, `sa-port`, `sa-timeout`, `sa-ca-file` |
+| `[secret-agent]` | `sa-address`, `sa-port`, `sa-timeout`, `sa-ca-file` (also spelled `sa-cafile`, as asbackup does; `sa-ca-file` wins) |
 | `[include]` | `file`, `directory` |
 
 The other options, among them `--recheck`, `--partition-list`, `--remove-files`
@@ -312,7 +312,8 @@ read. A default file that's there but can't be read gets a warning.
 
 Files in an `[include]` `directory` are read in turn, and a link to a file is
 followed, but not a link to a directory. A file there with an error is skipped,
-unless its `[secret-agent]` section has the error, which stops the run. After a
+unless the error is in its `[secret-agent]` section or is a key 3.0 removed,
+which stops the run; a file that can't be parsed is skipped. After a
 file was skipped, a `secrets:` password isn't fetched, because the agent's
 settings could have been in it.
 

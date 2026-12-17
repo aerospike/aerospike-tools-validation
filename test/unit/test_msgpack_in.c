@@ -223,7 +223,8 @@ test_length_wrap(void)
 	for (size_t t = 0; t < sizeof(types); t++) {
 		for (uint32_t low = 0xf8; low <= 0xff; low++) {
 			uint8_t bytes[6] = { types[t], 0xff, 0xff, 0xff, (uint8_t)low, 0x03 };
-			uint32_t sz = types[t] == 0xc9 ? 6 : 5;
+			// ext 32 at 2^32 - 1 has no type byte, where 1 + len wraps to 0.
+			uint32_t sz = types[t] == 0xc9 && low != 0xff ? 6 : 5;
 			uint8_t *buf = heap_copy(bytes, sz);
 			uint8_t *ok_buf = heap_copy(ok, sizeof(ok));
 			char name[48];

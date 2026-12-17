@@ -71,10 +71,10 @@ start_agent() {
 # Runs asvalidation as the user, and sets rc.
 validate() {
 	rc=0
-	run bin/asvalidation -h "$host" -n test -o "$work/report.ndjson" -r -U asval "$@" \
+	run bin/asvalidation -h "$host" -n test -o "$work/report.ndjson" -r -v -U asval "$@" \
 		>"$work/out" 2>"$work/log" || rc=$?
 
-	! grep -q xyzzy "$work/log" "$work/out" || fail "$*: logged a password"
+	! grep -qE 'xyzzy|eHl6enk' "$work/log" "$work/out" || fail "$*: logged a password"
 }
 
 # expect_login label options...
@@ -177,6 +177,10 @@ expect_login "config file, env-b64:" "${only[@]}"
 write_config '[cluster]' 'password = "secrets:asval:password"' \
 	'[secret-agent]' "sa-address = \"$agent_host\"" 'sa-port = 3005' 'sa-timeout = 3000'
 expect_login "config file, secrets:" "${only[@]}"
+write_config '[cluster]' "password = \"b64:$ASVAL_PASSWORD_B64\""
+expect_login "config file, b64:" "${only[@]}"
+write_config '[cluster]' "password = \"file:$work/password\""
+expect_login "config file, file:" "${only[@]}"
 
 echo "===== the Secret Agent over TLS"
 expect_login "--sa-ca-file" "${alone[@]}" -P secrets:asval:password "${sa_tls[@]}"

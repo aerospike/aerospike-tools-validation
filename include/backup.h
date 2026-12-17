@@ -171,7 +171,7 @@ typedef struct {
 
 	as_partition_filter filter; // partition ranges/digest to be backed up
 	bool use_partition_filter;
-	bool recheck;                       ///< Read recheck_v[batch_start] on by digest.
+	bool recheck;                       ///< Read batch_count records of recheck_v from batch_start.
 	uint32_t batch_start;
 	uint32_t batch_count;
 } backup_thread_args;

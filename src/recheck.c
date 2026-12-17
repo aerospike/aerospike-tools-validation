@@ -471,10 +471,11 @@ read_user_key(json_in *in, recheck_rec *r)
 
 		uint32_t dec_sz = cf_b64_decoded_buf_size((uint32_t)len);
 		uint8_t *dec = cf_malloc(dec_sz == 0 ? 1 : dec_sz);
-		uint32_t dec_len;
+		uint32_t dec_len = 0;
 
-		if (dec == NULL || ! cf_b64_validate_and_decode((char *)buf,
-				(uint32_t)len, dec, &dec_len)) {
+		// The report writes an empty key as "", which the decoder refuses.
+		if (dec == NULL || (len != 0 && ! cf_b64_validate_and_decode(
+				(char *)buf, (uint32_t)len, dec, &dec_len))) {
 			cf_free(buf);
 			cf_free(dec);
 			return false;
@@ -701,7 +702,7 @@ recheck_load(FILE *fp, const char *name, const char *ns, as_vector *recs)
 		as_vector_append(recs, &r);
 	}
 
-	if (ok && ferror(fp)) {
+	if (ok && (ferror(fp) || ! feof(fp))) {
 		err_code("Error while reading %s", name);
 		ok = false;
 	}

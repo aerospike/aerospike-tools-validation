@@ -452,7 +452,9 @@ test_agent(void)
 	agent_case("agent hangs", "secrets:r:k", AGENT_HANGS, NULL, 0, NULL,
 			"timed out");
 	clock_gettime(CLOCK_MONOTONIC, &t1);
-	expect(t1.tv_sec - t0.tv_sec < 3, "agent hangs", "--sa-timeout didn't apply");
+	// The agent client's own default timeout is 1000 ms.
+	expect((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000 < 900,
+			"agent hangs", "--sa-timeout didn't apply");
 
 	// Nothing listens on a port just closed.
 	agent_start(&a, &sa, AGENT_CLOSES, NULL, 0);
