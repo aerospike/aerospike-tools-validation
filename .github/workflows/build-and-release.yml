@@ -81,7 +81,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # The C client asvalidation links. Keep in step with .build.yml.
+  # The C client asvalidation links. Keep in step with the other workflows and
+  # the README's build steps.
   C_CLIENT_VERSION: "8.0.0"
   # The commit of that tag. It is what's built, since a tag can move.
   C_CLIENT_SHA: "dd87f5dc0c0708befc00b0417055243c4f41ddf2"
@@ -260,7 +261,7 @@ jobs:
           fetch-tags: true
 
       # After the main checkout, which cleans the workspace. client/ is in
-      # .gitignore, the same place .build.yml puts it.
+      # .gitignore.
       - name: Checkout C client
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -3,8 +3,9 @@
 #   make -C pkg rpm      rpmbuild, for EL and Amazon Linux
 #   make -C pkg osx-pkg  pkgbuild, for macOS: unsigned, for local development
 #                        only, and never released
-# dpkg-deb and rpmbuild rather than fpm: the internal build images that
-# .build.yml uses have them and have no fpm.
+# dpkg-deb and rpmbuild rather than fpm: rpmbuild adds the libraries the
+# binary loads, OpenSSL's among them, to the rpm's Requires, which fpm doesn't
+# by default.
 
 # Variables required for this Makefile
 PKG_DIR = $(shell dirname $(realpath $(firstword $(MAKEFILE_LIST))))
