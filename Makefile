@@ -42,9 +42,13 @@ CC := cc
 
 # src/flags.c is only preprocessed: no file is written to /tmp or run.
 DWARF := $(shell $(CC) -E -P src/flags.c)
+# Ubuntu's compiler sets _FORTIFY_SOURCE, to 3, at -O2 by itself, and a -D
+# would lower it to 2.
+FORTIFY := $(if $(findstring _FORTIFY_SOURCE,$(shell $(CC) -O2 -dM -E - \
+		</dev/null 2>/dev/null)),,-D_FORTIFY_SOURCE=2)
 CFLAGS := -std=gnu99 $(DWARF) -O2 -fno-common -fno-strict-aliasing \
 		-Wall -Wextra -Wconversion -Wsign-conversion -Wmissing-declarations \
-		-D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -D_FORTIFY_SOURCE=2 -DMARCH_$(ARCH)
+		-D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 $(FORTIFY) -DMARCH_$(ARCH)
 
 ifeq ($(OS), Linux)
   # Not every distro's compiler turns these on by itself. build_package.sh
@@ -127,7 +131,12 @@ BACKUP_INC := $(DIR_INC)/backup.h $(DIR_INC)/cdt_check.h $(DIR_INC)/cdt_walk.h $
 BACKUP_SRC := $(DIR_SRC)/backup.c $(DIR_SRC)/cdt_check.c $(DIR_SRC)/cdt_walk.c $(DIR_SRC)/conf.c $(DIR_SRC)/utils.c $(DIR_SRC)/msgpack_in.c $(DIR_SRC)/vector_check.c $(DIR_SRC)/vector_fix.c $(DIR_SRC)/record_check.c $(DIR_SRC)/report.c $(DIR_SRC)/scan_plan.c $(DIR_SRC)/summary.c $(DIR_SRC)/recheck.c $(DIR_SRC)/textbuf.c $(DIR_SRC)/password.c
 BACKUP_OBJ := $(call src_to_obj, $(BACKUP_SRC))
 # Built here rather than by their own Makefiles, so they get the same flags and
-# OpenSSL as the rest, and jansson needs no autotools.
+# OpenSSL as the rest, and jansson needs no autotools. jansson is pinned at
+# 52dfc3d, 2.13.1 and one change. NVD lists the disputed CVE-2020-36325
+# against json_loads() through 2.13.1, a read past the end of input that isn't
+# NUL-terminated, which the API forbids. It doesn't apply here: the Secret
+# Agent client NUL-terminates the agent's reply before it parses it
+# (sa_request_secret() and sa_parse_json() in sa_secrets.c).
 SA_SRC := $(addprefix $(DIR_SA)/main/, sa_b64.c sa_client.c sa_logging.c \
 		sa_secrets.c sa_socket.c sa_tls.c)
 JANSSON_SRC := $(addprefix $(DIR_JANSSON)/src/, dump.c error.c hashtable.c \

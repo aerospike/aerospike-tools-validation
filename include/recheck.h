@@ -55,16 +55,23 @@ typedef struct recheck_rec_s {
 	uint32_t gen; // the generation the report read
 	recheck_key_type key_type;
 	int64_t key_int;
-	double key_float;
 	uint8_t *key_buf; // a string (NUL-terminated) or bytes; owned
 	uint32_t key_sz;
+	uint32_t line; // the record's order in the report, for recheck_load()
 } recheck_rec;
 
 #define RECHECK_WHY_SZ 128
 
-// Keys per batch read, and so per job.
+// Records per job.
+#ifndef RECHECK_JOB
+#define RECHECK_JOB 1000
+#endif
+
+// Records per batch read. A read holds its records, with every bin, until
+// they're checked, so it's kept to a few, which still costs far less than a
+// scan.
 #ifndef RECHECK_BATCH
-#define RECHECK_BATCH 1000
+#define RECHECK_BATCH 100
 #endif
 
 // One job: 'n' records from 'recs', read in batches of at most RECHECK_BATCH.
@@ -116,7 +123,8 @@ bool recheck_load(FILE *fp, const char *name, const char *ns, as_vector *recs);
 void recheck_destroy(as_vector *recs);
 
 // Sets 'key' to the record's namespace, set and digest, and its user key when
-// the report had one, so a report line can repeat it.
+// the report had one, so a report line can repeat it. A float key, which
+// servers don't store, isn't repeated.
 void recheck_key(const recheck_rec *r, const char *ns, as_key *key);
 
 // Reads and checks a job's records. A record that can't be read is counted,

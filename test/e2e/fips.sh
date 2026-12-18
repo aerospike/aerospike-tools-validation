@@ -105,7 +105,7 @@ tls=(-h 127.0.0.1:asval-tls:4333 --tls-enable --tls-cafile=/certs/ca.pem
 	--tls-certfile=/certs/client.pem --tls-keyfile=/certs/client.key --auth PKI)
 
 pull_image "$image_81"
-pull_image "$image_821"
+pull_image "$image_ee"
 new_volume
 
 # 8.2.1 refuses to store the records with findings, so 8.1 loads them.
@@ -116,7 +116,7 @@ write_conf "$repo/$work/server.conf" TLSv1.2,+TLSv1.3 any
 printf 'security {\n}\n' >>"$repo/$work/server.conf"
 # With access control on, start_server's check needs a login.
 asinfo_args=(-U admin -P admin)
-start_server "$image_821" "$repo/$work/server.conf"
+start_server "$image_ee" "$repo/$work/server.conf"
 docker exec "$name" asadm -U admin -P admin --enable -e \
 	"manage acl create user asval-client password unused roles read-write" >"$work/user.log" 2>&1 ||
 	{ cat "$work/user.log"; exit 1; }

@@ -12,7 +12,7 @@ make_ca() {
 # Creates a certificate signed by the CA "ca": make_cert file name extensions
 make_cert() {
 	openssl req -newkey rsa:2048 -nodes -config "$certs/openssl.cnf" -subj "/CN=$2" \
-		-keyout "$certs/$1.key" -out "$certs/$1.csr"
+		-keyout "$certs/$1.key" -out "$certs/$1.csr" &&
 	openssl x509 -req -days 2 -in "$certs/$1.csr" -CA "$certs/ca.pem" \
 		-CAkey "$certs/ca.key" -CAcreateserial -extfile "$certs/openssl.cnf" \
 		-extensions "$3" -out "$certs/$1.pem"
@@ -31,13 +31,14 @@ make_certs() {
 		extendedKeyUsage = clientAuth
 	EOF
 
-	make_ca ca "asval e2e CA"
-	make_ca other-ca "asval e2e other CA"
-	make_cert server asval-node server
-	make_cert client asval-client client
-
+	# Callers run this on the left of ||, where set -e doesn't apply, so each
+	# step's failure is returned.
+	make_ca ca "asval e2e CA" &&
+	make_ca other-ca "asval e2e other CA" &&
+	make_cert server asval-node server &&
+	make_cert client asval-client client &&
 	# The server's user must be able to read its key.
-	chmod 644 "$certs"/*.key
+	chmod 644 "$certs"/*.key || return 1
 }
 
 # Writes to file a copy of test/e2e/aerospike.conf with a TLS service on port 4333:

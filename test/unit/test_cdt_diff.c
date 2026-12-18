@@ -563,8 +563,8 @@ test_strict(void)
 }
 
 // A key from small pools, so duplicates are common. Equal integers come in
-// different encodings; rare lists, maps and doubles (NaN too) take the
-// pairwise fallback.
+// different encodings. Rare lists, maps and doubles are sorted too, except
+// those with a NaN inside, which are compared pair by pair.
 static void
 put_dup_key(tbuf *tb, uint32_t pool)
 {
@@ -823,35 +823,6 @@ make_distinct_keys(key_spec *keys, uint32_t n)
 	return true;
 }
 
-// The keys of a map's contents, all of the types the sort accepts.
-static bool
-all_keys_sortable(const uint8_t *contents, uint32_t sz)
-{
-	msgpack_in mp = { .buf = contents, .buf_sz = sz };
-
-	while (mp.offset < sz) {
-		switch (msgpack_peek_type(&mp)) {
-		case MSGPACK_TYPE_NIL:
-		case MSGPACK_TYPE_FALSE:
-		case MSGPACK_TYPE_TRUE:
-		case MSGPACK_TYPE_NEGINT:
-		case MSGPACK_TYPE_INT:
-		case MSGPACK_TYPE_STRING:
-		case MSGPACK_TYPE_BYTES:
-		case MSGPACK_TYPE_GEOJSON:
-			break;
-		default:
-			return false;
-		}
-
-		if (msgpack_sz_rep(&mp, 2) == 0) {
-			return false;
-		}
-	}
-
-	return true;
-}
-
 static uint32_t
 test_dup_keys(void)
 {
@@ -916,8 +887,7 @@ test_dup_keys(void)
 
 		n_dup += ref ? 1 : 0;
 
-		if (reached && n >= DUP_KEY_SORT_MIN &&
-				all_keys_sortable(tb.buf + contents, tb.sz - contents)) {
+		if (reached && n >= DUP_KEY_SORT_MIN) {
 			n_sorted++;
 		}
 
@@ -939,9 +909,9 @@ test_dup_keys(void)
 	printf("test_cdt_diff: duplicate keys, %u cases (%u with duplicates, %u "
 			"sortable), %u mismatches\n", N_DUP_CASES, n_dup, n_sorted, failures);
 
-	// The other cases compare the pairwise check with its own copy, so a
-	// change to the generator must not leave too few maps the sort handles.
-	// test_cdt_check checks that the sort runs on them.
+	// Maps of fewer than DUP_KEY_SORT_MIN keys take the pairwise check, which
+	// the reference copies, so a change to the generator must not leave too
+	// few maps for the sort. test_cdt_check checks that the sort runs on them.
 	if (n_sorted < N_DUP_CASES / 3) {
 		fprintf(stderr, "FAIL only %u cases are sortable\n", n_sorted);
 		failures++;

@@ -101,14 +101,14 @@ client=(--tls-certfile="$certs/client.pem" --tls-keyfile="$certs/client.key")
 found=$n_records:$n_records:0:0
 
 pull_image "$image_81"
-pull_image "$image_821"
+pull_image "$image_ee"
 new_volume
 start_server "$image_81" "$repo/test/e2e/aerospike.conf"
 run bin/test/gen_vector bulk -h "$host" -n test -r "$n_records"
 
 echo "===== 8.2.1, TLS 1.3 only"
 write_conf "$repo/$work/tls13.conf" TLSv1.3 false
-start_server "$image_821" "$repo/$work/tls13.conf"
+start_server "$image_ee" "$repo/$work/tls13.conf"
 
 expect_session "default protocols" TLSv1.3 "" "${tls[@]}"
 
@@ -139,7 +139,7 @@ expect_refused "another CA" "certificate verify failed" \
 
 echo "===== 8.2.1, TLS 1.2 and 1.3, client certificate required"
 write_conf "$repo/$work/tls12-13.conf" TLSv1.2,+TLSv1.3 any
-start_server "$image_821" "$repo/$work/tls12-13.conf"
+start_server "$image_ee" "$repo/$work/tls12-13.conf"
 
 expect_session "default protocols" TLSv1.3 "" "${tls[@]}" "${client[@]}"
 expect_session "--tls-protocols=TLSv1.2" TLSv1.2 "" "${tls[@]}" "${client[@]}" \

@@ -86,7 +86,7 @@ A minimal set of options to run this tool.
 
 |config|definition|
 |------|---|
-|--cdt-fix-ordered-list-unique|Fix ordered lists that were not stored in order, remove their duplicate elements, and remove padding from lists. Only the list bin is written, with a generation check, and the record's TTL is kept. Like any generation check, it can't tell a record that was deleted and written again since it was read, at the same generation; in an AP namespace, durable deletes rule that out.|
+|--cdt-fix-ordered-list-unique|Fix ordered lists that were not stored in order, remove their duplicate elements, and remove padding from lists. Only the list bin is written, with a generation check, and the record's TTL is kept. Like any generation check, it can't tell a record that was deleted, expired or evicted, and written again since it was read, at the same generation. In an AP namespace, durable deletes rule that out for deletes only.|
 |--no-cdt-check-map-keys | Skip the check for map keys that Aerospike Database 7.1 and later refuse.|
 |--cdt-check-depth-only | Only check list/map nesting depth (and map keys, unless `--no-cdt-check-map-keys`), plus the vector checks. Records with vector findings go in the report, and the mode works with `--vector-fix` and `--fail-on-vector`. Faster; cannot be combined with `--cdt-fix-ordered-list-unique` or `--language-blob-fix`.|
 |--fail-on-cdt-depth | Exit with code 3 if any list or map is nested deeper than 64 levels.|
@@ -526,14 +526,15 @@ means every fix held. To pick which records to recheck, filter the report with
   that isn't stops the run with exit code 1 before anything is read. A record
   named twice is read once, and its first line's set, generation and user key
   are the ones used.
-* The records are read 1,000 at a time. `--parallel` sets how many batches are
-  read at once, and `--records-per-second` limits the records read.
+* Each job reads 1,000 records, 100 at a time, so a job holds at most 100
+  records at once. `--parallel` sets how many jobs run at once, and
+  `--records-per-second` limits the records read.
 * A record that can't be read, as when a node times out or the server refuses
   the read, doesn't hold back the others. Once they're checked, the run exits
   with code 1, and the log names the first such record's digest. The server
   refuses to read a record named with another set than its own. Servers before
   6.0 then refuse the whole batch it's in, from that node.
-* A report of more than 16,777,216 lines stops the run with exit code 1. Split
+* A report of more than 17,895,697 lines stops the run with exit code 1. Split
   it, for example with `split -l 10000000`, and recheck each part.
 * The report repeats each record's set and user key from the line it was named
   on, since a batch read doesn't return the user key.

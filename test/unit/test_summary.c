@@ -321,7 +321,7 @@ test_summary_text(void)
 	s.records_not_found = 0;
 	s.records_changed = 1;
 	text = summary_text(&s);
-	check_has("recheck line", text, "Rechecked 1 record from the report: 0 not "
+	check_has("recheck line", text, "1 record requested from the report: 0 not "
 			"found, 1 changed since it was written\nFound ", true);
 	free(text);
 }

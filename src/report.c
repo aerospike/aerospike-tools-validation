@@ -24,7 +24,6 @@
 
 #include <inttypes.h>
 #include <math.h>
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,12 +37,6 @@
 #include <citrusleaf/cf_b64.h>
 
 #include <utils.h>
-
-
-//==========================================================
-// Typedefs & constants.
-//
-
 
 
 //==========================================================

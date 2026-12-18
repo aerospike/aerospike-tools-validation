@@ -601,6 +601,7 @@ test_ext_cut_short(void)
 		{ "ext 16, no data", { 0xc8, 0x00, 0x01, 0x05 }, 4 },
 		{ "ext 32, no length", { 0xc9 }, 1 },
 		{ "ext 32, 3 length bytes", { 0xc9, 0x00, 0x00, 0x00 }, 4 },
+		{ "ext 32, no type", { 0xc9, 0x00, 0x00, 0x00, 0x01 }, 5 },
 		{ "ext 32, no data", { 0xc9, 0x00, 0x00, 0x00, 0x01, 0x05 }, 6 },
 		{ "ext 32, length 2^32 - 1", { 0xc9, 0xff, 0xff, 0xff, 0xff, 0x05 }, 6 }
 	};
@@ -710,10 +711,10 @@ tb_double(tbuf *tb, uint64_t bits)
 
 #define NAN_BITS 0x7ff8000000000000ULL
 
-// Many keys of the types that used to be compared pair by pair. Sorted, they
-// take milliseconds. Lists with a NaN inside can't be sorted, so their check
-// stops at its limit and says so. 200 long ones that differ only at the end
-// make far fewer pairs than DUP_KEY_MAX_PAIRS but far more bytes than
+// 100000 double keys and 100000 list keys: sorted, they take milliseconds;
+// pair by pair, minutes. Lists with a NaN inside can't be sorted, so their
+// check stops at its limit and says so. 200 long ones that differ only at the
+// end make far fewer pairs than DUP_KEY_MAX_PAIRS but far more bytes than
 // DUP_KEY_MAX_BYTES, so only the byte limit can stop them: without it, the
 // check would finish and say nothing, however fast the machine.
 static void
@@ -724,6 +725,13 @@ test_many_keys(void)
 		"200 [NaN, 0 x 7250, n] keys"
 	};
 	enum { N = 100000, N_LONG = 200, ZEROS = 7250 };
+
+	// Each long key is 3 bytes of header, a 9-byte double, the zeros, a
+	// 5-byte n and a 1-byte value.
+	_Static_assert((uint64_t)N_LONG * (N_LONG - 1) / 2 < DUP_KEY_MAX_PAIRS,
+			"the long keys must stay under the pair limit");
+	_Static_assert((uint64_t)N_LONG * (N_LONG - 1) / 2 * 2 * (ZEROS + 17) >
+			DUP_KEY_MAX_BYTES, "the long keys must pass the byte limit");
 
 	for (int kind = 0; kind < 4; kind++) {
 		tbuf tb = { 0 };
@@ -781,6 +789,81 @@ test_many_keys(void)
 			fprintf(stderr, "FAIL %s: %.2f s, cannot_fix %lu, unchecked %lu\n",
 					names[kind], secs, (unsigned long)bc.cdt_map.cannot_fix,
 					(unsigned long)bc.cdt_dup_unchecked);
+		}
+
+		tb_free(&tb);
+	}
+}
+
+// The NaN-key byte limit charges what each comparison read. 20 long keys that
+// differ only at the end stay under it, so the two equal last ones are found.
+// 100 keys [NaN, n, 10 KB blob] differ early, at n, so they cost little: all
+// 4950 pairs are compared, and the two equal last ones found, where charging
+// whole keys ran out of bytes after about 3350 pairs.
+static void
+test_nan_key_budget(void)
+{
+	enum { N_SHORT_RUN = 20, ZEROS = 7250, N_BLOB = 100, BLOB = 10240 };
+
+	_Static_assert((uint64_t)N_SHORT_RUN * (N_SHORT_RUN - 1) / 2 * 2 *
+			(ZEROS + 17) < DUP_KEY_MAX_BYTES,
+			"the 20 long keys must stay under the byte limit");
+	_Static_assert((uint64_t)N_BLOB * (N_BLOB - 1) / 2 * 2 * (BLOB + 18) >
+			DUP_KEY_MAX_BYTES, "whole 10 KB keys must pass the byte limit");
+
+	for (int kind = 0; kind < 2; kind++) {
+		const char *name = kind == 0 ? "20 [NaN, 0 x 7250, n] keys, two equal" :
+				"100 [NaN, n, 10 KB blob] keys, two equal";
+		uint32_t n = kind == 0 ? N_SHORT_RUN : N_BLOB;
+		tbuf tb = { 0 };
+
+		tb_u8(&tb, 0xdf);
+		tb_be(&tb, n, 4);
+
+		for (uint32_t i = 0; i < n; i++) {
+			// The last key repeats the one before it.
+			uint32_t v = i == n - 1 ? i - 1 : i;
+
+			if (kind == 0) {
+				tb_u8(&tb, 0xdc);
+				tb_be(&tb, ZEROS + 2, 2);
+				tb_double(&tb, NAN_BITS);
+
+				for (uint32_t z = 0; z < ZEROS; z++) {
+					tb_u8(&tb, 0x00);
+				}
+
+				tb_u8(&tb, 0xce);
+				tb_be(&tb, v, 4);
+			}
+			else {
+				tb_u8(&tb, 0x93);
+				tb_double(&tb, NAN_BITS);
+				tb_u8(&tb, 0xce);
+				tb_be(&tb, v, 4);
+				tb_u8(&tb, 0xc5);
+				tb_be(&tb, BLOB, 2);
+
+				for (uint32_t z = 0; z < BLOB; z++) {
+					tb_u8(&tb, 0x00);
+				}
+			}
+
+			tb_u8(&tb, 0x00);
+		}
+
+		backup_config bc;
+		cdt_fix cf = { NULL };
+
+		memset(&bc, 0, sizeof(bc));
+		cdt_need_fix(tb.buf, tb.sz, &cf, &bc);
+		g_checks++;
+
+		if (bc.cdt_dup_unchecked != 0 || bc.cdt_map.cannot_fix != 1) {
+			g_failures++;
+			fprintf(stderr, "FAIL %s: unchecked %lu, cannot_fix %lu\n", name,
+					(unsigned long)bc.cdt_dup_unchecked,
+					(unsigned long)bc.cdt_map.cannot_fix);
 		}
 
 		tb_free(&tb);
@@ -949,6 +1032,7 @@ main(void)
 	test_sorted_dup_keys();
 	test_length_wrap();
 	test_many_keys();
+	test_nan_key_budget();
 	test_dup_keys_against_pairs();
 
 	printf("test_cdt_check: %u checks, %u failures\n", g_checks, g_failures);

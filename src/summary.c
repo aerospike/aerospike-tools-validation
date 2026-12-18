@@ -21,7 +21,6 @@
 
 #include <summary.h>
 
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -303,7 +302,7 @@ summary_text(const run_summary *s)
 	textbuf sb = { 0 };
 
 	if (s->recheck) {
-		textbuf_printf(&sb, "Rechecked %" PRIu64 " %s from the report: %" PRIu64
+		textbuf_printf(&sb, "%" PRIu64 " %s requested from the report: %" PRIu64
 				" not found, %" PRIu64 " changed since it was written\n",
 				s->records_requested,
 				plural(s->records_requested, "record", "records"),

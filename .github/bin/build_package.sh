@@ -48,7 +48,6 @@ function assert_system_openssl() {
 	return $fail
 }
 
-CLIENT_HARDENING="-fstack-protector-strong -D_FORTIFY_SOURCE=2"
 
 function build_packages() {
 	if [ "${ENV_DISTRO:-}" = "" ]; then
@@ -60,9 +59,16 @@ function build_packages() {
 
 	export CLIENTREPO="$GIT_DIR/client"
 	# The client parses all the server sends, so it gets the hardening that
-	# asvalidation's own code gets. Ubuntu's compiler adds it by default; EL's,
-	# Amazon Linux's and Debian's don't.
-	make -C "$CLIENTREPO" -j"$(nproc)" EXT_CFLAGS="$CLIENT_HARDENING"
+	# asvalidation's own code gets. Ubuntu's compiler sets _FORTIFY_SOURCE, to
+	# 3, at -O2 by itself, and a -D would lower it to 2; EL's, Amazon Linux's
+	# and Debian's don't set it.
+	local client_hardening="-fstack-protector-strong"
+
+	if ! grep -q _FORTIFY_SOURCE <<<"$(cc -O2 -dM -E - </dev/null)"; then
+		client_hardening+=" -D_FORTIFY_SOURCE=2"
+	fi
+
+	make -C "$CLIENTREPO" -j"$(nproc)" EXT_CFLAGS="$client_hardening"
 
 	# VERSION goes on the command line so the binary and the package names
 	# both use it; build/version would add a dev-branch suffix of its own.

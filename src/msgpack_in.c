@@ -532,6 +532,37 @@ msgpack_cmp_peek(const msgpack_in *mp0, const msgpack_in *mp1)
 	return msgpack_cmp_internal(&meta0, &meta1);
 }
 
+msgpack_cmp_type
+msgpack_cmp_read(const msgpack_in *mp0, const msgpack_in *mp1, uint32_t *read0,
+		uint32_t *read1)
+{
+	parse_meta meta0 = {
+			.buf = mp0->buf + mp0->offset,
+			.end = mp0->buf + mp0->buf_sz,
+			.remain = 1
+	};
+
+	parse_meta meta1 = {
+			.buf = mp1->buf + mp1->offset,
+			.end = mp1->buf + mp1->buf_sz,
+			.remain = 1
+	};
+
+	msgpack_cmp_type ret = msgpack_cmp_internal(&meta0, &meta1);
+
+	// After an error, meta.buf can be NULL.
+	if (ret == MSGPACK_CMP_ERROR || meta0.buf == NULL || meta1.buf == NULL) {
+		*read0 = 0;
+		*read1 = 0;
+		return ret;
+	}
+
+	*read0 = (uint32_t)(meta0.buf - (mp0->buf + mp0->offset));
+	*read1 = (uint32_t)(meta1.buf - (mp1->buf + mp1->offset));
+
+	return ret;
+}
+
 // The value at the offset must be complete: this doesn't check buf_sz. Use
 // msgpack_buf_peek_list_map() on bytes nothing has sized yet.
 msgpack_type

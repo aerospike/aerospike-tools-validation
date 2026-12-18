@@ -2,7 +2,7 @@ Name: aerospike-asvalidation
 Version: @VERSION@
 Release: @RELEASE@%{?dist}
 Summary: Aerospike Validation Tool
-License: Apache-2.0
+License: Apache-2.0 AND MIT
 URL: https://github.com/aerospike/aerospike-tools-validation
 Obsoletes: asvalidation
 # rpmbuild adds the libraries the binary loads, OpenSSL's among them, to
@@ -24,3 +24,5 @@ cp -a %{_stagedir}/. %{buildroot}/
 %defattr(-,root,root,-)
 /opt/aerospike/bin/asvalidation
 /usr/bin/asvalidation
+%dir /usr/share/doc/aerospike-asvalidation
+%license /usr/share/doc/aerospike-asvalidation/copyright

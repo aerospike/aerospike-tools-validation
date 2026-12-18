@@ -90,14 +90,19 @@ const char *sa_config_expected(const char *option);
 // name where it comes from, never its value.
 //
 // Returns the password, which the caller frees with password_free(), or NULL
-// with the error logged.
+// with the error logged. The C client keeps copies of what it's given, which
+// this can't wipe.
 char *password_find(const char *value, const char *what, size_t max_len,
 		bool first_line, const sa_config *sa);
 
 // Asks for a password on the terminal, and returns it as it's typed. The caller
-// frees it with password_free(). Returns NULL, with the error logged, if there's
-// no terminal.
+// frees it with password_free(). Returns NULL, with the error logged, if
+// getpass() fails. With no terminal, glibc's getpass() reads standard input
+// instead, and returns an empty password at its end.
 char *password_ask(const char *prompt, const char *what);
 
 // Wipes a password from password_find() or password_ask(), and frees it.
 void password_free(char *pw);
+
+// Wipes a buffer that held a password, in a way the compiler can't drop.
+void password_wipe(char *buf, size_t size);

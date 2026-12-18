@@ -233,7 +233,9 @@ lists the keys. Two aren't named like their option: `bin_list`, for
 `--bin-list`, and `tls-crl-check-all`, for `--tls-crl-checkall`.
 
 A file named with `--config-file` or `[include]`'s `file` that can't be read
-also stops the run; 2.4 went on without it. A link to a file in an `[include]`
+also stops the run; 2.4 went on without it. So a file that the shared
+`/etc/aerospike/astools.conf` includes must be readable by everyone who runs
+asvalidation: otherwise their runs stop. A link to a file in an `[include]`
 directory is now followed; 2.4 passed over it.
 
 2.4 passed over a `[secret-agent]` section. 3.0 reads it in every config file,
