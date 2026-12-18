@@ -95,6 +95,16 @@ prep: check-version
 	install -pm 755 $(BIN) $(STAGE_DIR)/opt/aerospike/bin
 	install -d $(STAGE_DIR)/usr/bin
 	ln -sf /opt/aerospike/bin/asvalidation $(STAGE_DIR)/usr/bin/asvalidation
+	# The licenses of asvalidation and of the code built into it, in the file
+	# Debian names copyright, which images that drop other docs keep.
+	install -d $(STAGE_DIR)/usr/share/doc/$(NAME)
+	{ printf 'asvalidation is licensed under the Apache License 2.0. It includes\n'; \
+	  printf 'tomlc99 and jansson, each licensed under the MIT License.\n\n'; \
+	  cat $(PKG_DIR)/../LICENSE-APACHE; \
+	  printf '\n\ntomlc99, in src/toml:\n\n'; cat $(PKG_DIR)/../LICENSE-TOML; \
+	  printf '\n\njansson, in modules/jansson:\n\n'; cat $(PKG_DIR)/../LICENSE-JANSSON; } \
+		>$(STAGE_DIR)/usr/share/doc/$(NAME)/copyright
+	chmod 644 $(STAGE_DIR)/usr/share/doc/$(NAME)/copyright
 
 # Staging for macOS installer: install to /usr/local/aerospike/bin with symlink at /usr/local/bin.
 .PHONY: prep-mac

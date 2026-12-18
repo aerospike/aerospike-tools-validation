@@ -171,6 +171,40 @@ test_lines(void)
 	check_bad("bad base64 key", line_of(buf, sizeof(buf), "",
 			",\"user_key\":{\"type\":\"bytes\",\"value\":\"!!\"}", D1),
 			"bad user_key");
+	check_bad("digest of 42 hex digits", "{\"version\":1,\"namespace\":\"test\","
+			"\"digest\":\"" D1 "00\"}", "bad digest");
+	check_bad("generation -1", "{\"version\":1,\"namespace\":\"test\","
+			"\"digest\":\"" D1 "\",\"generation\":-1}", "bad generation");
+	check_bad("generation 2^32", "{\"version\":1,\"namespace\":\"test\","
+			"\"digest\":\"" D1 "\",\"generation\":4294967296}",
+			"bad generation");
+	check_bad("version as a string", "{\"version\":\"1\",\"namespace\":"
+			"\"test\",\"digest\":\"" D1 "\"}", "bad version");
+	check_bad("unknown key type", line_of(buf, sizeof(buf), "",
+			",\"user_key\":{\"type\":\"double\",\"value\":1}", D1),
+			"bad user_key");
+	check_bad("integer key past 64 bits", line_of(buf, sizeof(buf), "",
+			",\"user_key\":{\"type\":\"integer\","
+			"\"value\":9223372036854775808}", D1), "bad user_key");
+
+	// A string key too long for the short buffer gets its own.
+	char long_key[300 + 1];
+	char long_line[1024];
+
+	memset(long_key, 'k', 300);
+	long_key[300] = '\0';
+	snprintf(big, sizeof(big), ",\"user_key\":{\"type\":\"string\","
+			"\"value\":\"%s\"}", long_key);
+	line_of(long_line, sizeof(long_line), "", big, D1);
+
+	recheck_rec lr;
+	char lwhy[RECHECK_WHY_SZ] = "";
+
+	expect(recheck_parse_line(long_line, strlen(long_line), "test", &lr, lwhy,
+			sizeof(lwhy)) && lr.key_type == RECHECK_KEY_STRING &&
+			lr.key_sz == 300 && memcmp(lr.key_buf, long_key, 300) == 0,
+			"string key of 300 bytes", lwhy);
+	free(lr.key_buf);
 
 	// Nesting past the limit in a skipped field is refused, not recursed into.
 	size_t off = (size_t)snprintf(big, sizeof(big),
@@ -225,6 +259,21 @@ test_load(void)
 
 	recheck_destroy(&recs);
 	free(text);
+
+	// Input with no lines, or only blank ones, is no records.
+	static const char *const empty[] = { "", "\n  \n\t\n" };
+
+	for (int i = 0; i < 2; i++) {
+		FILE *e = tmpfile();
+
+		fputs(empty[i], e);
+		rewind(e);
+		as_vector_init(&recs, sizeof(recheck_rec), 4);
+		expect(recheck_load(e, "mem", "test", &recs) && recs.size == 0,
+				i == 0 ? "empty input" : "blank input", "not 0 records");
+		fclose(e);
+		recheck_destroy(&recs);
+	}
 
 	// A bad line stops the load.
 	text = NULL;
@@ -313,6 +362,16 @@ test_max_recs(void)
 	expect(strstr(log, "mem line 4: the report has more than 3 lines") != NULL,
 			"4 lines", log);
 	recheck_destroy(&recs);
+
+	// The error quotes the line's namespace without its control bytes.
+	as_vector_init(&recs, sizeof(recheck_rec), 1);
+	expect(! load_logged("{\"version\":1,\"namespace\":\"a\\u001b]0;b\\u0007\","
+			"\"digest\":\"" D1 "\"}\n", &recs, log, sizeof(log)), "escape in "
+			"the namespace", "accepted");
+	expect(strstr(log, "mem line 1: namespace a?]0;b?, not test") != NULL &&
+			strchr(log, 0x1b) == NULL && strchr(log, 0x07) == NULL,
+			"escape in the namespace", log);
+	recheck_destroy(&recs);
 }
 
 // Whether two user keys are the same type and value.
@@ -346,9 +405,10 @@ same_key(const as_val *a, const as_val *b)
 	}
 }
 
-// A record of set 'set' with user key 'key', as report_format() writes it.
+// A record of set 'set' with user key 'key', as report_format() writes it,
+// with the bin's bytes when 'data' is set.
 static void
-format_line(report_line *line, const char *set, as_val *key)
+format_line(report_line *line, const char *set, as_val *key, bool data)
 {
 	as_record rec;
 	record_report rr = { 0 };
@@ -367,13 +427,19 @@ format_line(report_line *line, const char *set, as_val *key)
 	strcpy(bin.name, "l");
 	bin.valuep = (as_bin_value *)&b;
 	report_add(&rr, &bin, LABEL_PADDING, true);
-	report_format(line, &rec, &rr, "T", false);
+
+	if (data) {
+		report_copy_data(&rr);
+	}
+
+	report_format(line, &rec, &rr, "T", data);
 	report_destroy(&rr);
 }
 
 // Report lines that report_format() writes read back as the record's set,
 // digest, generation and user key: a set that isn't UTF-8 through set_b64,
-// and each type of key, an empty bytes key too.
+// and each type of key, an empty bytes key too, with and without the bin's
+// bytes.
 static void
 test_round_trip(void)
 {
@@ -408,15 +474,19 @@ test_round_trip(void)
 			RECHECK_KEY_STRING, RECHECK_KEY_BYTES, RECHECK_KEY_BYTES };
 
 	for (size_t si = 0; si < sizeof(sets) / sizeof(sets[0]); si++) {
-		for (size_t ki = 0; ki < sizeof(keys) / sizeof(keys[0]); ki++) {
+		for (size_t kd = 0; kd < 2 * sizeof(keys) / sizeof(keys[0]); kd++) {
+			size_t ki = kd / 2;
+			bool data = kd % 2 != 0;
 			report_line line = { 0 };
 			recheck_rec r;
 			char why[RECHECK_WHY_SZ] = "";
 			char name[96];
 
-			snprintf(name, sizeof(name), "round trip, %s, key %zu",
-					sets[si].name, ki);
-			format_line(&line, sets[si].set, keys[ki]);
+			snprintf(name, sizeof(name), "round trip, %s, key %zu%s",
+					sets[si].name, ki, data ? ", with data" : "");
+			format_line(&line, sets[si].set, keys[ki], data);
+			expect((strstr(line.buf, "\"data\"") != NULL) == data, name,
+					line.buf);
 			expect((strstr(line.buf, "\"set_b64\"") != NULL) == sets[si].b64,
 					name, line.buf);
 

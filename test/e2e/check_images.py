@@ -5,7 +5,7 @@
 #
 # Each pin in lib.sh reads
 #
-#     image_NN=REPO@sha256:DIGEST # TAG [track:PREFIX] [eol:TEXT]
+#     image_NN=REPO@sha256:DIGEST # TAG [track:PREFIX] [eol:TEXT] [ee:needed]
 #
 # TAG is the pinned Docker Hub tag, such as 7.2.0.23 or 6.4.0.34_1. The line
 # is the tags that start with PREFIX: by default the tag's first three parts
@@ -15,7 +15,8 @@
 #
 # For an Enterprise pin (aerospike-server-enterprise), it also says when the
 # CE image (aerospike-server) has a release at least as new, so the pin can
-# move to CE.
+# move to CE, unless the pin says ee:needed: a test that needs Enterprise
+# features, such as TLS.
 #
 # usage: check_images.py [--update] [--markdown FILE] [LIB_SH]
 #
@@ -98,7 +99,13 @@ def digest(repo, tag):
                                           "Accept": INDEX_TYPES})
 
     with urllib.request.urlopen(req, timeout=30) as resp:
-        return resp.headers["Docker-Content-Digest"]
+        found = resp.headers.get("Docker-Content-Digest") or ""
+
+    # It goes into lib.sh, which every e2e script sources.
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", found):
+        raise ValueError(f"{repo}:{tag} has no valid digest: {found!r}")
+
+    return found
 
 
 def option(rest, key):
@@ -170,7 +177,7 @@ def main(argv):
         else:
             print(f"{var}: {repo} {tag} is the newest {prefix}*{note}")
 
-        if repo == EE_REPO:
+        if repo == EE_REPO and option(rest, "ee") != "needed":
             ce = newest(CE_REPO, prefix)
 
             if ce is not None and tag_key(ce) >= tag_key(latest):

@@ -531,25 +531,32 @@ rec_free(recheck_rec *r)
 	r->key_type = RECHECK_KEY_NONE;
 }
 
-// A record and its line's order, for a sort that keeps the first line of a
-// digest.
-typedef struct keyed_s {
-	recheck_rec r;
-	uint32_t line;
-} keyed;
-
+// By digest, then by the order of the lines, so a sort keeps the first line
+// of a digest first.
 static int
-keyed_cmp(const void *a, const void *b)
+rec_cmp(const void *a, const void *b)
 {
-	const keyed *ka = a;
-	const keyed *kb = b;
-	int c = memcmp(ka->r.digest, kb->r.digest, sizeof(as_digest_value));
+	const recheck_rec *ra = a;
+	const recheck_rec *rb = b;
+	int c = memcmp(ra->digest, rb->digest, sizeof(as_digest_value));
 
 	if (c != 0) {
 		return c;
 	}
 
-	return ka->line < kb->line ? -1 : ka->line > kb->line;
+	return ra->line < rb->line ? -1 : ra->line > rb->line;
+}
+
+// Replaces each byte of s that isn't printable ASCII with '?', so text from a
+// report line can't send escape sequences to the terminal.
+static void
+printable(char *s)
+{
+	for (; *s != '\0'; s++) {
+		if (*s < ' ' || *s > '~') {
+			*s = '?';
+		}
+	}
 }
 
 //==========================================================
@@ -739,6 +746,7 @@ recheck_load(FILE *fp, const char *name, const char *ns, as_vector *recs)
 		char why[RECHECK_WHY_SZ];
 
 		if (! recheck_parse_line(line, len, ns, &r, why, sizeof(why))) {
+			printable(why);
 			err("%s line %" PRIu64 ": %s", name, line_no, why);
 			ok = false;
 			break;
@@ -753,6 +761,7 @@ recheck_load(FILE *fp, const char *name, const char *ns, as_vector *recs)
 			break;
 		}
 
+		r.line = recs->size;
 		as_vector_append(recs, &r);
 	}
 
@@ -767,38 +776,26 @@ recheck_load(FILE *fp, const char *name, const char *ns, as_vector *recs)
 		return false;
 	}
 
-	// Sorted by digest, each digest once. The line order breaks ties, so the
-	// first line of a digest is the one kept.
+	// Sorted in place by digest, each digest once. The line order breaks
+	// ties, so the first line of a digest is the one kept.
 	uint32_t size = recs->size;
 	recheck_rec *list = (recheck_rec *)recs->list;
-	keyed *k = cf_malloc((size_t)size * sizeof(keyed) + 1);
 
-	if (k == NULL) {
-		err("Error while allocating memory for %u records", size);
-		return false;
-	}
-
-	for (uint32_t i = 0; i < size; i++) {
-		k[i].r = list[i];
-		k[i].line = i;
-	}
-
-	qsort(k, size, sizeof(keyed), keyed_cmp);
+	qsort(list, size, sizeof(recheck_rec), rec_cmp);
 
 	uint32_t out = 0;
 
 	for (uint32_t i = 0; i < size; i++) {
-		if (out != 0 && memcmp(k[i].r.digest, list[out - 1].digest,
+		if (out != 0 && memcmp(list[i].digest, list[out - 1].digest,
 				sizeof(as_digest_value)) == 0) {
-			rec_free(&k[i].r);
+			rec_free(&list[i]);
 			continue;
 		}
 
-		list[out++] = k[i].r;
+		list[out++] = list[i];
 	}
 
 	recs->size = out;
-	cf_free(k);
 
 	return true;
 }

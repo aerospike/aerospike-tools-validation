@@ -23,7 +23,7 @@ LABEL org.opencontainers.image.title="Aerospike asvalidation" \
       org.opencontainers.image.description="asvalidation, a tool that validates and optionally repairs Complex Data Type (CDT) bins in an Aerospike database." \
       org.opencontainers.image.source="https://github.com/aerospike/aerospike-tools-validation" \
       org.opencontainers.image.base.name="docker.io/library/ubuntu:24.04" \
-      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.licenses="Apache-2.0 AND MIT" \
       org.opencontainers.image.vendor="Aerospike"
 
 # glibc otherwise resolves the POSIX locale, whose ANSI_X3.4-1968 charmap strips

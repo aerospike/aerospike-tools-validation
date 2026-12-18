@@ -21,8 +21,9 @@
 #              a -X run: SPEC is its filter list, FILE gen_cdt expect's
 #              --all-digests output. The report must hold exactly the flagged
 #              records in SPEC's partitions, and the summary must count every
-#              record in them as scanned. After a digest filter, only records
-#              of that partition are allowed, and at most its count scanned.
+#              record in them as scanned. A digest filter scans the records
+#              of its partition that FILE lists after the digest, since FILE
+#              lists the records in scan order.
 #   --digests  prints each record's digest
 #   --labels   prints how many findings each label has: "<count> <label>"
 #
@@ -204,58 +205,65 @@ def partition_of(digest):
 
 def check_partitions(records, spec, all_path, summary_path):
     ranges = set()
-    after = set()
+    after = []
 
     for f in spec.split(","):
         if re.fullmatch(r"\d+(-\d+)?", f):
             begin, _, count = f.partition("-")
             ranges.update(range(int(begin), int(begin) + int(count or 1)))
         else:
-            after.add(partition_of(base64.b64decode(f)))
+            after.append(base64.b64decode(f).hex())
 
-    parts = ranges | after
-    flagged = set()
-    in_parts = 0
+    # all.digests lists the records in scan order, which within a partition
+    # is the order a digest filter resumes in. So a digest filter scans the
+    # records of its partition listed after it.
+    lines = []
 
     with open(all_path) as f:
         for line in f:
             hexd, flag = line.split()
-            p = partition_of(bytes.fromhex(hexd))
+            lines.append((hexd, partition_of(bytes.fromhex(hexd)), flag == "1"))
 
-            if p in parts:
-                in_parts += 1
+    scan = set()
+    flagged = set()
 
-                if flag == "1" and p in ranges:
-                    flagged.add(hexd)
+    for hexd, p, flag in lines:
+        if p in ranges:
+            scan.add(hexd)
 
+    for d in after:
+        p = partition_of(bytes.fromhex(d))
+        pos = next((i for i, (h, _, _) in enumerate(lines) if h == d), None)
+
+        if pos is None:
+            problem("partitions", f"digest {d} isn't in {all_path}")
+            continue
+
+        scan.update(h for h, q, _ in lines[pos + 1:] if q == p)
+
+    flagged = {h for h, _, flag in lines if flag and h in scan}
     got = [r["digest"] for r in records]
 
     for r in records:
-        if r["partition"] not in parts:
-            problem("partitions", f"{r['digest']} is in partition "
-                    f"{r['partition']}, outside {spec}")
+        if r["digest"] not in scan:
+            problem("partitions", f"{r['digest']}, in partition "
+                    f"{r['partition']}, isn't one {spec} scans")
 
     if len(got) != len(set(got)):
         problem("partitions", "a record is reported twice")
 
-    in_ranges = {d for d in got if partition_of(bytes.fromhex(d)) in ranges}
-
-    if in_ranges != flagged:
-        problem("partitions", f"{len(flagged - in_ranges)} flagged records "
-                f"missing, {len(in_ranges - flagged)} extra")
+    if set(got) & scan != flagged:
+        problem("partitions", f"{len(flagged - set(got))} flagged records "
+                f"missing, {len((set(got) & scan) - flagged)} extra")
 
     s, _, _ = summary_line.load(summary_path, lenient=True)
     scanned = s["records_scanned"] if s else None
 
-    if after:
-        if scanned is None or scanned > in_parts:
-            problem("partitions", f"{scanned} records scanned, at most "
-                    f"{in_parts} in {spec}")
-    elif scanned != in_parts:
-        problem("partitions", f"{scanned} records scanned, {in_parts} in "
+    if scanned != len(scan):
+        problem("partitions", f"{scanned} records scanned, {len(scan)} in "
                 f"{spec}")
 
-    return in_parts
+    return len(scan)
 
 
 def check_summary(records, path):

@@ -120,6 +120,10 @@ msgpack_sz(msgpack_in *mp)
 
 msgpack_cmp_type msgpack_cmp(msgpack_in *mp0, msgpack_in *mp1);
 msgpack_cmp_type msgpack_cmp_peek(const msgpack_in *mp0, const msgpack_in *mp1);
+// As msgpack_cmp_peek(), and sets *read0 and *read1 to the bytes it read of
+// each value, up to where they first differ; both 0 on MSGPACK_CMP_ERROR.
+msgpack_cmp_type msgpack_cmp_read(const msgpack_in *mp0, const msgpack_in *mp1,
+		uint32_t *read0, uint32_t *read1);
 
 msgpack_type msgpack_peek_type(const msgpack_in *mp);
 static inline msgpack_type

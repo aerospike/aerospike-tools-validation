@@ -185,6 +185,9 @@ read_file(const char *path, const char *what, size_t max, size_t *len)
 		return NULL;
 	}
 
+	// Unbuffered, so no copy is left in a buffer fclose() frees unwiped.
+	setvbuf(fh, NULL, _IONBF, 0);
+
 	char *buf = safe_malloc(max + 1);
 	size_t n = fread(buf, 1, max, fh);
 
@@ -614,6 +617,12 @@ password_ask(const char *prompt, const char *what)
 	// getpass() keeps it in a static buffer.
 	wipe((char *)typed, strlen(typed));
 	return copy;
+}
+
+void
+password_wipe(char *buf, size_t size)
+{
+	wipe(buf, size);
 }
 
 void

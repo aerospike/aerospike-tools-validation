@@ -24,8 +24,10 @@ fi
 
 # The server images, pinned by digest. 4.9 and 5.7 are amd64 only. 8.2.1 is the
 # Enterprise image, since no CE image of 8.2.1 is published yet: it runs a
-# single node with its bundled evaluation feature key. Switch to the CE image
-# once it's out, but keep an Enterprise image for test/e2e/tls.sh: CE has no TLS.
+# single node with its bundled evaluation feature key. Switch it to the CE image
+# once it's out. image_ee stays Enterprise, for test/e2e/tls.sh, password.sh
+# and fips.sh: CE has no TLS or access control. ee:needed keeps
+# check_images.py from suggesting CE for it.
 #
 # Each comment is the pinned tag. test/e2e/check_images.py lists the pins with
 # a newer release in their line, and --update moves them: a line is the tag's
@@ -40,6 +42,7 @@ fi
 	image_80=aerospike/aerospike-server@sha256:bc0639b623ea750335e7e7740488715ef4216592b0b6c017e13720192e27accd   # 8.0.0.21 eol:2027-01
 	image_81=aerospike/aerospike-server@sha256:951f971b520a8e5ea1604c84b0282e93c99efe349cd3cd16dd7d6d24c9af51e2   # 8.1.2.6 track:8.1
 	image_821=aerospike/aerospike-server-enterprise@sha256:62ff78b0d89f1a479ddec88361d053c4947ca735566ec98fbd9b682aa4c5eb9d # 8.2.1.0 track:8.2
+	image_ee=aerospike/aerospike-server-enterprise@sha256:62ff78b0d89f1a479ddec88361d053c4947ca735566ec98fbd9b682aa4c5eb9d  # 8.2.1.0 track:8.2 ee:needed
 }
 
 cleanup() {
@@ -58,9 +61,12 @@ fail() {
 	failures=$((failures + 1))
 }
 
-# Pulls an image: pull_image image [platform]
+# Pulls an image: pull_image image [platform]. The images are pinned by
+# digest, so one already here is the same image, and isn't pulled again: each
+# pull counts against Docker Hub's limit for anonymous pulls.
 pull_image() {
-	docker pull -q ${2:+--platform "$2"} "$1" >/dev/null
+	docker image inspect "$1" >/dev/null 2>&1 ||
+		docker pull -q ${2:+--platform "$2"} "$1" >/dev/null
 }
 
 # Removes the server and its data, and creates an empty data volume.

@@ -338,15 +338,16 @@ test_float_keys(void)
 }
 
 // The edges of the UTF-8 check: a 4-byte character passes, and a 4-byte lead
-// past U+10FFFF, a byte that never leads, and 3- and 4-byte overlong forms
-// each become U+FFFD for every byte. DEL passes, and backspace, form feed and
+// past U+10FFFF, a byte that never leads (0xf5, before what would be its
+// continuation bytes), and 3- and 4-byte overlong forms each become U+FFFD for
+// every byte. DEL passes, and backspace, form feed and
 // carriage return get their short escapes.
 static void
 test_escaping_edges(void)
 {
 	trec t = { 0 };
-	static const char key[] = "\xf0\x9f\x98\x80" "\xf4\x90\x80\x80" "\xf5"
-			"\xe0\x80\xaf" "\xf0\x80\x80\xaf" "\x7f\b\f\r";
+	static const char key[] = "\xf0\x9f\x98\x80" "\xf4\x90\x80\x80"
+			"\xf5\x80\x80\x80" "\xe0\x80\xaf" "\xf0\x80\x80\xaf" "\x7f\b\f\r";
 
 	as_key_init_str(&t.rec.key, "test", "", key);
 	set_digest(&t.rec, "0000000000000000000000000000000000000000");
@@ -358,7 +359,8 @@ test_escaping_edges(void)
 			"\"digest\":\"0000000000000000000000000000000000000000\","
 			"\"user_key\":{\"type\":\"string\",\"value\":"
 			"\"\xf0\x9f\x98\x80"
-			"\\ufffd\\ufffd\\ufffd\\ufffd" "\\ufffd" "\\ufffd\\ufffd\\ufffd" "\\ufffd\\ufffd\\ufffd\\ufffd"
+			"\\ufffd\\ufffd\\ufffd\\ufffd" "\\ufffd\\ufffd\\ufffd\\ufffd"
+			"\\ufffd\\ufffd\\ufffd" "\\ufffd\\ufffd\\ufffd\\ufffd"
 			"\x7f\\b\\f\\r\"},"
 			"\"generation\":0,\"bins\":[{\"name\":\"l\",\"type\":\"list\","
 			"\"particle_type\":20,\"size\":3,\"findings\":[{\"label\":"

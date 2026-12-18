@@ -58,9 +58,9 @@
 char *DEFAULTPASSWORD = "SomeDefaultRandomPassword";
 
 // A config file set a key that asvalidation 3.0 removed, or has a bad
-// secret-agent section, without which the password could be asked of another
-// agent, or without TLS. Either stops the run even from an include directory,
-// which skips files with other errors.
+// secret-agent section. Skipping a bad section would fetch a secrets: password
+// from the default agent, or without TLS. Either error stops the run, even from
+// an include directory, which skips files with other errors.
 static bool stop_run = false;
 
 //=========================================================
@@ -79,7 +79,7 @@ static bool config_backup_cluster(toml_table_t *conftab, backup_config *c, const
 static bool config_backup(toml_table_t *conftab, backup_config *c, const char *instance, char errbuf[]);
 
 static bool config_include(toml_table_t *conftab, void *c, const char *instance, int level);
-static bool config_from_dir(void *c, const char *instance, char *dirname, int level);
+static bool config_from_dir(void *c, const char *instance, char *dirname, int level, as_vector *loaded_ids);
 
 static bool config_secret_agent(toml_table_t *conftab, backup_config *c, const char *instance, char errbuf[]);
 
@@ -302,9 +302,13 @@ config_secret_agent(toml_table_t *conftab, backup_config *c,
 		}
 
 		free(values[k]);
-		values[k] = k == SA_ADDRESS || k >= SA_CA_FILE ? NULL : config_text(curtab, name);
+		values[k] = NULL;
 
-		if (k == SA_ADDRESS || k >= SA_CA_FILE) {
+		// The port and timeout may be numbers; the others are strings.
+		if (k == SA_PORT || k == SA_TIMEOUT) {
+			values[k] = config_text(curtab, name);
+		}
+		else {
 			config_str(curtab, name, &values[k]);
 		}
 
@@ -322,11 +326,12 @@ config_secret_agent(toml_table_t *conftab, backup_config *c,
 		bad = names[SA_TIMEOUT];
 	}
 
-	for (int k = SA_CAFILE; k >= SA_CA_FILE; k--) {
-		if (bad == NULL && values[k] != NULL &&
-				! sa_config_set_ca_file(&c->sa, values[k])) {
-			bad = names[k];
-		}
+	// sa-cafile counts only without sa-ca-file.
+	int ca = values[SA_CA_FILE] != NULL ? SA_CA_FILE : SA_CAFILE;
+
+	if (bad == NULL && values[ca] != NULL &&
+			! sa_config_set_ca_file(&c->sa, values[ca])) {
+		bad = names[ca];
 	}
 
 	if (bad != NULL) {
@@ -443,10 +448,38 @@ config_backup_cluster(toml_table_t *conftab, backup_config *c, const char *insta
 	return true;
 }
 
-// A file in the directory that can't be read is skipped, and noted, so that a
-// "secrets:" password isn't fetched without the agent settings it may hold.
+// A file loaded by an include directory's walk.
+typedef struct file_id_s {
+	dev_t dev;
+	ino_t ino;
+} file_id;
+
+// Whether the walk already loaded the file 'st' describes, which it then
+// remembers.
 static bool
-config_from_dir(void *c, const char *instance, char *dirname, int level)
+loaded_before(as_vector *loaded_ids, const struct stat *st)
+{
+	for (uint32_t i = 0; i < loaded_ids->size; i++) {
+		const file_id *id = as_vector_get(loaded_ids, i);
+
+		if (id->dev == st->st_dev && id->ino == st->st_ino) {
+			return true;
+		}
+	}
+
+	file_id id = { .dev = st->st_dev, .ino = st->st_ino };
+
+	as_vector_append(loaded_ids, &id);
+	return false;
+}
+
+// A file in the directory that can't be read is skipped, and noted, so that a
+// "secrets:" password isn't fetched without the agent settings it may hold. A
+// file reached twice in the walk is loaded once: a Kubernetes ConfigMap or
+// Secret volume holds each file in a dated directory and as a link to it.
+static bool
+config_from_dir(void *c, const char *instance, char *dirname, int level,
+		as_vector *loaded_ids)
 {
 	DIR *dp;
 	struct dirent *entry;
@@ -489,9 +522,10 @@ config_from_dir(void *c, const char *instance, char *dirname, int level)
 		bool loaded = true;
 
 		if (S_ISDIR(statbuf.st_mode) && ! link) {
-			loaded = config_from_dir(c, instance, path, level);
+			loaded = config_from_dir(c, instance, path, level, loaded_ids);
 		}
-		else if (S_ISREG(statbuf.st_mode)) {
+		else if (S_ISREG(statbuf.st_mode) &&
+				! loaded_before(loaded_ids, &statbuf)) {
 			loaded = load_file(c, instance, path, level, false);
 		}
 
@@ -552,11 +586,19 @@ config_include(toml_table_t *conftab, void *c, const char *instance, int level)
 			char *dirname;
 			status = config_str(curtab, name, (void*)&dirname);
 			if (status) {
-				if (! config_from_dir(c, instance, dirname, level + 1)) {
-					free(dirname);
+				as_vector loaded_ids;
+
+				as_vector_init(&loaded_ids, sizeof(file_id), 16);
+
+				bool ok = config_from_dir(c, instance, dirname, level + 1,
+						&loaded_ids);
+
+				as_vector_destroy(&loaded_ids);
+				free(dirname);
+
+				if (! ok) {
 					return false;
 				}
-				free(dirname);
 			}
 
 		} else {

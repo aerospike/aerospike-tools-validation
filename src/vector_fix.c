@@ -263,14 +263,12 @@ write_set(aerospike *as, as_record *rec, fix_value *const *set, uint32_t n,
 		}
 	}
 
-	if (refused_values(status)) {
+	if (verbose && refused_values(status)) {
 		char names[BIN_NAMES_SZ];
 
-		if (verbose) {
-			bin_names(set, n, names, sizeof(names));
-			ver("Record %s: server refused the vector or language blob fix of "
-					"%s: %d - %s", dig, names, error->code, error->message);
-		}
+		bin_names(set, n, names, sizeof(names));
+		ver("Record %s: server refused the vector or language blob fix of "
+				"%s: %d - %s", dig, names, error->code, error->message);
 	}
 
 	as_record_destroy(op_rec);

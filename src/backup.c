@@ -116,12 +116,6 @@ close_file(FILE **fd, void **fd_buf)
 	return true;
 }
 
-///
-/// Creates the output file, which holds the report, and allocates an I/O buffer for it.
-///
-/// @param file_path   The path of the output file to be created, or "-" for stdout.
-/// @param fd          The file descriptor of the created output file.
-/// @param fd_buf      The I/O buffer allocated for the file descriptor.
 // Whether the output file is missing or a regular file, which may be removed.
 // remove() would delete a device, such as /dev/null when run as root, an empty
 // directory, or a link, such as /dev/stdout.
@@ -139,6 +133,12 @@ output_path_ok(const char *file_path)
 	return true;
 }
 
+///
+/// Creates the output file, which holds the report, and allocates an I/O buffer for it.
+///
+/// @param file_path   The path of the output file to be created, or "-" for stdout.
+/// @param fd          The file descriptor of the created output file.
+/// @param fd_buf      The I/O buffer allocated for the file descriptor.
 ///
 /// @result            `true`, if successful.
 ///
@@ -1761,7 +1761,9 @@ main(int32_t argc, char **argv)
 	char *node_host = NULL;
 	const char *sa_address = NULL;
 	const char *sa_port = NULL;
-	bool sa_ca_file_set = false;
+	// --sa-ca-file, and asbackup's spelling, --sa-cafile, which it beats.
+	const char *sa_ca_file = NULL;
+	const char *sa_cafile = NULL;
 
 	log_init();
 	enable_client_log();
@@ -2080,20 +2082,11 @@ main(int32_t argc, char **argv)
 
 		case SA_OPT_CAFILE:
 			err("Warning: --sa-cafile is deprecated. Use --sa-ca-file.");
+			sa_cafile = optarg;
+			break;
 
-			// --sa-ca-file beats it, whichever comes first.
-			if (sa_ca_file_set) {
-				break;
-			}
-			// fall through
 		case SA_OPT_CA_FILE:
-			if (! sa_config_set_ca_file(&conf.sa, optarg)) {
-				err("Invalid --sa-ca-file value; it must be %s",
-						sa_config_expected("sa-ca-file"));
-				goto cleanup1;
-			}
-
-			sa_ca_file_set = sa_ca_file_set || opt == SA_OPT_CA_FILE;
+			sa_ca_file = optarg;
 			break;
 
 		case CDT_FIX_OPT:
@@ -2189,6 +2182,15 @@ main(int32_t argc, char **argv)
 		cf_free(conf.prefer_racks);
 		conf.prefer_racks = NULL;
 		conf.max_records = 0;
+	}
+
+	const char *ca_opt = sa_ca_file != NULL ? "sa-ca-file" : "sa-cafile";
+	const char *ca_file = sa_ca_file != NULL ? sa_ca_file : sa_cafile;
+
+	if (ca_file != NULL && ! sa_config_set_ca_file(&conf.sa, ca_file)) {
+		err("Invalid --%s value; it must be %s", ca_opt,
+				sa_config_expected("sa-ca-file"));
+		goto cleanup1;
 	}
 
 	const char *bad_sa = sa_config_set_address(&conf.sa, sa_address, sa_port);
@@ -2393,9 +2395,12 @@ main(int32_t argc, char **argv)
 	// A partition scan runs its node commands on the client's thread pool, so
 	// the pool caps the scans that run at once on all nodes together. Size it
 	// for --parallel scans on up to 32 nodes; larger clusters lower the
-	// scans run at once below.
-	as_conf.thread_pool_size = (uint32_t)conf.parallel * 32 > as_conf.thread_pool_size ?
-			(uint32_t)conf.parallel * 32 : as_conf.thread_pool_size;
+	// scans run at once below. --recheck's batch reads use it too. -l scans
+	// each node from its own thread, without the pool, so it's left as it is.
+	if (conf.node_list == NULL &&
+			(uint32_t)conf.parallel * 32 > as_conf.thread_pool_size) {
+		as_conf.thread_pool_size = (uint32_t)conf.parallel * 32;
+	}
 
 	if (! as_config_add_hosts(&as_conf, conf.host, (uint16_t)conf.port)) {
 		err("Invalid conf.host(s) string %s", conf.host);
@@ -2412,12 +2417,20 @@ main(int32_t argc, char **argv)
 	}
 
 	if (conf.user) {
-		char *password = strcmp(conf.password, DEFAULTPASSWORD) == 0 ?
-				password_ask("Enter Password: ", "password") :
+		bool ask = strcmp(conf.password, DEFAULTPASSWORD) == 0;
+		char *password = ask ? password_ask("Enter Password: ", "password") :
 				password_find(conf.password, "password", AS_PASSWORD_SIZE - 1,
 						false, &conf.sa);
 
 		if (password == NULL) {
+			goto cleanup2;
+		}
+
+		// With no terminal, getpass() can read standard input, and return
+		// nothing at its end.
+		if (ask && password[0] == '\0') {
+			err("No password was typed, or there is no terminal to type it on");
+			password_free(password);
 			goto cleanup2;
 		}
 
@@ -2441,7 +2454,8 @@ main(int32_t argc, char **argv)
 			goto cleanup2;
 		}
 
-		cf_free(conf.tls.keyfile_pw);
+		// The value it replaces can be the password itself.
+		password_free(conf.tls.keyfile_pw);
 		conf.tls.keyfile_pw = password;
 	}
 
@@ -2457,6 +2471,8 @@ main(int32_t argc, char **argv)
 
 	aerospike as;
 	aerospike_init(&as, &as_conf);
+	// The client copied it.
+	password_wipe(as_conf.password, sizeof(as_conf.password));
 	conf.as = &as;
 	as_error ae;
 
@@ -2592,7 +2608,7 @@ main(int32_t argc, char **argv)
 	}
 
 	uint32_t n_jobs = recheck ?
-			(conf.recheck_v.size + RECHECK_BATCH - 1) / RECHECK_BATCH :
+			(conf.recheck_v.size + RECHECK_JOB - 1) / RECHECK_JOB :
 			by_node ? n_node_names : filters->size;
 	uint32_t n_threads = (uint32_t)conf.parallel > n_jobs ? n_jobs :
 			(uint32_t)conf.parallel;
@@ -2671,9 +2687,9 @@ main(int32_t argc, char **argv)
 		}
 
 		if (recheck) {
-			uint32_t start = i * RECHECK_BATCH;
-			uint32_t count = conf.recheck_v.size - start < RECHECK_BATCH ?
-					conf.recheck_v.size - start : RECHECK_BATCH;
+			uint32_t start = i * RECHECK_JOB;
+			uint32_t count = conf.recheck_v.size - start < RECHECK_JOB ?
+					conf.recheck_v.size - start : RECHECK_JOB;
 
 			backup_args.recheck = true;
 			backup_args.batch_start = start;
@@ -2829,9 +2845,9 @@ cleanup6:
 	}
 
 	if (atomic_load(&conf.cdt_dup_unchecked) != 0) {
-		err("Warning: %" PRIu64 " map bin(s) have too many keys with a NaN "
-				"inside to check them all for duplicates",
-				conf.cdt_dup_unchecked);
+		err("Warning: %" PRIu64 " map bin(s) could not be fully checked for "
+				"duplicate keys: too many or too long keys with a NaN inside, "
+				"or out of memory", conf.cdt_dup_unchecked);
 	}
 
 	print_summary(&conf, n_node_names, res != EXIT_FAILURE,

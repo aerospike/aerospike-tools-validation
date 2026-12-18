@@ -139,13 +139,13 @@ tls_lines() {
 
 server_args=(-v "$repo/$certs:/opt/asval/certs:ro")
 [ -n "$network" ] || server_args+=(-p 4333:4333)
-pull_image "$image_821"
+pull_image "$image_ee"
 pull_image "$image_agent"
 new_volume
 write_conf "$repo/$work/server.conf" TLSv1.2,+TLSv1.3 any
 printf 'security {\n}\n' >>"$repo/$work/server.conf"
 asinfo_args=(-U admin -P admin)
-start_server "$image_821" "$repo/$work/server.conf"
+start_server "$image_ee" "$repo/$work/server.conf"
 docker exec "$name" asadm -U admin -P admin --enable -e \
 	"manage acl create user asval password '$password' roles read-write" >"$work/user.log" 2>&1 ||
 	{ cat "$work/user.log"; exit 1; }

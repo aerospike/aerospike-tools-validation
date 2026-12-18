@@ -227,7 +227,7 @@ key_has_nan(const uint8_t *contents, uint32_t off, uint32_t end)
 
 // Compares each of the n_nan keys in 'nan' with the ones after it and with the
 // n_lists keys in 'lists'. Stops after DUP_KEY_MAX_PAIRS comparisons or
-// DUP_KEY_MAX_BYTES bytes of keys, and sets *unchecked.
+// DUP_KEY_MAX_BYTES bytes of keys read, and sets *unchecked.
 static bool
 nan_keys_find_dup(const uint8_t *contents, uint32_t content_sz,
 		const uint32_t *nan, uint32_t n_nan, const uint32_t *lists,
@@ -245,20 +245,22 @@ nan_keys_find_dup(const uint8_t *contents, uint32_t content_sz,
 			}
 
 			uint32_t other = j < n_nan ? nan[j] : lists[j - n_nan];
-			msgpack_in ma = { .buf = contents, .buf_sz = content_sz,
+			const msgpack_in ma = { .buf = contents, .buf_sz = content_sz,
 					.offset = nan[i] };
-			msgpack_in mb = { .buf = contents, .buf_sz = content_sz,
+			const msgpack_in mb = { .buf = contents, .buf_sz = content_sz,
 					.offset = other };
+			uint32_t read_a;
+			uint32_t read_b;
 
-			// It moves past both keys, so the bytes it read are the
-			// offsets' change.
-			msgpack_cmp_type cmp = msgpack_cmp(&ma, &mb);
+			// Charged what the comparison read, which stops where the keys
+			// first differ: long keys that differ early cost little.
+			msgpack_cmp_type cmp = msgpack_cmp_read(&ma, &mb, &read_a, &read_b);
 
 			if (cmp == MSGPACK_CMP_EQUAL) {
 				return true;
 			}
 
-			n_bytes += (uint64_t)(ma.offset - nan[i]) + (mb.offset - other);
+			n_bytes += (uint64_t)read_a + read_b;
 		}
 	}
 
@@ -269,7 +271,8 @@ nan_keys_find_dup(const uint8_t *contents, uint32_t content_sz,
 // keys, which msgpack_cmp() orders totally, except for those with a NaN. A NaN
 // equals any double, so it's a duplicate of any other double key. A list or map
 // with a NaN inside can only equal another list or map, and is compared with
-// each, up to DUP_KEY_MAX_PAIRS comparisons; past that, sets *unchecked.
+// each, up to DUP_KEY_MAX_PAIRS comparisons or DUP_KEY_MAX_BYTES bytes of keys
+// read; past either, or without memory for the keys, sets *unchecked.
 // Wildcards, which compare equal to anything, never get here: they are
 // non-storage, which the caller rules out first. The contents have already been
 // parsed, so every element is complete.

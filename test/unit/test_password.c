@@ -322,6 +322,48 @@ test_env(void)
 	huge[100003] = 0;
 	check_fails("b64 too long", huge, NULL, "from the b64: value is longer than 63 bytes");
 	free(huge);
+
+	// The longest passwords, with the line end echo adds, encoded the way
+	// base64 tools wrap them: 76 columns, CRLF, and a line end after the last.
+	static const size_t longest[] = { MAX_LEN, TLS_KEY_PASSWORD_MAX };
+
+	for (int i = 0; i < 2; i++) {
+		size_t len = longest[i];
+		char *raw = malloc(len + 1);
+		char *enc = malloc(cf_b64_encoded_len((uint32_t)len + 1) + 1);
+		char *value = malloc(4 + 2 * cf_b64_encoded_len((uint32_t)len + 1) + 3);
+		char name[48];
+
+		memset(raw, 'p', len);
+		raw[len] = '\n';
+		cf_b64_encode((const uint8_t *)raw, (uint32_t)len + 1, enc);
+
+		size_t enc_len = cf_b64_encoded_len((uint32_t)len + 1);
+		size_t off = 4;
+
+		memcpy(value, "b64:", 4);
+
+		for (size_t at = 0; at < enc_len; at += 76) {
+			size_t n = enc_len - at < 76 ? enc_len - at : 76;
+
+			memcpy(value + off, enc + at, n);
+			off += n;
+			memcpy(value + off, "\r\n", 2);
+			off += 2;
+		}
+
+		value[off] = 0;
+		snprintf(name, sizeof(name), "b64 of %zu bytes, wrapped", len);
+
+		char *pw = find(value, len, false, NULL);
+
+		expect(pw != NULL && strlen(pw) == len && memcmp(pw, raw, len) == 0,
+				name, "not the password");
+		password_free(pw);
+		free(raw);
+		free(enc);
+		free(value);
+	}
 }
 
 static void
@@ -493,7 +535,8 @@ test_agent(void)
 	check_fails("no CA file", "secrets:r:k", &sa,
 			"error while opening Secret Agent CA file /none/ca.pem");
 
-	// A bigger CA file would lose its later certificates.
+	// A bigger CA file would lose its later certificates. One of exactly
+	// 1 MiB is read, and fails as a CA, not for its size.
 	char ca[64];
 	char *ca_data = calloc(1, 1024 * 1024 + 1);
 
@@ -504,9 +547,15 @@ test_agent(void)
 
 	fwrite(ca_data, 1, 1024 * 1024 + 1, f);
 	fclose(f);
-	free(ca_data);
 	sa_config_set_ca_file(&sa, ca);
 	check_fails("CA file too big", "secrets:r:k", &sa, "is larger than 1048576 bytes");
+	f = fopen(ca, "w");
+	fwrite(ca_data, 1, 1024 * 1024, f);
+	fclose(f);
+	free(ca_data);
+	check_fails("CA file of 1 MiB", "secrets:r:k", &sa, "could not get the password");
+	expect(strstr(g_log, "is larger than") == NULL, "CA file of 1 MiB",
+			"refused for its size");
 	unlink(ca);
 
 	// A config file that was skipped could have set the agent, so it isn't

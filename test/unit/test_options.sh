@@ -211,6 +211,17 @@ if [ "$rc" != 1 ] || ! grep -q 'Error while connecting' "$work/stderr"; then
 	failures=$((failures + 1))
 fi
 
+# Only a read of standard input can find this line.
+checks=$((checks + 1))
+rc=0
+printf 'not json\n' | "$bin" "${cli[@]}" --recheck - >"$work/stdout" \
+	2>"$work/stderr" || rc=$?
+
+if [ "$rc" != 1 ] || ! grep -q 'standard input line 1: not a JSON object' "$work/stderr"; then
+	echo "  FAIL: --recheck -: exit $rc, or it didn't read the line from stdin"
+	failures=$((failures + 1))
+fi
+
 for opt in "--set s" "--partition-list 1" "--max-records 5" "--prefer-racks 1" \
 		"--bin-list b"; do
 	# shellcheck disable=SC2086
@@ -443,6 +454,31 @@ expect 1 "Error while connecting" "${cli[@]}" -U u -P env:ASVAL_PW
 write_conf "$conf" "[cluster]\nuser = \"u\"\npassword = \"env:ASVAL_NO_SUCH\"\n"
 expect 1 "missing password environment variable ASVAL_NO_SUCH" \
 	--only-config-file "$conf" "${base[@]}" -o "$out"
+
+# A config file's passwords are looked up after the command line has its say:
+# -P replaces one before its variable is read, and the agent's address can
+# come from the same file.
+expect 1 "Error while connecting" --only-config-file "$conf" "${base[@]}" -o "$out" \
+	-P env:ASVAL_PW
+write_conf "$conf" "[cluster]\nuser = \"u\"\npassword = \"secrets:r:k\"\n[secret-agent]\nsa-port = 1\n"
+expect 1 "could not get the password secrets:r:k from the Secret Agent at 127.0.0.1 port 1$" \
+	--only-config-file "$conf" "${base[@]}" -o "$out"
+write_conf "$conf" "[cluster]\ntls-enable = true\ntls-keyfile = \"$work/pw\"\ntls-keyfile-password = \"env:ASVAL_NO_SUCH\"\n"
+expect 1 "missing TLS key password environment variable ASVAL_NO_SUCH" \
+	--only-config-file "$conf" "${base[@]}" -o "$out"
+
+# A bare -P with nothing typed, or with no terminal, where glibc's getpass()
+# reads standard input, is refused rather than sent as an empty password.
+checks=$((checks + 1))
+rc=0
+python3 "$repo/test/e2e/type_at_prompt.py" "" "$bin" "${cli[@]}" -U u -P \
+	>"$work/stderr" 2>&1 </dev/null || rc=$?
+
+if [ "$rc" != 1 ] || ! grep -q 'No password was typed' "$work/stderr"; then
+	echo "  FAIL: an empty typed password: exit $rc"
+	sed 's/^/    /' "$work/stderr" | head -5
+	failures=$((failures + 1))
+fi
 expect 1 "missing TLS key password environment variable ASVAL_NO_SUCH" \
 	"${cli[@]}" --tls-enable --tls-keyfile "$work/pw" \
 	--tls-keyfile-password=env:ASVAL_NO_SUCH
@@ -477,6 +513,10 @@ expect 1 "Warning: --sa-cafile is deprecated" "${sa[@]}" --sa-cafile "$work/old"
 expect 1 "opening Secret Agent CA file $work/old" "${sa[@]}" --sa-cafile "$work/old"
 expect 1 "CA file $work/new" "${sa[@]}" --sa-cafile "$work/old" --sa-ca-file "$work/new"
 expect 1 "CA file $work/new" "${sa[@]}" --sa-ca-file "$work/new" --sa-cafile "$work/old"
+expect 1 "Invalid --sa-cafile value" "${sa[@]}" --sa-cafile ""
+not_started
+expect 1 "CA file $work/new" "${sa[@]}" --sa-cafile "" --sa-ca-file "$work/new"
+expect 1 "CA file $work/new" "${sa[@]}" --sa-ca-file "$work/new" --sa-cafile ""
 
 # The same in a config file, which the command line beats.
 sa=(--only-config-file "$conf" "${base[@]}" -o "$out" -U u -P secrets:r:k)
@@ -487,6 +527,8 @@ expect 1 "$agent localhost port 1$" "${sa[@]}" --instance none
 write_conf "$conf" "[secret-agent]\nsa-port = 2\n[secret-agent_a]\nsa-port = \"1\"\n"
 expect 1 "$agent 127.0.0.1 port 1$" "${sa[@]}" --instance a
 write_conf "$conf" "[secret-agent]\nsa-ca-file = \"$work/new\"\nsa-cafile = \"$work/old\"\n"
+expect 1 "CA file $work/new" "${sa[@]}"
+write_conf "$conf" "[secret-agent]\nsa-ca-file = \"$work/new\"\nsa-cafile = \"\"\n"
 expect 1 "CA file $work/new" "${sa[@]}"
 write_conf "$conf" "[secret-agent]\nsa-cafile = \"$work/old\"\n"
 expect 1 "CA file $work/old" "${sa[@]}"
@@ -549,8 +591,31 @@ ln -s "$work/linked/sub" "$work/include/sub"
 expect 1 "$agent 127.0.0.1 port 2$" "${sa[@]}"
 rm -r "$work/include/a.conf" "$work/include/sub" "$work/linked"
 
+# A Kubernetes ConfigMap or Secret volume holds each file in a dated directory
+# and as a link to it: the file is loaded once, and skipped once.
+write_conf "$conf" "[include]\ndirectory = \"$work/include\"\n"
+mkdir "$work/include/..2026_12_18"
+printf '[asvalidation]\nno-such-key = 1\n' >"$work/include/..2026_12_18/bad.conf"
+ln -s ..2026_12_18 "$work/include/..data"
+ln -s ..data/bad.conf "$work/include/bad.conf"
+expect 1 "Error while connecting" --only-config-file "$conf" "${base[@]}" -o "$out"
+checks=$((checks + 1))
+
+if [ "$(grep -c '^Skipped config file' "$work/stderr")" != 1 ]; then
+	echo "  FAIL: a ConfigMap's file wasn't skipped once:"
+	grep '^Skipped' "$work/stderr" | sed 's/^/    /'
+	failures=$((failures + 1))
+fi
+
+rm -r "$work/include/..2026_12_18" "$work/include/..data" "$work/include/bad.conf"
+
 # Deep nesting overflowed the parser's stack.
 deep=$(printf '%*s' 100000 '' | tr ' ' '[')
+printf '[asvalidation]\nnamespace = %s\n' "$deep" >"$conf"
+expect 1 "Error in config file \[0:$conf\]: line 2: nested too deep" \
+	--only-config-file "$conf" "${base[@]}" -o "$out"
+not_started
+deep=$(printf '%*s' 100000 '' | sed 's/ /{a=/g')
 printf '[asvalidation]\nnamespace = %s\n' "$deep" >"$conf"
 expect 1 "Error in config file \[0:$conf\]: line 2: nested too deep" \
 	--only-config-file "$conf" "${base[@]}" -o "$out"

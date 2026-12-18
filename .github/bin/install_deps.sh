@@ -16,7 +16,15 @@ function build_libyaml_static() {
 	echo "${LIBYAML_SHA256}  yaml.tar.gz" | sha256sum -c -
 	tar -xzf yaml.tar.gz
 	cd "yaml-${LIBYAML_VERSION}"
-	./configure --prefix=/usr --libdir=/usr/lib64 --enable-static --disable-shared CFLAGS="-O2 -fPIC -fstack-protector-strong -D_FORTIFY_SOURCE=2"
+	# Ubuntu's compiler sets _FORTIFY_SOURCE, to 3, at -O2 by itself, and a -D
+	# would lower it to 2.
+	local cflags="-O2 -fPIC -fstack-protector-strong"
+
+	if ! cc -O2 -dM -E - </dev/null | grep -q _FORTIFY_SOURCE; then
+		cflags+=" -D_FORTIFY_SOURCE=2"
+	fi
+
+	./configure --prefix=/usr --libdir=/usr/lib64 --enable-static --disable-shared CFLAGS="$cflags"
 	make -j"$(nproc)"
 	make install
 	popd
