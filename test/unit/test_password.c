@@ -385,6 +385,14 @@ agent_case(const char *name, const char *value, agent_mode mode, uint8_t *buf,
 	free(buf);
 }
 
+// A SIGPIPE handler other than SIG_IGN, so the test needn't depend on the one
+// it inherits: a CI runner can start it with SIGPIPE ignored.
+static void
+on_pipe(int sig)
+{
+	(void)sig;
+}
+
 static void
 test_agent(void)
 {
@@ -393,6 +401,11 @@ test_agent(void)
 	size_t sz;
 	uint8_t *buf = secret_answer(SECRET, strlen(SECRET), &sz);
 
+	struct sigaction mine = { .sa_handler = on_pipe };
+	struct sigaction inherited;
+
+	sigemptyset(&mine.sa_mask);
+	sigaction(SIGPIPE, &mine, &inherited);
 	agent_start(&a, &sa, AGENT_ANSWERS, buf, sz);
 	check_is("secret", "secrets:res:key", false, &sa, SECRET);
 	agent_stop(&a, &sa);
@@ -404,9 +417,9 @@ test_agent(void)
 	// the request, and restored after.
 	struct sigaction now;
 
-	sigaction(SIGPIPE, NULL, &now);
+	sigaction(SIGPIPE, &inherited, &now);
 	expect(a.pipe_ignored, "secret", "SIGPIPE wasn't ignored during the request");
-	expect(now.sa_handler == SIG_DFL, "secret", "SIGPIPE wasn't restored");
+	expect(now.sa_handler == on_pipe, "secret", "SIGPIPE wasn't restored");
 	agent_start(&a, &sa, AGENT_ANSWERS, buf, sz);
 	check_is("secret, no resource", "secrets:key", false, &sa, SECRET);
 	agent_stop(&a, &sa);
