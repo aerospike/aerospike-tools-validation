@@ -24,9 +24,11 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <citrusleaf/alloc.h>
 #include <citrusleaf/cf_b64.h>
+#include <citrusleaf/cf_clock.h>
 
 #include <utils.h>
 
@@ -41,6 +43,12 @@
 // A JSON string decoded to UTF-8, at most this long, which covers namespace,
 // set and digest. A longer user key string is read with its own buffer.
 #define SHORT_STR_SZ 256
+
+// as_vector computes its list's size in 32 bits and doubles its capacity, so
+// it holds at most this many records.
+#ifndef RECHECK_MAX_RECS
+#define RECHECK_MAX_RECS ((uint32_t)((UINT32_MAX / 2 + 1) / sizeof(recheck_rec)))
+#endif
 
 typedef struct json_in_s {
 	const char *p;
@@ -491,6 +499,29 @@ read_user_key(json_in *in, recheck_rec *r)
 	return false;
 }
 
+// A set name in base64: its bytes, fewer than AS_SET_MAX_SIZE, and no NUL.
+static bool
+read_set_b64(json_in *in, char set[AS_SET_MAX_SIZE])
+{
+	uint8_t text[SHORT_STR_SZ];
+	size_t len;
+	uint8_t dec[SHORT_STR_SZ];
+	uint32_t dec_len = 0;
+
+	if (! read_string(in, text, sizeof(text), &len) || len == 0 ||
+			cf_b64_decoded_buf_size((uint32_t)len) > sizeof(dec) ||
+			! cf_b64_validate_and_decode((char *)text, (uint32_t)len, dec,
+					&dec_len) ||
+			dec_len == 0 || dec_len >= AS_SET_MAX_SIZE ||
+			memchr(dec, 0, dec_len) != NULL) {
+		return false;
+	}
+
+	memcpy(set, dec, dec_len);
+	set[dec_len] = '\0';
+	return true;
+}
+
 static void
 rec_free(recheck_rec *r)
 {
@@ -533,6 +564,12 @@ recheck_parse_line(const char *line, size_t len, const char *ns,
 	bool has_version = false;
 	bool has_ns = false;
 	bool has_digest = false;
+	// The set as text, whose bytes that weren't UTF-8 the report replaced, and
+	// as set_b64, the bytes themselves, which the report adds for such a set.
+	uint8_t set_text[SHORT_STR_SZ];
+	size_t set_text_len = 0;
+	bool has_set_text = false;
+	bool has_set_b64 = false;
 
 	memset(out, 0, sizeof(*out));
 
@@ -583,14 +620,13 @@ recheck_parse_line(const char *line, size_t len, const char *ns,
 				has_ns = ok;
 			}
 			else if (strcmp(key, "set") == 0) {
-				uint8_t s[SHORT_STR_SZ];
-
-				ok = read_string(&in, s, sizeof(s), &n) &&
-						n < AS_SET_MAX_SIZE;
-
-				if (ok) {
-					memcpy(out->set, s, n + 1);
-				}
+				ok = read_string(&in, set_text, sizeof(set_text),
+						&set_text_len);
+				has_set_text = ok;
+			}
+			else if (strcmp(key, "set_b64") == 0) {
+				ok = read_set_b64(&in, out->set);
+				has_set_b64 = ok;
 			}
 			else if (strcmp(key, "digest") == 0) {
 				uint8_t s[SHORT_STR_SZ];
@@ -655,6 +691,15 @@ recheck_parse_line(const char *line, size_t len, const char *ns,
 		goto fail;
 	}
 
+	if (has_set_text && ! has_set_b64) {
+		if (set_text_len >= AS_SET_MAX_SIZE) {
+			snprintf(why, why_sz, "bad set");
+			goto fail;
+		}
+
+		memcpy(out->set, set_text, set_text_len + 1);
+	}
+
 	return true;
 
 fail:
@@ -695,6 +740,15 @@ recheck_load(FILE *fp, const char *name, const char *ns, as_vector *recs)
 
 		if (! recheck_parse_line(line, len, ns, &r, why, sizeof(why))) {
 			err("%s line %" PRIu64 ": %s", name, line_no, why);
+			ok = false;
+			break;
+		}
+
+		if (recs->size >= RECHECK_MAX_RECS) {
+			err("%s line %" PRIu64 ": the report has more than %" PRIu32
+					" lines; recheck it in parts", name, line_no,
+					(uint32_t)RECHECK_MAX_RECS);
+			rec_free(&r);
 			ok = false;
 			break;
 		}
@@ -781,5 +835,107 @@ recheck_key(const recheck_rec *r, const char *ns, as_key *key)
 		break;
 	default:
 		break;
+	}
+}
+
+void
+recheck_run_job(const recheck_job *job, recheck_job_result *res)
+{
+	uint32_t rps = job->records_per_second;
+	uint32_t step = rps != 0 && rps < RECHECK_BATCH ? rps : RECHECK_BATCH;
+
+	memset(res, 0, sizeof(*res));
+
+	for (uint32_t off = 0; off < job->n; off += step) {
+		if (*job->stop) {
+			res->stopped = true;
+			break;
+		}
+
+		uint32_t k = job->n - off < step ? job->n - off : step;
+		const recheck_rec *recs = job->recs + off;
+		cf_clock start = cf_getms();
+		as_batch_records *batch = as_batch_records_create(k);
+
+		for (uint32_t i = 0; i < k; i++) {
+			as_batch_read_record *r = as_batch_read_reserve(batch);
+
+			as_key_init_digest(&r->key, job->ns, recs[i].set, recs[i].digest);
+			r->read_all_bins = true;
+			// A row the read doesn't reach, as when a node times out, would
+			// otherwise read as an empty record.
+			r->result = AEROSPIKE_NO_RESPONSE;
+		}
+
+		as_error ae;
+
+		as_error_reset(&ae);
+
+		// With one record or node failing, the read returns an error but
+		// fills the other rows, so its rows are what count.
+		as_status status = job->read(job->udata, &ae, batch);
+
+		for (uint32_t i = 0; i < k; i++) {
+			as_batch_read_record *r = as_vector_get(&batch->list, i);
+			const recheck_rec *want = &recs[i];
+
+			if (*job->stop) {
+				res->stopped = true;
+				break;
+			}
+
+			if (r->result == AEROSPIKE_ERR_RECORD_NOT_FOUND) {
+				res->not_found++;
+				continue;
+			}
+
+			if (r->result != AEROSPIKE_OK) {
+				if (res->not_read++ == 0) {
+					res->first_status = r->result == AEROSPIKE_NO_RESPONSE &&
+							status != AEROSPIKE_OK ? status : r->result;
+					memcpy(res->first_digest, want->digest,
+							sizeof(as_digest_value));
+				}
+
+				continue;
+			}
+
+			if (want->has_gen && r->record.gen != want->gen) {
+				res->changed++;
+			}
+
+			// The record's key: its namespace, set and digest, and the user
+			// key the report had, so its report line can repeat it.
+			as_key saved = r->record.key;
+
+			recheck_key(want, job->ns, &r->record.key);
+
+			if (! job->check(job->udata, &r->record)) {
+				res->stopped = true;
+			}
+
+			r->record.key = saved;
+
+			if (res->stopped) {
+				break;
+			}
+		}
+
+		as_batch_records_destroy(batch);
+
+		if (res->stopped || *job->stop) {
+			res->stopped = true;
+			break;
+		}
+
+		// k records at rps a second take k * 1000 / rps ms.
+		if (rps != 0) {
+			uint64_t want_ms = (uint64_t)k * 1000 / rps;
+			uint64_t took_ms = cf_getms() - start;
+
+			if (took_ms < want_ms) {
+				usleep((useconds_t)((want_ms - took_ms) * 1000));
+			}
+		}
 	}
 }

@@ -1,12 +1,31 @@
 ## Breaking Changes
 asvalidation 3.0.0 changes its output. Scripts that read the 2.x output file,
 the summary log lines or the `--machine` file need changes, and a few options
-were removed. `--parallel` and the `parallel` config key now set how many scans
-each node serves at once (default 1), not how many nodes are scanned at once
-(default 10); with `--node-list` they still count nodes. The fixes and exit
-codes 0, 3 and 4 are unchanged. Exit code 1 now also covers a config-file
-error, after which 2.4.0 exited 0 without scanning. The checks add language
-blob findings and count truncated list and map headers as Corrupted.
+were removed. Besides:
+
+* `--parallel` and the `parallel` config key now set how many scans each node
+  serves at once (default 1), not how many nodes are scanned at once (default
+  10); with `--node-list` they still count nodes.
+* Exit codes 0, 3 and 4 keep their meaning. Exit code 1 now also covers errors
+  after which 2.4.0 went on, or exited 0 without scanning: a config-file error
+  or a named config file that can't be read, a value out of range, a set name
+  over 63 characters, more than one set before Aerospike Database 5.2, an `-o`
+  path that isn't a regular file, `--services-alternate` when the node has no
+  `alternate-access-address`, and the removed options and config keys.
+* `--cdt-fix-ordered-list-unique` writes only the list bin and keeps the TTL. A
+  record that changed since it was read is left as it is and counts under "Fix
+  failed". It also fixes lists that 2.4.0 skipped beside vector findings or a
+  bin nested too deep.
+* A password that starts with `env:`, `env-b64:`, `b64:`, `file:` or `secrets:`
+  must be given as `b64:`. A TLS key password typed at the prompt is used as
+  typed.
+* TLS connections use TLS 1.3 by default, and a 2.x `--tls-cipher-suite` list
+  doesn't limit it.
+* Only the owner can read the report file. The Docker image runs as user
+  65532, so writing to a mounted directory needs `docker run --user`.
+* The checks add language blob findings, and count as Corrupted a list or map
+  header that's cut short or claims more elements than its bytes can hold.
+
 See [UPGRADING.md](https://github.com/aerospike/aerospike-tools-validation/blob/3.0.0/UPGRADING.md#upgrading-asvalidation-from-2x-to-30).
 
 ## New Features
@@ -33,6 +52,7 @@ See [UPGRADING.md](https://github.com/aerospike/aerospike-tools-validation/blob/
 ## Bug Fixes
 * [TOOLS-4743] - (ASVALIDATION) `-s` and the `set` config key take a comma-separated list of sets, as the documentation says. 2.4.0 looked for one set named by the whole list. A set name longer than 63 characters is now refused; it was cut short. More than one set needs Aerospike Database 5.2 or later.
 * [TOOLS-4743] - (ASVALIDATION) `--cdt-fix-ordered-list-unique` could undo an update an application made since the record was read, and bring back a record deleted since. It now checks the record's generation, writes only the list bin, and keeps the TTL. A record that changed counts under "Fix failed".
+* [TOOLS-4743] - (ASVALIDATION) `--cdt-fix-ordered-list-unique` now fixes a list that holds no vector bytes while other bins of the record hold vector findings, and a list beside a bin nested too deep. 2.4.0 skipped those fixes. Each fix writes the list bin alone, which the server checks without the record's other bins.
 * [TOOLS-4743] - (ASVALIDATION) A string or blob in a list or map that claims a length near 4 GiB could be read past its end and crash the run. It's now reported as Corrupted.
 * [TOOLS-4743] - (ASVALIDATION) A map with many double, list or map keys could hold up the run for minutes. Those keys are now sorted too, and the keys with a NaN inside, which can't be sorted, are compared for a bounded time.
 * [TOOLS-4743] - (ASVALIDATION) Don't crash on a long TLS name in `--node-list`, or on a config file nested very deep, or hang on one with an unclosed array. Refuse numbers out of range in `-L` and the config file.

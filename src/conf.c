@@ -70,7 +70,7 @@ static bool stop_run = false;
 static bool config_str(toml_table_t *curtab, const char *name, void *ptr);
 static bool config_int(toml_table_t *curtab, const char *name, int64_t min, int64_t max, int64_t *val);
 static bool config_bool(toml_table_t *curtab, const char *name, void *ptr);
-static bool config_parse_file(const char *fname, toml_table_t **tab, bool optional, char errbuf[]);
+static bool config_parse_file(const char *fname, toml_table_t **tab, bool optional, bool *passed_over, char errbuf[]);
 static bool load_file(void *c, const char *instance, const char *fname, int level, bool optional);
 static void note_skipped(void *c, const char *path);
 
@@ -102,10 +102,18 @@ load_file(void *c, const char *instance, const char *fname, int level,
 	toml_table_t *conftab = NULL;
 
 	char errbuf[ERR_BUF_SIZE] = {""};
-	if (! config_parse_file(fname, &conftab, optional, errbuf)) {
+	bool passed_over = false;
+
+	if (! config_parse_file(fname, &conftab, optional, &passed_over, errbuf)) {
 		status = false;
 	}
 	else if (! conftab) {
+		// A default file passed over may hold the agent's settings, as a
+		// skipped one in an include directory may.
+		if (passed_over) {
+			note_skipped(c, fname);
+		}
+
 		status = true;
 	}
 	else {
@@ -565,14 +573,17 @@ config_include(toml_table_t *conftab, void *c, const char *instance, int level)
 	return true;
 }
 
+// '*passed_over' is set for a default file that's there but can't be read.
 static bool
 config_parse_file(const char *fname, toml_table_t **tab, bool optional,
-		char errbuf[])
+		bool *passed_over, char errbuf[])
 {
 	FILE *fp = fopen(fname, "r");
 
 	if (! fp) {
-		if (optional && errno == ENOENT) {
+		// No such file, or a part of its path isn't a directory, so it can't
+		// be there.
+		if (optional && (errno == ENOENT || errno == ENOTDIR)) {
 			return true;
 		}
 
@@ -581,6 +592,7 @@ config_parse_file(const char *fname, toml_table_t **tab, bool optional,
 		if (optional) {
 			fprintf(stderr, "Warning: cannot read config file %s: %s\n", fname,
 					strerror(errno));
+			*passed_over = true;
 			return true;
 		}
 

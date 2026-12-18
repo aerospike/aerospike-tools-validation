@@ -19,12 +19,18 @@
 // it refuses, and one record per digest.
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
+#include <aerospike/as_bytes.h>
 #include <aerospike/as_key.h>
+#include <aerospike/as_record.h>
 #include <aerospike/as_vector.h>
+#include <citrusleaf/cf_clock.h>
 
 #include <recheck.h>
+#include <report.h>
 
 static uint32_t g_checks;
 static uint32_t g_failures;
@@ -253,12 +259,353 @@ test_key(void)
 	free(r.key_buf);
 }
 
+// recheck_load() of 'text', with standard error kept in 'log'.
+static bool
+load_logged(const char *text, as_vector *recs, char *log, size_t log_sz)
+{
+	FILE *in = fmemopen((void *)text, strlen(text), "r");
+	FILE *tmp = tmpfile();
+
+	fflush(stderr);
+
+	int saved = dup(STDERR_FILENO);
+
+	dup2(fileno(tmp), STDERR_FILENO);
+
+	bool ok = recheck_load(in, "mem", "test", recs);
+
+	fflush(stderr);
+	dup2(saved, STDERR_FILENO);
+	close(saved);
+
+	ssize_t n = pread(fileno(tmp), log, log_sz - 1, 0);
+
+	log[n < 0 ? 0 : n] = 0;
+	fclose(tmp);
+	fclose(in);
+	return ok;
+}
+
+// This test's build sets RECHECK_MAX_RECS to 3: 3 lines load, the same digest
+// thrice making one record, and a 4th line stops the load, naming the limit
+// and the line.
+static void
+test_max_recs(void)
+{
+	static const char one[] =
+			"{\"version\":1,\"namespace\":\"test\",\"digest\":\"" D1 "\"}\n";
+	char text[4 * sizeof(one)] = "";
+	char log[512];
+	as_vector recs;
+
+	for (int i = 0; i < 3; i++) {
+		strcat(text, one);
+	}
+
+	as_vector_init(&recs, sizeof(recheck_rec), 1);
+	expect(load_logged(text, &recs, log, sizeof(log)), "3 lines", log);
+	expect(recs.size == 1, "3 lines", "not one record");
+	recheck_destroy(&recs);
+
+	strcat(text, one);
+	as_vector_init(&recs, sizeof(recheck_rec), 1);
+	expect(! load_logged(text, &recs, log, sizeof(log)), "4 lines", "accepted");
+	expect(strstr(log, "mem line 4: the report has more than 3 lines") != NULL,
+			"4 lines", log);
+	recheck_destroy(&recs);
+}
+
+// Whether two user keys are the same type and value.
+static bool
+same_key(const as_val *a, const as_val *b)
+{
+	if (as_val_type(a) != as_val_type(b)) {
+		return false;
+	}
+
+	switch (as_val_type(a)) {
+	case AS_INTEGER:
+		return as_integer_get((const as_integer *)a) ==
+				as_integer_get((const as_integer *)b);
+	case AS_STRING: {
+		const as_string *sa = (const as_string *)a;
+		const as_string *sb = (const as_string *)b;
+
+		return as_string_len((as_string *)sa) == as_string_len((as_string *)sb) &&
+				memcmp(sa->value, sb->value, as_string_len((as_string *)sa)) == 0;
+	}
+	case AS_BYTES: {
+		const as_bytes *ba = (const as_bytes *)a;
+		const as_bytes *bb = (const as_bytes *)b;
+
+		return ba->size == bb->size &&
+				(ba->size == 0 || memcmp(ba->value, bb->value, ba->size) == 0);
+	}
+	default:
+		return false;
+	}
+}
+
+// A record of set 'set' with user key 'key', as report_format() writes it.
+static void
+format_line(report_line *line, const char *set, as_val *key)
+{
+	as_record rec;
+	record_report rr = { 0 };
+	uint8_t buf[3] = { 0 };
+	as_bytes b;
+	as_bin bin;
+
+	as_record_inita(&rec, 0);
+	as_key_init_digest(&rec.key, "test", set, (const uint8_t *)
+			"\x8d\xf2\x38\xaf\xfe\xc6\xf8\xe3\xa2\xc2\x2d\x6c\x54\xc9"
+			"\x1c\x5b\xc4\xf3\xff\x81");
+	rec.key.valuep = (as_key_value *)key;
+	rr.gen = 7;
+	as_bytes_init_wrap(&b, buf, sizeof(buf), false);
+	as_bytes_set_type(&b, AS_BYTES_LIST);
+	strcpy(bin.name, "l");
+	bin.valuep = (as_bin_value *)&b;
+	report_add(&rr, &bin, LABEL_PADDING, true);
+	report_format(line, &rec, &rr, "T", false);
+	report_destroy(&rr);
+}
+
+// Report lines that report_format() writes read back as the record's set,
+// digest, generation and user key: a set that isn't UTF-8 through set_b64,
+// and each type of key, an empty bytes key too.
+static void
+test_round_trip(void)
+{
+	static uint8_t raw[] = { 0x00, 0xff, 'x' };
+	as_integer i;
+	as_string str;
+	as_bytes bytes;
+	as_bytes empty;
+	static const struct {
+		const char *name;
+		const char *set;
+		bool b64;
+	} sets[] = {
+		{ "no set", "", false },
+		{ "UTF-8 set", "caf\xc3\xa9", false },
+		{ "set not UTF-8", "a\xff" "b", true },
+		{ "63 bytes not UTF-8", "\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9"
+				"\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9"
+				"\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9"
+				"\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9"
+				"\xe9\xe9\xe9\xe9\xe9\xe9\xe9\xe9", true }
+	};
+
+	as_integer_init(&i, -42);
+	as_string_init(&str, "k\xc3\xa9y", false);
+	as_bytes_init_wrap(&bytes, raw, sizeof(raw), false);
+	as_bytes_init_wrap(&empty, raw, 0, false);
+
+	as_val *keys[] = { NULL, (as_val *)&i, (as_val *)&str, (as_val *)&bytes,
+			(as_val *)&empty };
+	recheck_key_type types[] = { RECHECK_KEY_NONE, RECHECK_KEY_INTEGER,
+			RECHECK_KEY_STRING, RECHECK_KEY_BYTES, RECHECK_KEY_BYTES };
+
+	for (size_t si = 0; si < sizeof(sets) / sizeof(sets[0]); si++) {
+		for (size_t ki = 0; ki < sizeof(keys) / sizeof(keys[0]); ki++) {
+			report_line line = { 0 };
+			recheck_rec r;
+			char why[RECHECK_WHY_SZ] = "";
+			char name[96];
+
+			snprintf(name, sizeof(name), "round trip, %s, key %zu",
+					sets[si].name, ki);
+			format_line(&line, sets[si].set, keys[ki]);
+			expect((strstr(line.buf, "\"set_b64\"") != NULL) == sets[si].b64,
+					name, line.buf);
+
+			if (! recheck_parse_line(line.buf, line.len, "test", &r, why,
+					sizeof(why))) {
+				expect(false, name, why);
+				report_line_free(&line);
+				continue;
+			}
+
+			expect(strcmp(r.set, sets[si].set) == 0, name, "set");
+			expect(r.digest[0] == 0x8d && r.digest[19] == 0x81, name,
+					"digest");
+			expect(r.has_gen && r.gen == 7, name, "generation");
+			expect(r.key_type == types[ki], name, "user key type");
+
+			as_key key;
+
+			recheck_key(&r, "test", &key);
+			expect(strcmp(key.set, sets[si].set) == 0, name, "key's set");
+
+			if (keys[ki] == NULL) {
+				expect(key.valuep == NULL, name, "a user key");
+			}
+			else {
+				expect(key.valuep != NULL &&
+						same_key((as_val *)key.valuep, keys[ki]),
+						name, "user key value");
+			}
+
+			as_key_destroy(&key);
+			free(r.key_buf);
+			report_line_free(&line);
+		}
+	}
+
+	// set_b64 must decode to a set name.
+	check_bad("set_b64 not base64", "{\"version\":1,\"namespace\":\"test\","
+			"\"set_b64\":\"!!!!\",\"digest\":\"" D1 "\"}", "bad set_b64");
+	check_bad("set_b64 with a NUL", "{\"version\":1,\"namespace\":\"test\","
+			"\"set_b64\":\"YQBi\",\"digest\":\"" D1 "\"}", "bad set_b64");
+	check_bad("set_b64 of 64 bytes", "{\"version\":1,\"namespace\":\"test\","
+			"\"set_b64\":\"YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh"
+			"YWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ==\",\"digest\":\"" D1 "\"}", "bad set_b64");
+	check_bad("set of 64 bytes", "{\"version\":1,\"namespace\":\"test\","
+			"\"set\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\","
+			"\"digest\":\"" D1 "\"}", "bad set");
+}
+
+// A batch read that gives each row of the job, in turn, the planned result,
+// and returns the planned status. NO_RESPONSE leaves a row as the read found
+// it.
+typedef struct fake_s {
+	const as_status *results;
+	uint32_t next;
+	as_status status;
+	uint32_t checked;
+	uint8_t seen[8]; // the first digest byte of each record checked
+	uint32_t stop_after; // set stop after this many checks; 0 for never
+	volatile bool *stop;
+} fake;
+
+static as_status
+fake_read(void *udata, as_error *ae, as_batch_records *batch)
+{
+	fake *f = udata;
+
+	for (uint32_t i = 0; i < batch->list.size; i++) {
+		as_batch_read_record *r = as_vector_get(&batch->list, i);
+		as_status want = f->results[f->next++];
+
+		if (want != AEROSPIKE_NO_RESPONSE) {
+			r->result = want;
+		}
+
+		if (want == AEROSPIKE_OK) {
+			r->record.gen = 8;
+		}
+	}
+
+	if (f->status != AEROSPIKE_OK) {
+		as_error_update(ae, f->status, "fake");
+	}
+
+	return f->status;
+}
+
+static bool
+fake_check(void *udata, as_record *rec)
+{
+	fake *f = udata;
+
+	expect(strcmp(rec->key.set, "s") == 0, "job", "the key's set");
+	f->seen[f->checked++] = rec->key.digest.value[0];
+
+	if (f->checked == f->stop_after) {
+		*f->stop = true;
+	}
+
+	return true;
+}
+
+// One job of n records, whose digests start 1, 2, ..., each read with the
+// planned result, and the read returning 'status'.
+static void
+run_job(fake *f, recheck_job_result *res, uint32_t n, const as_status *results,
+		as_status status, uint32_t rps, uint32_t stop_after)
+{
+	static volatile bool stop;
+	recheck_rec recs[8];
+
+	memset(recs, 0, sizeof(recs));
+
+	for (uint32_t i = 0; i < n; i++) {
+		recs[i].digest[0] = (uint8_t)(i + 1);
+		strcpy(recs[i].set, "s");
+		recs[i].has_gen = true;
+		recs[i].gen = 7;
+	}
+
+	stop = false;
+	*f = (fake){ .results = results, .status = status, .stop_after = stop_after,
+			.stop = &stop };
+
+	recheck_job job = { .recs = recs, .n = n, .ns = "test",
+			.records_per_second = rps, .read = fake_read, .check = fake_check,
+			.udata = f, .stop = &stop };
+
+	recheck_run_job(&job, res);
+}
+
+// This test's build sets RECHECK_BATCH to 2, so a job of 3 or 4 records takes
+// two reads. A record that can't be read is counted, with the first one's
+// digest and status, and the others are still checked. A stop is seen at the
+// next record, and skips the -L pause.
+static void
+test_job(void)
+{
+	fake f;
+	recheck_job_result res;
+
+	// The reads return BATCH_FAILED, as the client does when a record fails,
+	// and fill the other rows.
+	static const as_status mixed[] = { AEROSPIKE_OK,
+			AEROSPIKE_ERR_RECORD_NOT_FOUND, AEROSPIKE_ERR_PARAM,
+			AEROSPIKE_OK };
+
+	run_job(&f, &res, 4, mixed, AEROSPIKE_BATCH_FAILED, 0, 0);
+	expect(f.checked == 2 && f.seen[0] == 1 && f.seen[1] == 4, "mixed",
+			"not the two records read");
+	expect(res.not_found == 1, "mixed", "not found");
+	expect(res.changed == 2, "mixed", "changed");
+	expect(res.not_read == 1 && res.first_status == AEROSPIKE_ERR_PARAM &&
+			res.first_digest[0] == 3, "mixed", "not read");
+	expect(! res.stopped, "mixed", "stopped");
+
+	// Every read fails: one node, or the whole cluster, timed out.
+	static const as_status none[] = { AEROSPIKE_NO_RESPONSE,
+			AEROSPIKE_NO_RESPONSE, AEROSPIKE_NO_RESPONSE };
+
+	run_job(&f, &res, 3, none, AEROSPIKE_ERR_TIMEOUT, 0, 0);
+	expect(f.checked == 0, "timeout", "a record checked");
+	expect(res.not_read == 3 && res.first_status == AEROSPIKE_ERR_TIMEOUT &&
+			res.first_digest[0] == 1, "timeout", "not read");
+
+	// A stop during the first record's check.
+	static const as_status ok[] = { AEROSPIKE_OK, AEROSPIKE_OK, AEROSPIKE_OK };
+
+	run_job(&f, &res, 3, ok, AEROSPIKE_OK, 0, 1);
+	expect(f.checked == 1 && res.stopped, "stop", "records checked after it");
+
+	// The same at 1 record a second, which would pause 1 s after each.
+	cf_clock start = cf_getms();
+
+	run_job(&f, &res, 3, ok, AEROSPIKE_OK, 1, 1);
+	expect(f.checked == 1 && res.stopped, "stop with -L 1",
+			"records checked after it");
+	expect(cf_getms() - start < 500, "stop with -L 1", "paused");
+}
+
 int
 main(void)
 {
 	test_lines();
 	test_load();
 	test_key();
+	test_max_recs();
+	test_round_trip();
+	test_job();
 
 	printf("test_recheck: %u checks, %u failures\n", g_checks, g_failures);
 

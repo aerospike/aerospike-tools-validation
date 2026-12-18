@@ -327,102 +327,83 @@ scan_callback(const as_val *val, void *cont)
 	return true;
 }
 
-// Keys per batch read, and so per --recheck job.
-#define RECHECK_BATCH 1000
+// What --recheck's batch reads and checks need.
+typedef struct recheck_ctx_s {
+	per_node_context *pnc;
+	as_policy_batch policy;
+} recheck_ctx;
+
+static as_status
+recheck_read(void *udata, as_error *ae, as_batch_records *batch)
+{
+	recheck_ctx *c = udata;
+
+	return aerospike_batch_read(c->pnc->conf->as, ae, &c->policy, batch);
+}
+
+static bool
+recheck_check(void *udata, as_record *rec)
+{
+	recheck_ctx *c = udata;
+
+	return check_record(c->pnc, rec);
+}
 
 ///
 /// Reads one --recheck job's records by digest, in batches of at most
 /// RECHECK_BATCH, and checks each as a scanned record is checked. With
 /// --records-per-second, the reads of this job are paced to its share.
 ///
-/// @result  The first batch read's error, or AEROSPIKE_OK.
+/// @result  An error if a record couldn't be read, after the job's other
+///          records were checked; otherwise AEROSPIKE_OK.
 ///
 static as_status
 recheck_batch(per_node_context *pnc, const backup_thread_args *args,
 		as_error *ae)
 {
 	backup_config *conf = pnc->conf;
-	const recheck_rec *recs = (const recheck_rec *)conf->recheck_v.list +
-			args->batch_start;
-	uint32_t n = args->batch_count;
-	uint32_t rps = args->records_per_second;
-	uint32_t step = rps != 0 && rps < RECHECK_BATCH ? rps : RECHECK_BATCH;
-	as_policy_batch policy;
+	recheck_ctx c = { .pnc = pnc };
 
-	as_policy_batch_init(&policy);
+	as_policy_batch_init(&c.policy);
 	// The list and map bins come as their stored bytes, as a scan's do.
-	policy.deserialize = false;
-	policy.concurrent = true;
-	policy.base.socket_timeout = conf->policy->base.socket_timeout;
-	policy.base.total_timeout = 0;
+	c.policy.deserialize = false;
+	c.policy.concurrent = true;
+	c.policy.base.socket_timeout = conf->policy->base.socket_timeout;
+	c.policy.base.total_timeout = 0;
 
-	for (uint32_t off = 0; off < n && ! stop; off += step) {
-		uint32_t k = n - off < step ? n - off : step;
-		cf_clock start = cf_getms();
-		as_batch_records *batch = as_batch_records_create(k);
+	recheck_job job = {
+		.recs = (const recheck_rec *)conf->recheck_v.list + args->batch_start,
+		.n = args->batch_count,
+		.ns = conf->scan->ns,
+		.records_per_second = args->records_per_second,
+		.read = recheck_read,
+		.check = recheck_check,
+		.udata = &c,
+		.stop = &stop
+	};
+	recheck_job_result res;
 
-		for (uint32_t i = 0; i < k; i++) {
-			as_batch_read_record *r = as_batch_read_reserve(batch);
+	recheck_run_job(&job, &res);
+	atomic_add(&conf->recheck_not_found, res.not_found);
+	atomic_add(&conf->recheck_changed, res.changed);
 
-			as_key_init_digest(&r->key, conf->scan->ns, recs[off + i].set,
-					recs[off + i].digest);
-			r->read_all_bins = true;
+	// An error or an interrupt ends the run, as when a scan's callback stops
+	// it.
+	if (res.stopped) {
+		atomic_store(&pnc->failed, true);
+		return AEROSPIKE_OK;
+	}
+
+	if (res.not_read != 0) {
+		char hex[2 * sizeof(as_digest_value) + 1];
+
+		for (uint32_t i = 0; i < sizeof(as_digest_value); i++) {
+			snprintf(hex + 2 * i, 3, "%02x", res.first_digest[i]);
 		}
 
-		as_status status = aerospike_batch_read(conf->as, ae, &policy, batch);
-
-		if (status != AEROSPIKE_OK) {
-			as_batch_records_destroy(batch);
-			return status;
-		}
-
-		for (uint32_t i = 0; i < k && ! stop && ! atomic_load(&pnc->failed);
-				i++) {
-			as_batch_read_record *r = as_vector_get(&batch->list, i);
-			const recheck_rec *want = &recs[off + i];
-
-			if (r->result == AEROSPIKE_ERR_RECORD_NOT_FOUND) {
-				atomic_incr(&conf->recheck_not_found);
-				continue;
-			}
-
-			if (r->result != AEROSPIKE_OK) {
-				as_batch_records_destroy(batch);
-				return as_error_update(ae, r->result, "batch read of a record");
-			}
-
-			if (want->has_gen && r->record.gen != want->gen) {
-				atomic_incr(&conf->recheck_changed);
-			}
-
-			// The record's key: its namespace, set and digest, and the user
-			// key the report had, so its report line can repeat it.
-			as_key saved = r->record.key;
-
-			recheck_key(want, conf->scan->ns, &r->record.key);
-
-			if (! check_record(pnc, &r->record)) {
-				atomic_store(&pnc->failed, true);
-			}
-
-			r->record.key = saved;
-		}
-
-		as_batch_records_destroy(batch);
-
-		if (atomic_load(&pnc->failed)) {
-			break;
-		}
-
-		// k records at rps a second take k * 1000 / rps ms.
-		if (rps != 0) {
-			uint64_t want_ms = (uint64_t)k * 1000 / rps;
-			uint64_t took_ms = cf_getms() - start;
-
-			if (took_ms < want_ms) {
-				usleep((useconds_t)((want_ms - took_ms) * 1000));
-			}
-		}
+		return as_error_update(ae, res.first_status, "%u of %u records not "
+				"read; the first, digest %s: %s", res.not_read, args->batch_count,
+				hex, as_error_string(res.first_status));
 	}
 
 	return AEROSPIKE_OK;
@@ -520,8 +501,9 @@ backup_thread_func(void *cont)
 			if (ae.code == AEROSPIKE_OK) {
 				err("Scan of %s aborted", args.label);
 			} else {
-				err("Error while running the scan of %s - code %d: %s at %s:%d", args.label,
-						ae.code, ae.message, ae.file, ae.line);
+				err("Error while %s %s - code %d: %s at %s:%d", args.recheck ?
+						"reading" : "running the scan of", args.label, ae.code,
+						ae.message, ae.file, ae.line);
 			}
 		}
 
@@ -1822,6 +1804,13 @@ main(int32_t argc, char **argv)
 	char *config_fname = NULL;
 	bool read_conf_files = true;
 	bool read_only_conf_file = false;
+	// Which of the options that choose what a scan reads, which --recheck
+	// refuses, were on the command line rather than from a config file.
+	bool cli_set = false;
+	bool cli_node_list = false;
+	bool cli_max_records = false;
+	bool cli_prefer_racks = false;
+	bool cli_bin_list = false;
 	char *instance = NULL;
 
 	// Reset to optind (internal variable)
@@ -1919,6 +1908,7 @@ main(int32_t argc, char **argv)
 		case 's':
 			cf_free(conf.set_list);
 			conf.set_list = safe_strdup(optarg);
+			cli_set = true;
 			break;
 
 		case 'd':
@@ -1957,7 +1947,9 @@ main(int32_t argc, char **argv)
 			goto cleanup1;
 
 		case 'B':
+			cf_free(conf.bin_list);
 			conf.bin_list = safe_strdup(optarg);
+			cli_bin_list = true;
 			break;
 
 		case 'X':
@@ -1974,7 +1966,9 @@ main(int32_t argc, char **argv)
 			break;
 
 		case 'l':
+			cf_free(conf.node_list);
 			conf.node_list = safe_strdup(optarg);
+			cli_node_list = true;
 			break;
 
 		case 'm':
@@ -2028,7 +2022,9 @@ main(int32_t argc, char **argv)
 			break;
 
 		case PREFER_RACKS_OPT:
+			cf_free(conf.prefer_racks);
 			conf.prefer_racks = safe_strdup(optarg);
+			cli_prefer_racks = true;
 			break;
 
 		case TLS_OPT_LOG_SESSION_INFO:
@@ -2147,6 +2143,7 @@ main(int32_t argc, char **argv)
 			}
 
 			conf.max_records = tmp;
+			cli_max_records = true;
 			break;
 
 		case RECHECK_OPT:
@@ -2163,6 +2160,35 @@ main(int32_t argc, char **argv)
 	if (optind < argc) {
 		err("Unexpected trailing argument %s", argv[optind]);
 		goto cleanup1;
+	}
+
+	// --recheck reads the records a report names, so the options that choose
+	// what a scan reads don't apply, and are refused on the command line. A
+	// config file other runs share can set them too: its set, max-records and
+	// prefer-racks are passed over, but its node-list and bin_list are
+	// refused, since without them the run would connect elsewhere or check
+	// bins the report's run skipped.
+	if (conf.recheck_file != NULL) {
+		const char *other = cli_set ? "--set" :
+				conf.partition_str != NULL ? "--partition-list" :
+				cli_node_list ? "--node-list" :
+				cli_max_records ? "--max-records" :
+				cli_prefer_racks ? "--prefer-racks" :
+				cli_bin_list ? "--bin-list" :
+				conf.node_list != NULL ? "node-list from a config file" :
+				conf.bin_list != NULL ? "bin_list from a config file" : NULL;
+
+		if (other != NULL) {
+			err("--recheck reads the records a report names, so it can't be "
+					"used with %s", other);
+			goto cleanup1;
+		}
+
+		cf_free(conf.set_list);
+		conf.set_list = NULL;
+		cf_free(conf.prefer_racks);
+		conf.prefer_racks = NULL;
+		conf.max_records = 0;
 	}
 
 	const char *bad_sa = sa_config_set_address(&conf.sa, sa_address, sa_port);
@@ -2269,22 +2295,7 @@ main(int32_t argc, char **argv)
 		goto cleanup1;
 	}
 
-	// --recheck reads the records a report names, so the options that choose
-	// what a scan reads don't apply.
 	if (conf.recheck_file != NULL) {
-		const char *other = conf.set_list != NULL ? "--set" :
-				conf.partition_str != NULL ? "--partition-list" :
-				conf.node_list != NULL ? "--node-list" :
-				conf.max_records != 0 ? "--max-records" :
-				conf.prefer_racks != NULL ? "--prefer-racks" :
-				conf.bin_list != NULL ? "--bin-list" : NULL;
-
-		if (other != NULL) {
-			err("--recheck reads the records a report names, so it can't be "
-					"used with %s", other);
-			goto cleanup1;
-		}
-
 		bool from_stdin = strcmp(conf.recheck_file, "-") == 0;
 		FILE *in = from_stdin ? stdin : fopen(conf.recheck_file, "r");
 

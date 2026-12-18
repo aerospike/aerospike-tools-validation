@@ -89,10 +89,10 @@ function build_packages() {
 
 # Fails unless the binary is position independent, resolves and write-protects
 # its relocations at startup, and has stack protection and FORTIFY_SOURCE
-# checks, in its own code and in the C client's.
+# checks, in its own objects and in the C client's.
 function assert_hardening() {
 	local bin="bin/asvalidation"
-	local header segments dynamic symbols client fail=0
+	local header segments dynamic symbols own client fail=0
 
 	header=$(readelf -hW "$bin")
 	segments=$(readelf -lW "$bin")
@@ -116,8 +116,20 @@ function assert_hardening() {
 		fail=1
 	fi
 
-	# The binary's symbols can't show which objects have the checks, so look at
+	# The binary's symbols can't show which objects have the checks, since the
+	# libraries it links import the same functions. So look at asvalidation's
+	# own objects, without the bundled Secret Agent client and jansson, and at
 	# the client's library.
+	own=$(nm -uA obj/*.o 2>/dev/null | grep -Ev '^obj/(sa|jansson)_')
+	if ! grep -q __stack_chk_fail <<<"$own"; then
+		echo "asvalidation's objects have no stack protection" >&2
+		fail=1
+	fi
+	if ! grep -qE '__[a-z]+_chk$' <<<"$(grep -v __stack_chk_fail <<<"$own")"; then
+		echo "asvalidation's objects aren't built with FORTIFY_SOURCE" >&2
+		fail=1
+	fi
+
 	client=$(nm -u "$CLIENTREPO"/target/*/lib/libaerospike.a 2>/dev/null)
 	if ! grep -q __stack_chk_fail <<<"$client"; then
 		echo "the C client has no stack protection" >&2

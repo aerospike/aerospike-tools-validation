@@ -136,6 +136,7 @@ static const uint8_t MAP_NONSTORAGE_WALK_CORRUPT[] = {
 };
 
 static uint8_t g_deep[66];
+static uint8_t g_deep_padded[67]; // g_deep and a byte of padding
 static uint8_t g_deep_empty[65];
 
 
@@ -479,17 +480,15 @@ test_labels(void)
 static void
 test_fix_results(void)
 {
-	tbin deep[] = {
-		{ "l", AS_BYTES_LIST, ORDERED_312, sizeof(ORDERED_312) },
-		{ "d", AS_BYTES_LIST, g_deep, sizeof(g_deep) }
-	};
+	// The fix of a list nested too deep would write it whole. A list beside
+	// it is fixed, which needs a client, so isn't tested here.
+	tbin deep = { "d", AS_BYTES_LIST, g_deep_padded, sizeof(g_deep_padded) };
 
-	check_report("list out of order, beside a list nested too deep", deep, 2,
-			MODE_FULL, true, "l Order fixable skipped: record has a bin nested "
-			"too deep; d Rejected by server 8.2+ unfixable");
-	check_report("list out of order, beside a list nested too deep", deep, 2,
-			MODE_FULL, false, "l Order fixable; d Rejected by server 8.2+ "
-			"unfixable");
+	check_report("padded list nested too deep", &deep, 1, MODE_FULL, true,
+			"d Rejected by server 8.2+ unfixable; d Padding fixable skipped: "
+			"bin is nested too deep");
+	check_report("padded list nested too deep", &deep, 1, MODE_FULL, false,
+			"d Rejected by server 8.2+ unfixable; d Padding fixable");
 
 	tbin bad_key = { "l", AS_BYTES_LIST, ORDERED_BAD_KEY,
 			sizeof(ORDERED_BAD_KEY) };
@@ -592,6 +591,8 @@ main(void)
 {
 	memset(g_deep, 0x91, 65);
 	g_deep[65] = 0x01;
+	memcpy(g_deep_padded, g_deep, sizeof(g_deep));
+	g_deep_padded[sizeof(g_deep)] = 0x00;
 	memset(g_deep_empty, 0x91, 64);
 	g_deep_empty[64] = 0x90;
 

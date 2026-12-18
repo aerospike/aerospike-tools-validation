@@ -300,11 +300,14 @@ $(DIR_TEST_BIN)/test_sets: $(DIR_TEST)/test_sets.c $(DIR_SRC)/utils.c $(INCS) \
 	$(CC) $(TEST_CFLAGS) -fno-sanitize=alignment $(TEST_INCLUDES) -o $@ \
 		$(DIR_TEST)/test_sets.c $(DIR_SRC)/utils.c $(TEST_LIBRARIES)
 
+# RECHECK_MAX_RECS and RECHECK_BATCH are lowered so the test can reach them.
 $(DIR_TEST_BIN)/test_recheck: $(DIR_TEST)/test_recheck.c $(DIR_SRC)/recheck.c \
+		$(DIR_SRC)/report.c $(DIR_SRC)/textbuf.c $(DIR_SRC)/vector_check.c \
 		$(DIR_SRC)/utils.c $(INCS) | $(DIR_TEST_BIN)
-	$(CC) $(TEST_CFLAGS) -fno-sanitize=alignment $(TEST_INCLUDES) -o $@ \
-		$(DIR_TEST)/test_recheck.c $(DIR_SRC)/recheck.c $(DIR_SRC)/utils.c \
-		$(TEST_LIBRARIES)
+	$(CC) $(TEST_CFLAGS) -fno-sanitize=alignment $(TEST_INCLUDES) \
+		-DRECHECK_MAX_RECS=3u -DRECHECK_BATCH=2u -o $@ $(DIR_TEST)/test_recheck.c \
+		$(DIR_SRC)/recheck.c $(DIR_SRC)/report.c $(DIR_SRC)/textbuf.c \
+		$(DIR_SRC)/vector_check.c $(DIR_SRC)/utils.c $(TEST_LIBRARIES)
 
 $(DIR_TEST_BIN)/test_password: $(DIR_TEST)/test_password.c $(DIR_SRC)/password.c \
 		$(DIR_SRC)/utils.c $(MODULE_OBJ) $(INCS) | $(DIR_TEST_BIN)
