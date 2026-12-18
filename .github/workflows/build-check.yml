@@ -27,7 +27,8 @@ defaults:
     shell: bash
 
 env:
-  # The C client asvalidation links. Keep in step with .build.yml.
+  # The C client asvalidation links. Keep in step with the other workflows and
+  # the README's build steps.
   C_CLIENT_VERSION: "8.0.0"
   # The commit of that tag. It is what's built, since a tag can move.
   C_CLIENT_SHA: "dd87f5dc0c0708befc00b0417055243c4f41ddf2"
