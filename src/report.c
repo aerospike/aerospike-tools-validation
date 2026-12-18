@@ -128,6 +128,31 @@ utf8_len(const uint8_t *s, size_t n)
 	return len;
 }
 
+// Whether all n bytes at s are well-formed UTF-8.
+static bool
+utf8_valid(const char *s, size_t n)
+{
+	const uint8_t *p = (const uint8_t *)s;
+	const uint8_t *end = p + n;
+
+	while (p < end) {
+		if (*p < 0x80) {
+			p++;
+			continue;
+		}
+
+		size_t len = utf8_len(p, (size_t)(end - p));
+
+		if (len == 0) {
+			return false;
+		}
+
+		p += len;
+	}
+
+	return true;
+}
+
 // A JSON string, escaped per RFC 8259. A byte that doesn't start well-formed
 // UTF-8 becomes U+FFFD, so the line stays valid UTF-8.
 static void
@@ -432,8 +457,18 @@ report_format(report_line *line, const as_record *rec,
 	line_json_str(line, rec->key.ns, strlen(rec->key.ns));
 
 	if (rec->key.set[0] != 0) {
+		size_t set_len = strlen(rec->key.set);
+
 		textbuf_str(line, ",\"set\":");
-		line_json_str(line, rec->key.set, strlen(rec->key.set));
+		line_json_str(line, rec->key.set, set_len);
+
+		// The server takes any bytes in a set name. For a name that isn't
+		// UTF-8, which "set" can't hold as it is, the bytes themselves, so
+		// --recheck reads the record in its own set.
+		if (! utf8_valid(rec->key.set, set_len)) {
+			textbuf_str(line, ",\"set_b64\":");
+			line_b64(line, (const uint8_t *)rec->key.set, (uint32_t)set_len);
+		}
 	}
 
 	textbuf_printf(line, ",\"partition\":%u,\"digest\":\"",

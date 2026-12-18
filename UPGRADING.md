@@ -120,11 +120,24 @@ Recommended procedure:
 
 # Upgrading asvalidation from 2.x to 3.0
 
-asvalidation 3.0 runs the same fixes as 2.4, and keeps exit codes 0, 3 and 4.
-Exit code 1 now also covers a config-file error, after which 2.4 exited 0
-without scanning. The checks add language blob findings and count truncated
-list and map headers as Corrupted. What changes besides is its output, a few
-options, and how it scans.
+asvalidation 3.0 runs the same kinds of fixes as 2.4, and exit codes 0, 3 and
+4 keep their meaning. Its output changes, and so do a few options and how it
+scans. Besides, each described below:
+
+* More errors exit with code 1, where 2.4 went on or exited 0 without
+  scanning: config-file errors and named config files that can't be read,
+  values out of range, set names over 63 characters, more than one set before
+  Aerospike Database 5.2, an `-o` path that isn't a regular file,
+  `--services-alternate` without an `alternate-access-address`, and the
+  removed options and keys.
+* The list fix writes only the list bin, keeps the TTL, leaves a record that
+  changed since it was read, and fixes lists that 2.4 skipped.
+* A password that starts with a source prefix, and a TLS key password typed at
+  the prompt, are read differently. TLS 1.3 is the default.
+* The report file is the owner's only, and the Docker image runs as user 65532.
+* The checks add language blob findings, and count more damaged list and map
+  headers as Corrupted.
+
 Scripts that read the output of 2.x need the changes below. Upgrading the
 `aerospike-asvalidation` package replaces 2.4.x, and installing 2.4.x again
 rolls it back; nothing else depends on the version you ran.
@@ -223,6 +236,11 @@ A file named with `--config-file` or `[include]`'s `file` that can't be read
 also stops the run; 2.4 went on without it. A link to a file in an `[include]`
 directory is now followed; 2.4 passed over it.
 
+2.4 passed over a `[secret-agent]` section. 3.0 reads it in every config file,
+and a value it refuses there stops the run, even when no password uses
+`secrets:`: for example `sa-timeout = -1`, which asbackup 4.5.9 and older
+accepted.
+
 `-o` refuses a path that's there and isn't a regular file, such as
 `/dev/stdout`: use `-o -` for standard output. With `-r`, 2.4 removed it, which
 as root could delete a device such as `/dev/null`.
@@ -242,8 +260,8 @@ as root could delete a device such as `/dev/null`.
   miscount the second.
 * `--fail-on-invalid-keys` exits with code 5 when a map key is one that
   Aerospike Database 7.1 and later refuse. Codes 3 and 4 take precedence.
-  Without the option, the exit codes are those of 2.x, but for the config-file
-  errors above.
+  Without the option, exit codes 0, 3 and 4 mean what they did in 2.x, and
+  exit code 1 covers the errors listed at the top.
 * `--max-records` checks about N records, to sample the data before a full
   run. `--prefer-racks`, `--tls-name` and `--tls-log-session-info`, which the
   2.x documentation listed but 2.x rejected, now work.
@@ -274,7 +292,9 @@ as root could delete a device such as `/dev/null`.
   the whole list, so both could undo an application's update, and bring back a
   record deleted meanwhile. In 3.0 such a record is left as it is and counts
   under "Fix failed"; run the fix again for it. The fix now writes only the list
-  bin and keeps the record's TTL.
+  bin and keeps the record's TTL. It also fixes a list that holds no vector
+  bytes while other bins hold vector findings, and a list beside a bin nested
+  too deep, which 2.4 skipped.
 * `--password` and the `password` key take the password from an environment
   variable, base64, a file or the Aerospike Secret Agent, so it needn't be on the
   command line, and `--tls-keyfile-password` takes base64 and the Secret Agent
@@ -286,7 +306,11 @@ as root could delete a device such as `/dev/null`.
   of range. 2.x cut them to 32 bits, so `-L 4294967296` meant no limit.
 * The Docker image runs as user 65532, not root. To write a report to a mounted
   directory, or read a key file only you can read, add
-  `--user "$(id -u):$(id -g)"` to `docker run`.
+  `--user "$(id -u):$(id -g)"` to `docker run`. The same goes for config
+  files: `/root/.aerospike/astools.conf` isn't read, and an
+  `/etc/aerospike/astools.conf` only root can read is passed over with a
+  warning. Mount config files readable by the user the container runs as, and
+  name one outside `/etc/aerospike` with `--config-file`.
 * `--recheck FILE` reads only the records a findings report names, by digest,
   and checks and fixes them, so a fix run, a check that the fixes held and a
   retry don't each scan the whole namespace. See the

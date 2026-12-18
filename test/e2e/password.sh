@@ -13,6 +13,8 @@
 # - The Secret Agent is asked over TLS with --sa-ca-file, and not when its
 #   certificate isn't from that CA or doesn't name it.
 # - A client key's password comes from the Secret Agent too.
+# - A password typed at the prompt, for the user and for the client key, is
+#   used as typed, even when it looks like env:.
 # - asvalidation exits with code 1 for a secret that isn't there, and no log
 #   holds a password.
 #
@@ -68,11 +70,20 @@ start_agent() {
 	docker run "${args[@]}" "$image_agent" --config-file "/work/$1.yaml" >/dev/null
 }
 
-# Runs asvalidation as the user, and sets rc.
+# Runs asvalidation as the user, and sets rc. With $typed set, it runs on a
+# terminal, and $typed is typed at each password prompt.
 validate() {
 	rc=0
-	run bin/asvalidation -h "$host" -n test -o "$work/report.ndjson" -r -v -U asval "$@" \
-		>"$work/out" 2>"$work/log" || rc=$?
+
+	if [ -n "${typed:-}" ]; then
+		python3 test/e2e/type_at_prompt.py "$typed" $exec_prefix bin/asvalidation \
+			-h "$host" -n test -o "$work/report.ndjson" -r -v -U asval "$@" \
+			>"$work/log" 2>&1 || rc=$?
+		: >"$work/out"
+	else
+		run bin/asvalidation -h "$host" -n test -o "$work/report.ndjson" -r -v -U asval "$@" \
+			>"$work/out" 2>"$work/log" || rc=$?
+	fi
 
 	! grep -qE 'xyzzy|eHl6enk' "$work/log" "$work/out" || fail "$*: logged a password"
 }
@@ -202,6 +213,21 @@ expect_login "secrets:" "${alone[@]}" "${tls[@]}" --tls-keyfile-password=secrets
 expect_login "b64:" "${alone[@]}" "${tls[@]}" "--tls-keyfile-password=b64:$(b64 "$key_password")"
 expect_refused "secrets:, a wrong password" "error while connecting" "${alone[@]}" \
 	"${tls[@]}" --tls-keyfile-password=secrets:asval:wrong "${sa[@]}"
+
+# A bare -P or --tls-keyfile-password asks on the terminal, which doesn't show
+# what's typed. What's typed is the password, even when it looks like env:.
+echo "===== passwords typed at the prompt"
+export ASVAL_KEY_PASSWORD=$key_password
+typed=$password
+expect_login "the user's password" "${alone[@]}" -P
+typed=env:ASVAL_PASSWORD
+expect_refused "the user's password, env:" "error while connecting" "${alone[@]}" -P
+typed=$key_password
+expect_login "the key's password" "${alone[@]}" "${tls[@]}" --tls-keyfile-password
+typed=env:ASVAL_KEY_PASSWORD
+expect_refused "the key's password, env:" "error while connecting" "${alone[@]}" \
+	"${tls[@]}" --tls-keyfile-password
+typed=
 
 if [ "$failures" -ne 0 ]; then
 	echo "password e2e: $failures failure(s)"

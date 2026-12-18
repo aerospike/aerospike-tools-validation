@@ -989,8 +989,8 @@ gc_valid(aerospike *as, const char *ns, const gc_data *d)
 	check(stored_gen(as, ns, k) == 1, "written", k, NULL);
 }
 
-// A record with a vector finding and a list that needs the padding fix, which
-// rewrites the whole record, read back padded.
+// A record with a vector finding and a list that needs the padding fix, read
+// back padded.
 static as_record *
 read_padded(aerospike *as, const char *ns, const char *k, const gc_data *d,
 		const tbuf *list)
@@ -1012,31 +1012,37 @@ read_padded(aerospike *as, const char *ns, const char *k, const gc_data *d,
 	return read;
 }
 
-// Without --vector-fix, the padding fix is skipped: its whole-record write
-// would carry the vector finding.
+// The padding fix writes its own bin only, so without --vector-fix it still
+// runs on a list that holds no vector bytes, beside a vector finding.
 static void
-gc_list_fix_skipped(aerospike *as, const char *ns, const gc_data *d)
+gc_padding_fix_beside(aerospike *as, const char *ns, const gc_data *d)
 {
-	const char *k = "gc-list-fix-skipped";
+	const char *k = "gc-padding-fix-beside";
 	backup_config bc;
+	as_status st;
 	as_record *read = read_padded(as, ns, k, d, &d->clean);
 
 	record_report rr = { 0 };
 
 	reset_bc(&bc, false, true);
 	run_check(as, read, &bc, &rr);
-	check(bc.cdt_fix_skipped_vector == 1 && bc.cdt_list.fixed == 0,
-			"the list fix wasn't skipped", k, NULL);
-	check(fix_is(&rr, "c", LABEL_PADDING, FIX_SKIPPED,
-			"vector findings left in the record"),
-			"the report doesn't say the list fix was skipped", k, NULL);
+	check(bc.cdt_fix_skipped_vector == 0 && bc.cdt_list.fixed == 1,
+			"the padding fix didn't run", k, NULL);
+	check(fix_is(&rr, "c", LABEL_PADDING, FIX_FIXED, NULL),
+			"the report doesn't say the list was fixed", k, NULL);
 	report_destroy(&rr);
 	as_record_destroy(read);
-	check(stored_gen(as, ns, k) == 1, "written", k, NULL);
+
+	as_record *after = get_raw(as, ns, k, &st);
+
+	check(after != NULL && after->gen == 2 &&
+			bytes_are(find_bin(after, "c"), AS_BYTES_LIST, &d->clean) &&
+			! finding_fixed(after, d),
+			"the padding fix wasn't stored, or wrote the vector finding", k, NULL);
+	as_record_destroy(after);
 }
 
-// With --vector-fix, the padding fix runs after the vector fix, and its
-// whole-record write keeps the vector fix.
+// With --vector-fix, the padding fix runs after the vector fix, and keeps it.
 static void
 gc_list_fix_after(aerospike *as, const char *ns, const gc_data *d)
 {
@@ -1422,9 +1428,10 @@ gc_list_fix_clean(aerospike *as, const char *ns, const gc_data *d)
 	as_record_destroy(after);
 }
 
-// A record with a list nested too deep skips its list fixes. With vector
-// bytes, a padded list and map the vector fix wrote count as fixed, since the
-// write dropped the padding. Without, the padded list is left alone.
+// A list nested too deep doesn't hold back the fixes of the record's other
+// bins, which write those bins alone. With vector bytes, a padded list and
+// map the vector fix wrote count as fixed, since the write dropped the
+// padding. Without, the padding fix writes the list.
 static void
 gc_padded_deep(aerospike *as, const char *ns, const gc_data *d, bool vectors)
 {
@@ -1472,8 +1479,8 @@ gc_padded_deep(aerospike *as, const char *ns, const gc_data *d, bool vectors)
 				bc.cdt_depth_over == 1, "counters", k, NULL);
 	}
 	else {
-		check(bc.vector.cdt_bins == 0 && bc.cdt_list.fixed == 0 &&
-				bc.cdt_fix_skipped_depth == 1 && bc.cdt_depth_over == 1,
+		check(bc.vector.cdt_bins == 0 && bc.cdt_list.fixed == 1 &&
+				bc.cdt_fix_skipped_depth == 0 && bc.cdt_depth_over == 1,
 				"counters", k, NULL);
 	}
 
@@ -1481,7 +1488,7 @@ gc_padded_deep(aerospike *as, const char *ns, const gc_data *d, bool vectors)
 
 	as_record *after = get_raw(as, ns, k, &st);
 
-	check(after != NULL && after->gen == (vectors ? 2 : 1) &&
+	check(after != NULL && after->gen == 2 &&
 			bytes_are(find_bin(after, "c"), AS_BYTES_LIST,
 					vectors ? &d->l_fixed : &d->clean) &&
 			bytes_are(find_bin(after, "d"), AS_BYTES_LIST, &d->clean) &&
@@ -1757,7 +1764,7 @@ gencheck(aerospike *as, const char *ns)
 	gc_deleted(as, ns, &d);
 	gc_ordered(as, ns, &d);
 	gc_valid(as, ns, &d);
-	gc_list_fix_skipped(as, ns, &d);
+	gc_padding_fix_beside(as, ns, &d);
 	gc_list_fix_after(as, ns, &d);
 	gc_padded_vector_list(as, ns, &d);
 	gc_order_fix(as, ns, &d);
@@ -1817,7 +1824,7 @@ gencheck(aerospike *as, const char *ns)
 	tb_free(&bad);
 
 	static const char *done[] = { "gc-updated", "gc-ordered", "gc-valid",
-			"gc-list-fix-skipped", "gc-list-fix-after", "gc-padded-vector-list",
+			"gc-padding-fix-beside", "gc-list-fix-after", "gc-padded-vector-list",
 			"gc-order-fix", "gc-order-fix-unfixable", "gc-order-fix-updated",
 			"gc-order-fix-vector", "gc-list-fix-stale", "gc-two-list-fixes",
 			"gc-list-fix-clean", "gc-padded-deep",

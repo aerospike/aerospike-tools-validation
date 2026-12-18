@@ -108,7 +108,7 @@ A minimal set of options to run this tool.
 |Invalid Keys|A map in the bin, at any depth, has a key that Aerospike Database 7.1 and later refuse: anything but an integer, a string, or a blob of the generic blob type. Empty strings and empty generic blobs are accepted.|This type of error is unfixable without your manual intervention.|
 |Order|The bin has elements out of order.|In a list, can be fixed by reordering it with the --cdt-fix-ordered-list-unique option. Not fixable in a map. See server version requirements in Recommendations and Server Versions for When to Run asvalidation.|
 |Padding|The bin has garbage bytes after the valid list or map.|In a list, can be fixed by truncating the extra bytes with the --cdt-fix-ordered-list-unique option. Not fixable in a map. See server version requirements in Recommendations and Server Versions for When to Run asvalidation.|
-|Rejected by server 8.2+|A list or map that holds elements or flags is nested deeper than 64 levels. An empty ordered list or map holds its order flags, so it counts here.|Not fixable by this tool. Reduce the nesting in the application before upgrading. The list fix skips records with such bins, but `--vector-fix` still rewrites their other vector findings.|
+|Rejected by server 8.2+|A list or map that holds elements or flags is nested deeper than 64 levels. An empty ordered list or map holds its order flags, so it counts here.|Not fixable by this tool. Reduce the nesting in the application before upgrading. The list fix skips such a bin, but the record's other bins are still fixed.|
 |Only via empty lists/maps|Only empty lists or maps without flags are nested deeper than 64 levels. Server 8.2.0 accepts the record, but server 8.2.1+ rejects it and C client 7.6+ and UDFs cannot read it.|Not fixable by this tool. Reduce the nesting in the application.|
 |Malformed vector|A bin of particle type 16 fails one of server 8.2.1's vector rules, counted under the first it fails: Short, Version, Element type, No dimensions, Too many dimensions, Size or Non-finite.|Can be fixed with `--vector-fix`, which rewrites the bin as a blob with the same bytes.|
 |List/Map bins with vector bytes|A list element, map value or map key is bytes with subtype 16, found before the walk reaches a part nested deeper than 64 levels. Such a bin also counts under the depth lines. Server 8.2.1 refuses the bin even when the bytes form a valid vector.|Can be fixed with `--vector-fix`, which changes the subtype to 4 (blob), except in a map key or inside an ordered list.|
@@ -120,7 +120,7 @@ asvalidation can be run in the following modes. Records without findings are lef
 
 * "Validation" mode discovers problems and produces a report.
 * "Fix" mode, triggered by the --cdt-fix-ordered-list-unique option, attempts to correct discovered problems where possible.
-* Vector fix mode, triggered by the --vector-fix option, rewrites what server 8.2.1 refuses as a vector. It can be combined with either mode above. In fix mode, the list fix of a record that holds vector findings waits for the vector fix, then runs on the fixed values. While vector findings are left, with or without --vector-fix, only an order fix of a list that holds no vector bytes itself still runs, since it writes that bin alone. The other list fixes of such a record are skipped. After a vector fix write fails for another reason, such as the record changing since it was read, every list fix of the record is skipped.
+* Vector fix mode, triggered by the --vector-fix option, rewrites what server 8.2.1 refuses as a vector. It can be combined with either mode above. In fix mode, the list fixes of a record that holds vector findings wait for the vector fix, then run on the fixed values. While vector findings are left, with or without --vector-fix, a list that holds vector bytes itself isn't fixed. The fixes of the record's other lists still run, since each writes its bin alone. After a vector fix write fails for another reason, such as the record changing since it was read, every list fix of the record is skipped.
 * Language blob fix mode, triggered by the --language-blob-fix option, rewrites language-specific blobs as blobs. It can be combined with the modes above, and with --vector-fix it writes both kinds of fix to a record at once. Language blobs left in a record don't hold back its list fixes.
 
 You should probably run asvalidation first in validation mode to see the kinds of errors it discovers before running it in fix mode to fix them.
@@ -134,7 +134,7 @@ You should probably run asvalidation first in validation mode to see the kinds o
 | `-n NAMESPACE` or `--namespace NAMESPACE` | - | Namespace to validate. **Mandatory.** |
 | `-s SETS` or `--set SETS` | All sets | The sets to validate, as a comma-separated list. More than one set needs Aerospike Database 5.2 or later. |
 | `-B  BIN1,BIN2,...` or `--bin-list BIN1,BIN2,...` | All bins | The bins to validate. |
-| `--recheck FILE` | - | Read the records a findings report names, by digest, instead of scanning; `-` reads the report from standard input. See [Rechecking a report](#rechecking-a-report). Cannot be combined with `-s`, `-X`, `-l`, `-B`, `--max-records` or `--prefer-racks`. |
+| `--recheck FILE` | - | Read the records a findings report names, by digest, instead of scanning; `-` reads the report from standard input. See [Rechecking a report](#rechecking-a-report). Cannot be combined with `-s`, `-X`, `-l`, `-B`, `--max-records` or `--prefer-racks`. From a config file, `set`, `max-records` and `prefer-racks` are passed over, and `node-list` or `bin_list` stops the run with exit code 1. |
 | `--max-records N` | All records | Check at most about `N` records in all, to sample the data before a full run. The cap is divided among the scans, then among the nodes, so a run can check fewer. Works with `-X`, `-l` and the fix options; a fix run fixes only the records it checks. |
 
 ### Partition scanning validation options
@@ -308,7 +308,10 @@ The other options, among them `--recheck`, `--partition-list`, `--remove-files`
 and the check, fix and `--fail-on` options, are for the command line only. A key
 that isn't listed stops the run with exit code 1, and so does a file named with
 `--config-file`, `--only-config-file` or `[include]`'s `file` that can't be
-read. A default file that's there but can't be read gets a warning.
+read. A default file that's there but can't be read gets a warning, and then,
+as after a skipped file below, a `secrets:` password isn't fetched. That
+includes a file in a directory the user can't search, as with `su`, which
+keeps `HOME`.
 
 Files in an `[include]` `directory` are read in turn, and a link to a file is
 followed, but not a link to a directory. A file there with an error is skipped,
@@ -367,9 +370,9 @@ Language blob bins: Java 1, C# 0, Python 0, Ruby 0, PHP 0, Erlang 0
   order and padded. "Fix skipped" counts the bins whose list fix was skipped,
   for any reason.
 * The depth counts are per bin. A fix run adds the list/map fixes skipped
-  because the record has a bin nested too deep, and "List fixes skipped for
-  vector findings": list fixes not applied because the record still holds
-  something server 8.2.1 refuses as a vector.
+  because the bin is nested too deep, and "List fixes skipped for vector
+  findings": list fixes not applied because the list still holds something
+  server 8.2.1 refuses as a vector, or the record's vector fix failed.
 * A malformed vector bin counts under the first rule it fails.
 * Without the map key check (`--no-cdt-check-map-keys`, `--vector-check-only`)
   there is no Invalid Keys column, and `--cdt-check-depth-only` and
@@ -448,6 +451,7 @@ findings:
 | `version` | The format version, 1. |
 | `detected_at` | The UTC time the record was checked. |
 | `namespace`, `set` | `set` is there only when the record has one. |
+| `set_b64` | There only when the set name isn't UTF-8, which the server allows: the name's bytes, in base64. `set` then has U+FFFD for each byte that isn't UTF-8, and `--recheck` reads the set from `set_b64`. |
 | `partition` | The partition ID, 0 to 4095. |
 | `digest` | 40 lowercase hex characters, the form `debug-record-meta` takes as `keyd=`. |
 | `user_key` | There only when the record stores its key: `type` (`integer`, `float`, `string` or `bytes`) and `value`. Bytes are base64. |
@@ -471,7 +475,7 @@ A failed or skipped fix has a `reason`:
 | `failed` | `error <code>: <message>`, from the server or the client |
 | `failed` | `the bytes are a map key or in an ordered list, or the bin is nested too deep or corrupted` |
 | `failed` | `the bytes could not be retyped` |
-| `skipped` | `record has a bin nested too deep` |
+| `skipped` | `bin is nested too deep` |
 | `skipped` | `bin has an invalid map key` |
 | `skipped` | `bin is corrupted` |
 | `skipped` | `vector findings left in the record` |
@@ -524,6 +528,13 @@ means every fix held. To pick which records to recheck, filter the report with
   are the ones used.
 * The records are read 1,000 at a time. `--parallel` sets how many batches are
   read at once, and `--records-per-second` limits the records read.
+* A record that can't be read, as when a node times out or the server refuses
+  the read, doesn't hold back the others. Once they're checked, the run exits
+  with code 1, and the log names the first such record's digest. The server
+  refuses to read a record named with another set than its own. Servers before
+  6.0 then refuse the whole batch it's in, from that node.
+* A report of more than 16,777,216 lines stops the run with exit code 1. Split
+  it, for example with `split -l 10000000`, and recheck each part.
 * The report repeats each record's set and user key from the line it was named
   on, since a batch read doesn't return the user key.
 * The summary adds `records_requested`, the report's records, each digest

@@ -98,13 +98,24 @@ def check_bin(where, b, fix_run, data):
 
 def check_record(where, r, fix_run, data):
     fields = [k for k in r]
-    want = ["version", "detected_at", "namespace", "set", "partition",
-            "digest", "user_key", "generation", "bins"]
+    want = ["version", "detected_at", "namespace", "set", "set_b64",
+            "partition", "digest", "user_key", "generation", "bins"]
 
     if fields != [k for k in want if k in r] or not all(
-            k in r for k in want if k not in ("set", "user_key")):
+            k in r for k in want if k not in ("set", "set_b64", "user_key")):
         problem(where, f"fields {fields}")
         return
+
+    if "set_b64" in r:
+        try:
+            raw = base64.b64decode(r["set_b64"], validate=True)
+            raw.decode("utf-8")
+            problem(where, f"set_b64 {r['set_b64']!r} is UTF-8")
+        except UnicodeDecodeError:
+            if "set" not in r:
+                problem(where, "set_b64 without set")
+        except ValueError:
+            problem(where, f"set_b64 {r['set_b64']!r}")
 
     if r["version"] != 1 or not TIME.match(r["detected_at"]):
         problem(where, f"version {r['version']} or time {r['detected_at']}")

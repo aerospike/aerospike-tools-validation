@@ -23,6 +23,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,6 +56,7 @@ typedef struct agent_s {
 	const void *answer;
 	size_t answer_sz;
 	char request[1024]; // as received, after the header
+	bool pipe_ignored; // SIGPIPE was ignored while the request came in
 	pthread_t thread;
 } agent;
 
@@ -171,6 +173,12 @@ agent_run(void *arg)
 			recv(fd, a->request, sz, MSG_WAITALL);
 		}
 	}
+
+	// The client is still in its request, waiting for the answer.
+	struct sigaction now;
+
+	sigaction(SIGPIPE, NULL, &now);
+	a->pipe_ignored = now.sa_handler == SIG_IGN;
 
 	if (a->mode == AGENT_ANSWERS) {
 		send(fd, a->answer, a->answer_sz, 0);
@@ -391,6 +399,14 @@ test_agent(void)
 	expect(strstr(a.request, "\"Resource\":\"res\"") != NULL &&
 			strstr(a.request, "\"SecretKey\":\"key\"") != NULL, "secret",
 			"wrong request");
+
+	// A write to an agent that hung up raises SIGPIPE, so it's ignored during
+	// the request, and restored after.
+	struct sigaction now;
+
+	sigaction(SIGPIPE, NULL, &now);
+	expect(a.pipe_ignored, "secret", "SIGPIPE wasn't ignored during the request");
+	expect(now.sa_handler == SIG_DFL, "secret", "SIGPIPE wasn't restored");
 	agent_start(&a, &sa, AGENT_ANSWERS, buf, sz);
 	check_is("secret, no resource", "secrets:key", false, &sa, SECRET);
 	agent_stop(&a, &sa);
@@ -439,11 +455,8 @@ test_agent(void)
 	agent_case("a 4 GiB answer", "secrets:r:k", AGENT_ANSWERS, buf, 8, NULL,
 			"response too big");
 
-	// The first write may go through. A later one raises SIGPIPE.
-	for (int i = 0; i < 20; i++) {
-		agent_case("agent hangs up", "secrets:r:k", AGENT_CLOSES, NULL, 0, NULL,
-				"could not get the password");
-	}
+	agent_case("agent hangs up", "secrets:r:k", AGENT_CLOSES, NULL, 0, NULL,
+			"could not get the password");
 
 	struct timespec t0;
 	struct timespec t1;

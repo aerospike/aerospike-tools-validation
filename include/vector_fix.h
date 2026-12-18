@@ -62,7 +62,7 @@ typedef struct vector_finding_s {
 // What vector_fix_record() leaves.
 typedef enum {
 	VECTOR_FIX_DONE, // no vector findings are left
-	// Vector findings are left, which a whole-record write would carry. The
+	// Vector findings are left, so a list that holds them isn't fixed. The
 	// record is as it was read, or as the fix just wrote it.
 	VECTOR_FIX_LEFT,
 	// A write failed for a reason other than the server refusing its values,
@@ -95,10 +95,11 @@ typedef enum {
 // lists/maps that hold other findings, then with only the type-16 bins. Each
 // list/map left is then written on its own, since the server may refuse one
 // for a reason the check didn't predict. After each write, the record is
-// changed to match, including its generation, so a list fix that rewrites
-// the whole record afterwards carries the change. Adds to the fix counters of
-// vst and lst, and marks each rewritten finding. Returns VECTOR_FIX_LEFT if
-// any vector finding is left, including when 'enabled' leaves vectors out.
+// changed to match, including its generation, so a list fix afterwards
+// writes over the fixed value and checks the new generation. Adds to the fix
+// counters of vst and lst, and marks each rewritten finding. Returns
+// VECTOR_FIX_LEFT if any vector finding is left, including when 'enabled'
+// leaves vectors out.
 vector_fix_outcome vector_fix_record(aerospike *as, as_record *rec,
 		as_vector *findings, uint32_t max_depth, uint32_t enabled,
 		vector_stats *vst, lang_stats *lst);

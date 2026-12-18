@@ -28,7 +28,10 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include <aerospike/aerospike_batch.h>
+#include <aerospike/as_error.h>
 #include <aerospike/as_key.h>
+#include <aerospike/as_record.h>
 #include <aerospike/as_vector.h>
 
 //==========================================================
@@ -59,6 +62,39 @@ typedef struct recheck_rec_s {
 
 #define RECHECK_WHY_SZ 128
 
+// Keys per batch read, and so per job.
+#ifndef RECHECK_BATCH
+#define RECHECK_BATCH 1000
+#endif
+
+// One job: 'n' records from 'recs', read in batches of at most RECHECK_BATCH.
+typedef struct recheck_job_s {
+	const recheck_rec *recs;
+	uint32_t n;
+	const char *ns;
+	// The job's share of --records-per-second, or 0.
+	uint32_t records_per_second;
+	// Reads a batch by digest. Each row comes with result
+	// AEROSPIKE_NO_RESPONSE, which a row the read didn't reach keeps.
+	as_status (*read)(void *udata, as_error *ae, as_batch_records *batch);
+	// Checks a record read, with its key rebuilt by recheck_key(). Returns
+	// false to stop the run.
+	bool (*check)(void *udata, as_record *rec);
+	void *udata;
+	// Set to stop the run, as on Ctrl-C.
+	volatile bool *stop;
+} recheck_job;
+
+// What a job read.
+typedef struct recheck_job_result_s {
+	uint64_t not_found; // deleted or expired since the report
+	uint64_t changed; // read at a generation other than the report's
+	uint32_t not_read; // read with another error, or not reached
+	as_status first_status; // the first record not read: why
+	as_digest_value first_digest; // and its digest
+	bool stopped; // check() returned false, or *stop was set
+} recheck_job_result;
+
 //==========================================================
 // Public API.
 //
@@ -82,3 +118,9 @@ void recheck_destroy(as_vector *recs);
 // Sets 'key' to the record's namespace, set and digest, and its user key when
 // the report had one, so a report line can repeat it.
 void recheck_key(const recheck_rec *r, const char *ns, as_key *key);
+
+// Reads and checks a job's records. A record that can't be read is counted,
+// and the others are still checked: the caller fails the job if any wasn't
+// read. With records_per_second, each batch is paced to it, unless the run
+// stopped.
+void recheck_run_job(const recheck_job *job, recheck_job_result *res);

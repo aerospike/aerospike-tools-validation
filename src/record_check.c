@@ -41,11 +41,11 @@ typedef struct list_fix_s {
 	as_bin *bin;
 	as_bytes_type type;
 	cdt_fix cf;
+	bool too_deep; // nested deeper than the server accepts
 } list_fix;
 
 // The per-record state of the checks.
 typedef struct record_state_s {
-	bool too_deep; // a list/map is nested deeper than the server accepts
 	record_report *report;
 	as_vector findings; // vector_finding
 	as_vector list_fixes; // list_fix
@@ -288,7 +288,6 @@ check_cdt_bin(as_bin *bin, backup_config *bc, uint32_t *deepest,
 
 	if ((walk_flags & CDT_WALK_OVER) != 0) {
 		atomic_incr(&bc->cdt_depth_over);
-		rs->too_deep = true;
 		report_add(rr, bin, LABEL_DEPTH_OVER, false);
 	}
 	else if ((walk_flags & CDT_WALK_EMPTY_OVER) != 0) {
@@ -388,7 +387,8 @@ check_cdt_bin(as_bin *bin, backup_config *bc, uint32_t *deepest,
 		return;
 	}
 
-	list_fix lf = { .bin = bin, .type = as_bytes_get_type(b), .cf = cf };
+	list_fix lf = { .bin = bin, .type = as_bytes_get_type(b), .cf = cf,
+			.too_deep = (walk_flags & CDT_WALK_OVER) != 0 };
 
 	as_vector_append(&rs->list_fixes, &lf);
 }
@@ -465,14 +465,6 @@ report_vector_fix(record_report *rr, const as_vector *findings, uint32_t enabled
 	}
 }
 
-// Whether a list fix runs while another bin of the record holds vector
-// findings. An order fix does. A padding fix waits for the vector fix.
-static bool
-runs_beside_vectors(const list_fix *lf)
-{
-	return lf->cf.nf_list_order;
-}
-
 // Runs the vector fix, then the list fixes, each of which writes only its own
 // bin. Sets each fix's result in the report.
 static void
@@ -510,12 +502,15 @@ fix_record(aerospike *as, as_record *rec, backup_config *bc, record_state *rs)
 			continue;
 		}
 
-		if (rs->too_deep) {
+		// The fix writes the whole list, which the server would refuse. A
+		// bin of the record nested too deep doesn't hold back the others:
+		// the server checks only the bins a write sends.
+		if (lf->too_deep) {
 			atomic_incr(&bc->cdt_fix_skipped_depth);
 			atomic_incr(lf->type == AS_BYTES_LIST ?
 					&bc->cdt_list.fix_skipped : &bc->cdt_map.fix_skipped);
 			set_list_fix(rs->report, lf->bin, FIX_SKIPPED,
-					"record has a bin nested too deep");
+					"bin is nested too deep");
 			continue;
 		}
 
@@ -523,16 +518,17 @@ fix_record(aerospike *as, as_record *rec, backup_config *bc, record_state *rs)
 			continue;
 		}
 
-		// While vector findings are left, only an order fix of a list that
-		// holds no vector bytes runs: servers refuse, or store again, the
-		// vector bytes of the list being written.
-		// Language blobs left don't count: servers accept them. After the
-		// vector or language blob write failed for another reason, none
-		// runs: the record may have changed since it was read.
+		// While vector findings are left, a list that holds vector bytes
+		// isn't fixed: servers refuse, or store again, the vector bytes of
+		// the list being written. The fix of a list without them runs, since
+		// it writes that bin alone. Language blobs left don't count: servers
+		// accept them. After the vector or language blob write failed for
+		// another reason, none runs: the record may have changed since it was
+		// read.
 		bool holds_vectors = vf != NULL && (vf->kinds & CDT_WALK_VECTOR) != 0;
 
-		if (vo == VECTOR_FIX_UNKNOWN || (vo == VECTOR_FIX_LEFT &&
-				(holds_vectors || ! runs_beside_vectors(lf)))) {
+		if (vo == VECTOR_FIX_UNKNOWN ||
+				(vo == VECTOR_FIX_LEFT && holds_vectors)) {
 			atomic_incr(&bc->cdt_fix_skipped_vector);
 			atomic_incr(&bc->cdt_list.fix_skipped);
 			set_list_fix(rs->report, lf->bin, FIX_SKIPPED,

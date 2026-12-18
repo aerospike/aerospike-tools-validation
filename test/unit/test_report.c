@@ -151,25 +151,24 @@ test_spec_examples(void)
 	strcpy(t.rec.key.ns, "test");
 	set_digest(&t.rec, "c27f0e5d19a3b8466e0f2d71a9c35b84e0d1f6a7");
 	t.rr.gen = 12;
-	report_add(&t.rr, add_bin(&t, 0, "tree", AS_BYTES_LIST, 1290, 0x91),
-			LABEL_DEPTH_OVER, false);
+	as_bin *tree = add_bin(&t, 0, "tree", AS_BYTES_LIST, 1290, 0x91);
 
-	finding *order = report_add(&t.rr, add_bin(&t, 1, "recent", AS_BYTES_LIST,
-			58, 0), LABEL_ORDER, true);
+	report_add(&t.rr, tree, LABEL_DEPTH_OVER, false);
 
-	report_set_fix(order, FIX_SKIPPED, "record has a bin nested too deep");
-	check_line("a list nested too deep, beside a skipped list", &t,
+	finding *order = report_add(&t.rr, tree, LABEL_ORDER, true);
+
+	report_set_fix(order, FIX_SKIPPED, "bin is nested too deep");
+	check_line("a list nested too deep, its fix skipped", &t,
 			"2026-12-08T23:02:13Z", false,
 			"{\"version\":1,\"detected_at\":\"2026-12-08T23:02:13Z\","
 			"\"namespace\":\"test\",\"partition\":4034,"
 			"\"digest\":\"c27f0e5d19a3b8466e0f2d71a9c35b84e0d1f6a7\","
 			"\"generation\":12,\"bins\":[{\"name\":\"tree\",\"type\":\"list\","
 			"\"particle_type\":20,\"size\":1290,\"findings\":[{\"label\":"
-			"\"Rejected by server 8.2+\",\"fixable\":false}]},{\"name\":"
-			"\"recent\",\"type\":\"list\",\"particle_type\":20,\"size\":58,"
-			"\"findings\":[{\"label\":\"Order\",\"fixable\":true,\"fix\":"
-			"\"skipped\",\"reason\":\"record has a bin nested too deep\"}]}]}\n");
-	destroy(&t, 2);
+			"\"Rejected by server 8.2+\",\"fixable\":false},{\"label\":"
+			"\"Order\",\"fixable\":true,\"fix\":\"skipped\",\"reason\":"
+			"\"bin is nested too deep\"}]}]}\n");
+	destroy(&t, 1);
 
 	t = (trec){ 0 };
 	as_key_init_int64(&t.rec.key, "test", "embeddings", 1001);

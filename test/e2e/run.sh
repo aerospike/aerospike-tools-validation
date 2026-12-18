@@ -302,6 +302,42 @@ check_recheck() {
 			fail "--recheck from $src: not the same records"
 	done
 
+	# A record named with another set: the server refuses to read it, and the
+	# other records are still checked before the run fails. Servers before 6.0
+	# refuse the whole batch the record is in.
+	python3 - "$work/first.ndjson" "$work/wrong-set.in" <<-'EOF'
+		import json, sys
+		lines = [json.loads(l) for l in open(sys.argv[1])]
+		lines[0]["set"] = "asval-other"
+		with open(sys.argv[2], "w") as f:
+		    for l in lines:
+		        f.write(json.dumps(l, separators=(",", ":")) + "\n")
+	EOF
+	local wrong not_read first
+	wrong=$(head -1 "$work/first.ndjson" | python3 -c 'import json, sys; print(json.load(sys.stdin)["digest"])')
+	rc=0
+	run bin/asvalidation -h "$host" -n test --recheck "$work/wrong-set.in" \
+		-o "$work/recheck.ndjson" -r 2>"$work/log" || rc=$?
+	got=$(python3 test/e2e/summary.py --lenient "$work/log" records_scanned)
+	read -r not_read first <<<"$(sed -n 's/.*: \([0-9]*\) of [0-9]* records not read; the first, digest \([0-9a-f]*\).*/\1 \2/p' "$work/log")"
+	echo "$1 --recheck with a set the record doesn't have: exit $rc, $got checked, ${not_read:-none} not read"
+	[ "$rc" = 1 ] || fail "--recheck, another set: exit code $rc, expected 1"
+
+	if [ -z "$not_read" ]; then
+		tail -3 "$work/log"
+		fail "--recheck, another set: the log doesn't say which records weren't read"
+	elif [ "$((got + not_read))" != "$n" ]; then
+		fail "--recheck, another set: $got checked and $not_read not read, of $n"
+	else
+		case $1 in
+		4.* | 5.*) ;;
+		*)
+			[ "$not_read" = 1 ] && [ "$first" = "$wrong" ] ||
+				fail "--recheck, another set: $not_read not read, the first $first; expected only $wrong"
+			;;
+		esac
+	fi
+
 	# 1001 or more records at 500 a second take at least 2 seconds.
 	local start=$SECONDS secs
 	rc=0

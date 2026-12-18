@@ -220,6 +220,28 @@ done
 
 expect 1 "can't be used with --node-list" --no-config-file -n test -o "$out" \
 	--recheck "$rep" -l 127.0.0.1:1
+
+# A config file other runs share can choose what a scan reads too. Its set,
+# max-records and prefer-racks are passed over; its node-list and bin_list are
+# refused, naming the key.
+for key in 'set = "s"' 'max-records = 5' 'prefer-racks = "1"'; do
+	write_conf "$conf" "[asvalidation]\n$key\n"
+	expect 1 'Error while connecting to 127.0.0.1:1' --only-config-file "$conf" \
+		"${base[@]}" -o "$out" --recheck "$rep"
+	checks=$((checks + 1))
+
+	if grep -q "can't be used with" "$work/stderr"; then
+		echo "  FAIL: --recheck refused $key from a config file"
+		failures=$((failures + 1))
+	fi
+done
+
+for key in 'bin_list = "b"' 'node-list = "127.0.0.1:1"'; do
+	write_conf "$conf" "[asvalidation]\n$key\n"
+	expect 1 "can't be used with ${key%% *} from a config file" \
+		--only-config-file "$conf" "${base[@]}" -o "$out" --recheck "$rep"
+	not_started
+done
 expect 1 "Error while opening $work/none" "${cli[@]}" --recheck "$work/none"
 not_started
 
@@ -499,6 +521,16 @@ rm "$work/include/a.conf"
 ln -s "$work/none.conf" "$work/include/broken.conf"
 expect 1 "$skipped $work/include/broken.conf was skipped" "${sa[@]}"
 rm "$work/include/broken.conf"
+
+# So may a default file that's there but can't be read. A link to itself can't
+# be opened, even as root. Without the file, the agent is asked.
+mkdir -p "$HOME/.aerospike"
+ln -s "$HOME/.aerospike/astools.conf" "$HOME/.aerospike/astools.conf"
+expect 1 "$skipped $HOME/.aerospike/astools.conf was skipped" "${base[@]}" \
+	-o "$out" -U u -P secrets:r:k --sa-port 1
+rm "$HOME/.aerospike/astools.conf"
+expect 1 "$agent 127.0.0.1 port 1$" "${base[@]}" -o "$out" -U u \
+	-P secrets:r:k --sa-port 1
 
 if [ "$(id -u)" != 0 ]; then
 	printf '[secret-agent]\nsa-port = 1\n' >"$work/include/a.conf"
