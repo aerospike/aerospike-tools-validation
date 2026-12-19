@@ -244,7 +244,8 @@ there are read sorted by path, so where two set the same key, the one whose
 path sorts last wins; 2.4 read them in the file system's order. Editor and
 package leftovers there, such as `tls.conf~`, `tls.conf.rpmsave` and vim's
 `.tls.conf.swp`, aren't read. A file there that can't be read, or isn't a
-regular file, is still skipped; `--fail-on-skipped` stops the run then.
+regular file, and a directory in it that can't be opened, are still skipped;
+`--fail-on-skipped` stops the run then.
 
 2.4 passed over a `[secret-agent]` section. 3.0 reads it in every config file,
 and a value it refuses there stops the run, even when no password uses

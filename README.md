@@ -289,7 +289,7 @@ These options say how to reach the Secret Agent:
 | --instance NAME | - | Read the sections of this instance. With instance `a`, `[cluster_a]` is read in place of `[cluster]`, and `[asvalidation_a]` and `[secret-agent_a]` in place of `[asvalidation]` and `[secret-agent]` when the file has them. |
 | --config-file PATH | - | Read this file after default configuration file. |
 | --only-config-file PATH | - | Read only this configuration file. |
-| --fail-on-skipped | disabled | Stop, before a password is read or asvalidation connects, when a config file was skipped: a default file, or one in an include directory, that couldn't be read, or one in an include directory that isn't a regular file. |
+| --fail-on-skipped | disabled | Stop, before a password is read or asvalidation connects, when a config file was skipped: a default file, or one in an include directory, that couldn't be read, one in an include directory that isn't a regular file, or a directory in one that can't be opened. |
 
 Default configuration files are read from the following files in the given order:
 * /etc/aerospike/astools.conf

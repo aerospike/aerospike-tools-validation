@@ -1666,19 +1666,20 @@ usage(const char *name)
 	fprintf(stderr, "                      Stop, before a password is read or asvalidation\n");
 	fprintf(stderr, "                      connects, when a config file was skipped: a default\n");
 	fprintf(stderr, "                      file, or one in an include directory, that couldn't be\n");
-	fprintf(stderr, "                      read, or one in an include directory that isn't a\n");
-	fprintf(stderr, "                      regular file. In a config file: fail-on-skipped = true,\n");
-	fprintf(stderr, "                      in [asvalidation]. Default: false\n");
+	fprintf(stderr, "                      read, one in an include directory that isn't a regular\n");
+	fprintf(stderr, "                      file, or a directory in one that can't be opened. In a\n");
+	fprintf(stderr, "                      config file: fail-on-skipped = true, in [asvalidation].\n");
+	fprintf(stderr, "                      Default: false\n");
 	fprintf(stderr, "A file that --config-file, --only-config-file or [include] file names must be\n");
 	fprintf(stderr, "read, and a directory that [include] directory names must be opened. Any file\n");
 	fprintf(stderr, "that is read must load whole: an error stops the run. A file in an include\n");
-	fprintf(stderr, "directory that can't be read or isn't a regular file is skipped, and then a\n");
-	fprintf(stderr, "secrets: password isn't fetched. An include directory's files are read in the\n");
-	fprintf(stderr, "order of their paths, sorted byte by byte, so where two set the same key, the\n");
-	fprintf(stderr, "one whose path sorts last wins. Files an editor or a package manager leaves\n");
-	fprintf(stderr, "there are passed over: vim's swap files (.NAME.swp), emacs' .#NAME and #NAME#,\n");
-	fprintf(stderr, "and names that end with '~', .rpmsave, .rpmnew, .rpmorig, .dpkg-old, .dpkg-new\n");
-	fprintf(stderr, "or .dpkg-dist.\n");
+	fprintf(stderr, "directory that can't be read or isn't a regular file, or a directory in one\n");
+	fprintf(stderr, "that can't be opened, is skipped, and then a secrets: password isn't fetched.\n");
+	fprintf(stderr, "An include directory's files are read in the order of their paths, sorted\n");
+	fprintf(stderr, "byte by byte, so where two set the same key, the one whose path sorts last\n");
+	fprintf(stderr, "wins. Files an editor or a package manager leaves there are passed over: vim's\n");
+	fprintf(stderr, "swap files (.NAME.swp), emacs' .#NAME and #NAME#, and names that end with '~',\n");
+	fprintf(stderr, ".rpmsave, .rpmnew, .rpmorig, .dpkg-old, .dpkg-new or .dpkg-dist.\n");
 }
 
 ///

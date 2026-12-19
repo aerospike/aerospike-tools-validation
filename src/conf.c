@@ -61,7 +61,7 @@ char *DEFAULTPASSWORD = "SomeDefaultRandomPassword";
 
 // A file in an include directory had an error, which stops the run, as a named
 // file's does. Only a file there that can't be read, or isn't a regular file,
-// is skipped.
+// and a directory in it that can't be opened, are skipped.
 static bool stop_run = false;
 
 // How a config file came to be read, which decides what happens when it can't
@@ -587,9 +587,10 @@ dir_skip(void *c, const char *path, const char *reason)
 // last file to set a key is the same on every machine. readdir()'s order is the
 // file system's: "90-local.conf" came before "10-defaults.conf" on APFS, so the
 // defaults won. A file with an error stops the run, as a named file's does. A
-// file that can't be read, or isn't a regular file, is skipped, and noted, so
-// that a "secrets:" password isn't fetched without the agent settings it may
-// hold, and --fail-on-skipped can stop the run. A file reached twice in the walk
+// file that can't be read, or isn't a regular file, and a directory in it that
+// can't be opened, are skipped, and noted, so that a "secrets:" password isn't
+// fetched without the agent settings it may hold, and --fail-on-skipped can stop
+// the run. A file reached twice in the walk
 // is loaded once: a Kubernetes ConfigMap or Secret volume holds each file in a
 // dated directory and as a link to it.
 static bool
@@ -732,7 +733,7 @@ static bool
 config_include(toml_table_t *conftab, void *c, const char *instance, int level)
 {
 	if (level > 3) {
-		say("include max recursion level %d", level);
+		say("include max recursion level %d\n", level);
 		return false;
 	}
 
