@@ -15,6 +15,9 @@
  * the License.
  */
 
+#include <aerospike/as_exp.h>
+
+#include <summary.h>
 #include <utils.h>
 
 #if defined __APPLE__
@@ -23,32 +26,35 @@
 #define MUTEX_INIT PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP   ///< Mutex initializer on Linux.
 #endif
 
-static pthread_mutex_t mutex = MUTEX_INIT;                  ///< Mutex used by safe_lock(),
-                                                            ///  safe_unlock(), and safe_wait().
+static pthread_mutex_t mutex = MUTEX_INIT;                  ///< Mutex used by safe_lock()
+                                                            ///  and safe_unlock().
 bool verbose = false;                                       ///< Enables verbose logging.
+bool log_tty = false;                                       ///< Standard error is a terminal.
 
-///
-/// Lookup table for base-64 decoding. Invalid characters yield 0xff. '=' (0x3d) yields 0x00 to
-/// make it a legal character.
-///
-const uint8_t b64map[256] = {
-	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x3e, 0xff, 0xff, 0xff, 0x3f,
-	0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0xff, 0xff, 0xff, 0x00, 0xff, 0xff,
-	0xff, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
-	0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0xff, 0xff, 0xff, 0xff, 0xff,
-	0xff, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28,
-	0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f, 0x30, 0x31, 0x32, 0x33, 0xff, 0xff, 0xff, 0xff, 0xff,
-	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
-};
+// Serializes every write to standard error, so that log lines, the progress
+// bar and the status lines don't interleave.
+static pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+// The progress bar on the terminal's last line, or "" when none is shown. A
+// log line clears it, and redraws it below.
+static char log_bar_line[PROGRESS_LINE_SZ];
+
+static void
+bar_clear(void)
+{
+	if (log_bar_line[0] != 0) {
+		fputs("\r\033[K", stderr);
+	}
+}
+
+static void
+bar_draw(void)
+{
+	if (log_bar_line[0] != 0) {
+		fputs(log_bar_line, stderr);
+		fflush(stderr);
+	}
+}
 
 ///
 /// Determine the current thread's ID.
@@ -132,7 +138,51 @@ log_line(const char *tag, const char *prefix, const char *format, va_list args, 
 	}
 
 	buffer[index] = 0;
+
+	pthread_mutex_lock(&log_mutex);
+	bar_clear();
 	fprintf(stderr, "%s\n", buffer);
+	bar_draw();
+	pthread_mutex_unlock(&log_mutex);
+}
+
+void
+log_init(void)
+{
+	log_tty = isatty(STDERR_FILENO) == 1;
+}
+
+void
+log_raw(const char *line)
+{
+	pthread_mutex_lock(&log_mutex);
+	bar_clear();
+	fprintf(stderr, "%s\n", line);
+	bar_draw();
+	pthread_mutex_unlock(&log_mutex);
+}
+
+void
+log_bar(const char *bar)
+{
+	pthread_mutex_lock(&log_mutex);
+	bar_clear();
+	snprintf(log_bar_line, sizeof(log_bar_line), "%s", bar);
+	bar_draw();
+	pthread_mutex_unlock(&log_mutex);
+}
+
+void
+log_bar_end(void)
+{
+	pthread_mutex_lock(&log_mutex);
+
+	if (log_bar_line[0] != 0) {
+		fputc('\n', stderr);
+		log_bar_line[0] = 0;
+	}
+
+	pthread_mutex_unlock(&log_mutex);
 }
 
 ///
@@ -316,7 +366,9 @@ log_callback(as_log_level level, const char *func, const char *file, uint32_t li
 void
 enable_client_log(void)
 {
-	as_log_set_level(AS_LOG_LEVEL_INFO);
+	// Its informational lines would break the JSON lines on a redirected
+	// standard error. -v raises the level.
+	as_log_set_level(AS_LOG_LEVEL_WARN);
 	as_log_set_callback(log_callback);
 }
 
@@ -345,7 +397,8 @@ safe_strdup(const char *string)
 	char *res = cf_strdup(string);
 
 	if (res == NULL) {
-		err_code("Error while duplicating string %s", string);
+		// Not the string itself, which can be a password.
+		err_code("Error while duplicating a string of %zu bytes", strlen(string));
 		exit(EXIT_FAILURE);
 	}
 
@@ -377,30 +430,6 @@ safe_unlock(void)
 }
 
 ///
-/// A version of `pthread_cond_wait()` that uses @ref mutex and that exits on errors.
-///
-void
-safe_wait(pthread_cond_t *cond)
-{
-	if (pthread_cond_wait(cond, &mutex) != 0) {
-		err_code("Error while waiting for condition");
-		exit(EXIT_FAILURE);
-	}
-}
-
-///
-/// A version of `pthread_cond_broadcast()` that exits on errors.
-///
-void
-safe_signal(pthread_cond_t *cond)
-{
-	if (pthread_cond_broadcast(cond) != 0) {
-		err_code("Error while signaling condition");
-		exit(EXIT_FAILURE);
-	}
-}
-
-///
 /// Turns a string of digits into an unsigned 64-bit value.
 ///
 /// @param string  The string of digits.
@@ -416,8 +445,10 @@ better_atoi(const char *string, uint64_t *val)
 	}
 
 	char *end;
+
+	errno = 0;
 	*val = strtoul(string, &end, 10);
-	return *end == 0;
+	return *end == 0 && errno == 0;
 }
 
 ///
@@ -535,84 +566,6 @@ format_date_time(int64_t nanos, char *buffer, size_t size)
 }
 
 ///
-/// '\'-escapes spaces and line feeds in a string. Used by the @ref escape() macro.
-///
-/// @param source  The string to be escaped.
-/// @param dest    The output buffer for the escaped string. May be `NULL` to determine the
-///                length of the escaped string.
-///
-/// @result        An esc_res, i.e., an (output buffer, length) pair.
-///
-esc_res
-escape_space(const char *source, char *dest)
-{
-	size_t k = 0;
-
-	for (size_t i = 0; source[i] != 0; ++i) {
-		char ch = source[i];
-
-		if (ch == '\\' || ch == ' ' || ch == '\n') {
-			if (dest != NULL) {
-				dest[k] = '\\';
-			}
-
-			++k;
-		}
-
-		if (dest != NULL) {
-			dest[k] = ch;
-		}
-
-		++k;
-	}
-
-	if (dest != NULL) {
-		dest[k] = 0;
-	}
-
-	return (esc_res){ dest, ++k };
-}
-
-///
-/// '\'-unescapes a string.
-///
-/// @param source  The string to be unescaped.
-/// @param dest    The output buffer for the unescaped string. May be `NULL` to determine the
-///                length of the unescaped string.
-///
-/// @result        An esc_res, i.e., an (output buffer, length) pair.
-///
-esc_res
-unescape_space(const char *source, char *dest)
-{
-	size_t k = 0;
-	bool esc = false;
-
-	for (size_t i = 0; source[i] != 0; ++i) {
-		char ch = source[i];
-
-		if (ch == '\\' && !esc) {
-			esc = true;
-			continue;
-		}
-
-		esc = false;
-
-		if (dest != NULL) {
-			dest[k] = ch;
-		}
-
-		++k;
-	}
-
-	if (dest != NULL) {
-		dest[k] = 0;
-	}
-
-	return (esc_res){ dest, ++k };
-}
-
-///
 /// Removes space characters at the beginning and end of a string.
 ///
 /// @param str  The string to be trimmed.
@@ -717,41 +670,6 @@ format_eta(int32_t seconds, char *buffer, size_t size)
 
 		printed = true;
 	}
-}
-
-///
-/// Formats a character as a string. Unprintable characters use "\x..." notation.
-///
-/// For thread safety, this function uses a fixed number of static buffers based on the maximal
-/// number of threads.
-///
-/// @param ch  The character to be formatted.
-///
-/// @result    The string representing the character.
-///
-char *
-print_char(int32_t ch)
-{
-	// allow print_char() to be used up to 4 times in a single expression (e.g., function call)
-	static char buff[MAX_THREADS * 4][5];
-	static uint32_t index = 0;
-
-	safe_lock();
-	uint32_t i = index++;
-
-	if (index >= MAX_THREADS * 4) {
-		index = 0;
-	}
-
-	safe_unlock();
-
-	if (ch >= 32 && ch <= 126) {
-		snprintf(buff[i], sizeof buff[i], "\"%c\"", ch);
-	} else {
-		snprintf(buff[i], sizeof buff[i], "\\x%02x", ch & 255);
-	}
-
-	return buff[i];
 }
 
 ///
@@ -950,4 +868,281 @@ cleanup1:
 
 cleanup0:
 	return res;
+}
+
+///
+/// Parses --prefer-racks, a comma-separated list of rack IDs, and adds each to as_conf
+/// in order, unless as_conf is NULL.
+///
+/// @param str      The list.
+/// @param as_conf  The client config to add the rack IDs to, or NULL to only check them.
+///
+/// @result         `false` and an error logged if an ID isn't a non-negative integer.
+///
+bool
+parse_rack_ids(const char *str, as_config *as_conf)
+{
+	char *clone = safe_strdup(str);
+	as_vector ids_v;
+	bool ok = true;
+
+	as_vector_inita(&ids_v, sizeof(char *), 16);
+	split_string(clone, ',', true, &ids_v);
+
+	for (uint32_t i = 0; i < ids_v.size; i++) {
+		const char *id_str = as_vector_get_ptr(&ids_v, i);
+		uint64_t id;
+
+		if (! better_atoi(id_str, &id) || id > INT32_MAX) {
+			err("Invalid rack ID %s in prefer-racks %s", id_str, str);
+			ok = false;
+			break;
+		}
+
+		if (as_conf != NULL) {
+			as_config_add_rack_id(as_conf, (int)id);
+		}
+	}
+
+	as_vector_destroy(&ids_v);
+	cf_free(clone);
+
+	return ok;
+}
+
+///
+/// Parses --set, a comma-separated list of set names, into sets, a vector of
+/// char[AS_SET_MAX_SIZE]. An empty list means all sets and adds none. A name
+/// listed twice is added once.
+///
+/// @result  `false` and an error logged for an empty or too long name.
+///
+bool
+parse_set_list(const char *str, as_vector *sets)
+{
+	if (str[0] == 0) {
+		return true;
+	}
+
+	char *clone = safe_strdup(str);
+	as_vector names_v;
+	bool ok = true;
+
+	as_vector_inita(&names_v, sizeof(char *), 16);
+	split_string(clone, ',', true, &names_v);
+
+	for (uint32_t i = 0; i < names_v.size; i++) {
+		const char *name = as_vector_get_ptr(&names_v, i);
+		size_t len = strlen(name);
+
+		if (len == 0) {
+			err("Empty set name in set list '%s'", str);
+			ok = false;
+			break;
+		}
+
+		if (len >= AS_SET_MAX_SIZE) {
+			err("Set name %s is longer than %d characters", name,
+					AS_SET_MAX_SIZE - 1);
+			ok = false;
+			break;
+		}
+
+		if (! set_list_has(sets, name)) {
+			char set[AS_SET_MAX_SIZE] = { 0 };
+
+			memcpy(set, name, len);
+			as_vector_append(sets, set);
+		}
+	}
+
+	as_vector_destroy(&names_v);
+	cf_free(clone);
+
+	return ok;
+}
+
+///
+/// Whether set is one of sets.
+///
+bool
+set_list_has(const as_vector *sets, const char *set)
+{
+	for (uint32_t i = 0; i < sets->size; i++) {
+		if (strcmp(as_vector_get((as_vector *)sets, i), set) == 0) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+///
+/// Writes the sets as a comma-separated list, or "[all]" for none, cut short
+/// to fit size.
+///
+void
+format_set_list(const as_vector *sets, char *buf, size_t size)
+{
+	if (sets->size == 0) {
+		snprintf(buf, size, "[all]");
+		return;
+	}
+
+	size_t off = 0;
+
+	buf[0] = 0;
+
+	for (uint32_t i = 0; i < sets->size && off < size; i++) {
+		int n = snprintf(buf + off, size - off, "%s%s", i == 0 ? "" : ",",
+				(const char *)as_vector_get((as_vector *)sets, i));
+
+		if (n < 0) {
+			break;
+		}
+
+		off += (size_t)n;
+	}
+}
+
+///
+/// Whether a server build string, such as "5.2.0.7", is at least major.minor.
+/// An unparsable build counts as too old.
+///
+bool
+build_at_least(const char *build, uint32_t major, uint32_t minor)
+{
+	char *end;
+	unsigned long b_major = strtoul(build, &end, 10);
+
+	if (end == build || *end != '.') {
+		return false;
+	}
+
+	const char *p = end + 1;
+	unsigned long b_minor = strtoul(p, &end, 10);
+
+	if (end == p) {
+		return false;
+	}
+
+	return b_major > major || (b_major == major && b_minor >= minor);
+}
+
+static bool
+build_callback(void *context, const char *key, const char *value)
+{
+	(void)key;
+	as_strncpy(context, value, BUILD_SIZE);
+	return true;
+}
+
+///
+/// Checks that every node runs Aerospike Database 5.2 or later, the first
+/// with filter expressions, which a scan of more than one set needs.
+///
+/// @result  `false` and an error logged if a node is older, or its build
+///          can't be read.
+///
+bool
+check_set_list_servers(aerospike *as, char (*node_names)[][AS_NODE_NAME_SIZE],
+		uint32_t n_node_names)
+{
+	for (uint32_t i = 0; i < n_node_names; i++) {
+		char build[BUILD_SIZE] = { 0 };
+
+		if (! get_info(as, "build", (*node_names)[i], build, build_callback,
+				false)) {
+			err("Error while getting the build of node %s", (*node_names)[i]);
+			return false;
+		}
+
+		if (! build_at_least(build, 5, 2)) {
+			err("-s with more than one set needs Aerospike Database 5.2 or "
+					"later, and node %s runs %s. Validate one set at a time, "
+					"or leave out -s to validate every set.",
+					(*node_names)[i], build);
+			return false;
+		}
+	}
+
+	return true;
+}
+
+///
+/// A filter expression that passes the records of any of the sets: set_name()
+/// == set for one set, an "or" of those for more. Returns NULL for no sets.
+/// The caller destroys it with as_exp_destroy().
+///
+as_exp *
+set_filter_exp(const as_vector *sets)
+{
+	uint32_t n_sets = sets->size;
+
+	if (n_sets == 0) {
+		return NULL;
+	}
+
+	// 3 entries for each set_name() == set, and the "or" and its end marker.
+	uint32_t n_entries = 3 * n_sets + (n_sets > 1 ? 2 : 0);
+	as_exp_entry *table = safe_malloc(n_entries * sizeof(as_exp_entry));
+	uint32_t ix = 0;
+
+	if (n_sets > 1) {
+		table[ix++] = (as_exp_entry){ .op = _AS_EXP_CODE_OR };
+	}
+
+	for (uint32_t i = 0; i < n_sets; i++) {
+		as_exp_entry eq[] = {
+			as_exp_cmp_eq(as_exp_set_name(),
+					as_exp_str(as_vector_get((as_vector *)sets, i)))
+		};
+
+		memcpy(table + ix, eq, sizeof(eq));
+		ix += 3;
+	}
+
+	if (n_sets > 1) {
+		table[ix++] = (as_exp_entry){ .op = _AS_EXP_CODE_END_OF_VA_ARGS };
+	}
+
+	as_exp *exp = as_exp_compile(table, ix);
+
+	cf_free(table);
+	return exp;
+}
+
+///
+/// Applies --tls-name and --prefer-racks, either of which can be NULL: the
+/// default TLS name goes on each host that doesn't give one, and with rack IDs
+/// the client is rack aware and the scan prefers those racks.
+///
+void
+set_client_options(as_config *as_conf, as_policy_scan *policy,
+		const char *tls_name, const char *prefer_racks)
+{
+	if (tls_name != NULL) {
+		set_default_tls_name(as_conf, tls_name);
+	}
+
+	if (prefer_racks != NULL) {
+		as_conf->rack_aware = true;
+		parse_rack_ids(prefer_racks, as_conf);
+		policy->replica = AS_POLICY_REPLICA_PREFER_RACK;
+	}
+}
+
+///
+/// Gives each host of as_conf that has no TLS name the given one.
+///
+void
+set_default_tls_name(as_config *as_conf, const char *tls_name)
+{
+	for (uint32_t i = 0; i < as_conf->hosts->size; i++) {
+		as_host *host = as_vector_get(as_conf->hosts, i);
+
+		if (host->tls_name == NULL) {
+			host->tls_name = cf_strdup(tls_name);
+		}
+	}
 }

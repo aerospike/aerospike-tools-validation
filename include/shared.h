@@ -52,12 +52,10 @@
 #pragma GCC diagnostic warning "-Wsign-conversion"
 
 #include <ctype.h>
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
 #include <getopt.h>
-#include <libgen.h>
 #include <math.h>
 #include <pthread.h>
 #include <regex.h>
@@ -80,50 +78,12 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/stat.h>
-#include <sys/statvfs.h>
 #include <sys/types.h>
-
-#define VERSION_1_1 "1.1"               ///< Indicates a new-style backup file.
-
-#define MAX_META_LINE 1000              ///< The maximal length of a meta data line in a backup
-                                        ///  file.
-#define META_PREFIX "# "                ///< Every meta data line starts with this prefix.
-#define META_FIRST_FILE "first-file"    ///< The meta data tag that marks the backup file that was
-                                        ///  written first FIXME: Remove
-#define META_NAMESPACE "namespace"      ///< The meta data tag that specifies the namespace from
-                                        ///  which this backup file was created.
-
-#define GLOBAL_PREFIX "* "              ///< Every global data (= secondary index information and
-                                        ///  UDF files) line starts with this prefix.
-#define RECORD_META_PREFIX "+ "         ///< Every record meta data (= digest, generation, etc.)
-                                        ///  line starts with this prefix.
-#define RECORD_BIN_PREFIX "- "          ///< Every record bin line starts with this prefix.
-
-#define MAX_TOKEN_SIZE 1000             ///< The maximal length of an individual syntactic token in
-                                        ///  the backup file.
 
 #define DEFAULT_HOST "127.0.0.1"        ///< The default host to connect to.
 #define DEFAULT_PORT 3000               ///< The default port to connect to.
 
 #define TIMEOUT 10000                   ///< The timeout for all operations (in ms).
-
-///
-/// The data type of a path expression.
-///
-typedef enum {
-	PATH_TYPE_INVALID,  ///< Invalid.
-	PATH_TYPE_STRING,   ///< The path results in a string.
-	PATH_TYPE_NUMERIC,  ///< The path results in an integer.
-	PATH_TYPE_GEOJSON   ///< The path results in a geojson value.
-} path_type;
-
-///
-/// Represents a path expression and its data type.
-///
-typedef struct {
-	char *path;     ///< The path expression.
-	path_type type; ///< The data type.
-} path_param;
 
 ///
 /// Identifies the TLS client command line options.
@@ -138,10 +98,11 @@ typedef enum {
 	TLS_OPT_CRL_CHECK,          ///< The `--tls-crl-check` option.
 	TLS_OPT_CRL_CHECK_ALL,      ///< The `--tls-crl-checkall` option.
 	TLS_OPT_CERT_BLACK_LIST,    ///< The `--tls-cert-blacklist` option.
-	TLS_OPT_LOG_SESSION_INFO,   ///< The `--tlsLogSessionInfo` option.
+	TLS_OPT_LOG_SESSION_INFO,   ///< The `--tls-log-session-info` option.
 	TLS_OPT_KEY_FILE,           ///< The `--tls-keyfile` option.
 	TLS_OPT_KEY_FILE_PASSWORD,  ///< The `--tls-keyfile-password` option.
-	TLS_OPT_CERT_FILE           ///< The `--tls-certfile` option.
+	TLS_OPT_CERT_FILE,          ///< The `--tls-certfile` option.
+	TLS_OPT_NAME                ///< The `--tls-name` option.
 } tls_opt;
 
 ///
@@ -154,6 +115,17 @@ typedef enum {
 	CONFIG_FILE_OPT_ONLY_CONFIG_FILE,
 } cfgfile_opt;
 
+///
+/// Identifies the Secret Agent command line options.
+///
+typedef enum {
+	SA_OPT_ADDRESS = 2100,
+	SA_OPT_PORT,
+	SA_OPT_TIMEOUT,
+	SA_OPT_CA_FILE,
+	SA_OPT_CAFILE,              ///< The C asbackup's spelling, deprecated.
+} sa_opt;
+
 #define CDT_FIX_OPT 3000
 #define CDT_PRINT 3001
 #define CDT_MAP_KEYS 3002
@@ -162,10 +134,16 @@ typedef enum {
 #define VECTOR_FIX_OPT 3006
 #define VECTOR_ONLY_OPT 3007
 #define VECTOR_FAIL_OPT 3008
+#define INCLUDE_BIN_DATA_OPT 3009
+#define MAX_RECORDS_OPT 3010
+#define INVALID_KEYS_FAIL_OPT 3011
+#define PREFER_RACKS_OPT 3012
+#define LANG_FIX_OPT 3013
+#define RECHECK_OPT 3014
+#define FAIL_ON_SKIPPED_OPT 3015
 
 typedef struct {
 	void *conf;                                 ///< The global configuration and stats.
 	char (*node_names)[][AS_NODE_NAME_SIZE];    ///< The cluster nodes to be backed up.
 	uint32_t n_node_names;                      ///< The number of cluster nodes to be backed up.
-	FILE *mach_fd;                              ///< The file descriptor for the machine-readable
 } counter_thread_args;

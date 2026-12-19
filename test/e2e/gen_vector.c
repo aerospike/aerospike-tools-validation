@@ -19,7 +19,7 @@
 // vector check rule, and lists/maps holding bytes with subtype 16.
 //
 //   load      writes the records, and prints what asvalidation should report
-//             for them: EXPECT, RULES, FLAGGED and OUTLINE lines
+//             for them: EXPECT, RULES, FLAGGED, FINDING and DATA lines
 //   verify    checks the stored records against what was loaded (--unfixed)
 //             or what --vector-fix should leave (--fixed)
 //   gencheck  runs record_check() on records read back from the server, some
@@ -29,12 +29,19 @@
 //             fix, and what the vector-only mode skips. It leaves one record,
 //             gc-left, holding a vector in an ordered list, which no fix
 //             changes.
+//   lang      writes language-specific blobs to set lang: a bin of each
+//             particle type 7 to 12, lists/maps holding them, one in an
+//             ordered list, one as a map key, and one beside vector bytes,
+//             and prints FLAGGED, FINDING, DATA and LANG lines for them
+//   lang-verify  checks the language blob records as loaded (--unfixed), or
+//             as --language-blob-fix and --vector-fix leave them (--fixed)
 //   bulk      writes -r flagged records of about 60 KB each, to set vec-bulk
 //   deep      writes one list nested past 64 levels only through empty lists,
 //             to set vec-deep
 //
 // --no-type16 says the server refuses particle type 16 (servers before 7.0),
-// and --any-map-key that it stores any map key (servers before 7.1). A record
+// --no-bool that it refuses booleans (servers before 5.6), and --any-map-key
+// that it stores any map key (servers before 7.1). A record
 // holding what the server refuses must be refused, and the rest stored.
 
 #include <inttypes.h>
@@ -48,11 +55,13 @@
 #include <aerospike/aerospike_key.h>
 #include <aerospike/as_hll_operations.h>
 #include <aerospike/as_operations.h>
+#include <aerospike/as_partition.h>
 #include <aerospike/as_record.h>
 #include <citrusleaf/cf_b64.h>
 
 #include <backup.h>
 #include <record_check.h>
+#include <report.h>
 #include <vector_check.h>
 
 #include "../unit/test_buf.h"
@@ -121,6 +130,7 @@ typedef struct gc_data_s {
 static trec g_recs[64];
 static uint32_t g_n_recs;
 static bool g_no_type16;
+static bool g_no_bool;
 static bool g_any_map_key;
 static uint32_t g_checks;
 static uint32_t g_failures;
@@ -302,6 +312,15 @@ cdt_vector_key(tbuf *tb, uint8_t sub)
 	mp_int(tb, 1);
 }
 
+// The same key inside a list, [{vector: 1}], which exit code 5 counts under
+// the lists.
+static void
+cdt_list_vector_key(tbuf *tb, uint8_t sub)
+{
+	mp_list(tb, 1);
+	cdt_vector_key(tb, sub);
+}
+
 static void
 fail(const char *what, const char *key, const char *bin)
 {
@@ -431,6 +450,8 @@ build(void)
 	add_cdt(add_rec("list-clean"), "l", BIN_CLEAN, AS_BYTES_LIST, cdt_clean);
 	add_cdt(add_rec("map-key-vector"), "m", BIN_CDT_KEY, AS_BYTES_MAP,
 			cdt_vector_key);
+	add_cdt(add_rec("list-map-key-vector"), "l", BIN_CDT_KEY, AS_BYTES_LIST,
+			cdt_list_vector_key);
 
 	// One record with all of it: one write fixes v and l, and ok stays.
 	r = add_rec("mixed");
@@ -441,7 +462,7 @@ build(void)
 	b = add_bin(r, "i", BIN_INT, AS_BYTES_INTEGER);
 	b->ival = 7;
 
-	// The output file must hold every bin type of a flagged record.
+	// A flagged record holding other bin types: only the list is reported.
 	r = add_rec("other-bin-types");
 	add_cdt(r, "l", BIN_CDT, AS_BYTES_LIST, cdt_list_d1);
 	add_bin(r, "h", BIN_HLL, AS_BYTES_HLL);
@@ -480,6 +501,7 @@ static bool
 rec_storable(const trec *r)
 {
 	return ! (g_no_type16 && rec_has_type16(r)) &&
+			! (g_no_bool && rec_has_class(r, BIN_BOOL)) &&
 			! (! g_any_map_key && rec_has_class(r, BIN_CDT_KEY));
 }
 
@@ -594,16 +616,38 @@ bytes_are(as_bin *bin, as_bytes_type type, const tbuf *want)
 			memcmp(as_bytes_get(b), want->buf, want->sz) == 0;
 }
 
-// The line the output file holds for a type-16 bin: a blob, base64-encoded.
+// What the report says of a bin: a "FINDING key bin mode fixable label" line
+// for each finding, and a DATA line with the bytes as loaded, base64-encoded.
+// The mode is "keys" for the map key finding, which only a run that checks
+// map keys reports, and "-" for the others.
 static void
-print_blob_line(const tbin *b)
+print_report_lines(const char *key, const tbin *b)
 {
+	switch (b->cls) {
+	case BIN_MALFORMED:
+		printf("FINDING %s %s - 1 Malformed vector: %s\n", key, b->name,
+				vector_result_str(b->rule));
+		break;
+	case BIN_CDT_KEY:
+		// The vector fix leaves a vector key alone.
+		printf("FINDING %s %s keys 0 Invalid Keys\n", key, b->name);
+		printf("FINDING %s %s - 0 List/Map bins with vector bytes\n", key,
+				b->name);
+		break;
+	case BIN_CDT:
+		printf("FINDING %s %s - 1 List/Map bins with vector bytes\n", key,
+				b->name);
+		break;
+	default:
+		return;
+	}
+
 	uint32_t enc_sz = cf_b64_encoded_len(b->orig.sz);
 	char *enc = malloc(enc_sz + 1);
 
 	cf_b64_encode(b->orig.buf, b->orig.sz, enc);
 	enc[enc_sz] = 0;
-	printf("OUTLINE - B %s %u %s\n", b->name, enc_sz, enc);
+	printf("DATA %s %s %s\n", key, b->name, enc);
 	free(enc);
 }
 
@@ -684,12 +728,36 @@ reset_bc(backup_config *bc, bool vector_fix, bool cdt_fix)
 	bc->cdt_fix = cdt_fix;
 }
 
+// Runs record_check(). With 'rr', leaves the report there; the caller destroys
+// it while rec exists.
 static void
-run_check(aerospike *as, as_record *rec, backup_config *bc)
+run_check(aerospike *as, as_record *rec, backup_config *bc, record_report *rr)
 {
 	uint32_t deepest = 0;
+	record_report own = { 0 };
 
-	record_check(as, rec, bc, &deepest);
+	record_check(as, rec, bc, &deepest, rr != NULL ? rr : &own);
+	report_destroy(&own);
+}
+
+// Whether the report gives the named bin's finding that fix result, and for a
+// failed or skipped fix, that reason.
+static bool
+fix_is(record_report *rr, const char *bin, finding_label label, fix_result fix,
+		const char *reason)
+{
+	for (uint32_t i = 0; i < rr->n_bins; i++) {
+		if (strcmp(rr->bins[i].bin->name, bin) != 0) {
+			continue;
+		}
+
+		const finding *f = report_find(rr, rr->bins[i].bin, label);
+
+		return f != NULL && f->fix == fix &&
+				strcmp(f->reason, reason != NULL ? reason : "") == 0;
+	}
+
+	return false;
 }
 
 static uint16_t
@@ -767,10 +835,17 @@ gc_updated(aerospike *as, const char *ns, const gc_data *d)
 	put_bins(as, ns, k, &rec);
 	as_record_destroy(&rec);
 
+	record_report rr = { 0 };
+	const char *changed = "record changed since it was read";
+
 	reset_bc(&bc, true, false);
-	run_check(as, stale, &bc);
+	run_check(as, stale, &bc, &rr);
 	check(fixed_count(&bc) == 0 && bc.vector.fix_failed == n_vec &&
 			bc.vector.cdt_fix_failed == 1, "a stale read was fixed", k, NULL);
+	check((g_no_type16 || fix_is(&rr, "v", LABEL_MALFORMED_VECTOR, FIX_FAILED,
+			changed)) && fix_is(&rr, "l", LABEL_CDT_VECTOR, FIX_FAILED, changed),
+			"the report doesn't say the record changed", k, NULL);
+	report_destroy(&rr);
 	check((g_no_type16 ||
 			bytes_are(find_bin(stale, "v"), AS_BYTES_VECTOR, &d->v_size)) &&
 			bytes_are(find_bin(stale, "l"), AS_BYTES_LIST, &d->l_orig),
@@ -784,9 +859,13 @@ gc_updated(aerospike *as, const char *ns, const gc_data *d)
 			"overwrote the update", k, NULL);
 
 	reset_bc(&bc, true, false);
-	run_check(as, cur, &bc);
+	run_check(as, cur, &bc, &rr);
 	check(bc.vector.fixed == n_vec && bc.vector.cdt_fixed == 1 &&
 			failed_count(&bc) == 0, "not fixed", k, NULL);
+	check((g_no_type16 || fix_is(&rr, "v", LABEL_MALFORMED_VECTOR, FIX_FIXED,
+			NULL)) && fix_is(&rr, "l", LABEL_CDT_VECTOR, FIX_FIXED, NULL),
+			"the report doesn't say fixed", k, NULL);
+	report_destroy(&rr);
 	check(cur->gen == 3 && (g_no_type16 ||
 			bytes_are(find_bin(cur, "v"), AS_BYTES_BLOB, &d->v_non_finite)) &&
 			bytes_are(find_bin(cur, "l"), AS_BYTES_LIST, &d->l_fixed),
@@ -822,9 +901,15 @@ gc_deleted(aerospike *as, const char *ns, const gc_data *d)
 	as_record *gone = get_raw(as, ns, k, &st);
 
 	remove_key(as, ns, k);
+	record_report rr = { 0 };
+
 	reset_bc(&bc, true, false);
-	run_check(as, gone, &bc);
+	run_check(as, gone, &bc, &rr);
 	check(bc.vector.cdt_fix_failed == 1, "counted as fixed", k, NULL);
+	check(fix_is(&rr, "l", LABEL_CDT_VECTOR, FIX_FAILED,
+			"record changed since it was read"),
+			"the report doesn't say the record changed", k, NULL);
+	report_destroy(&rr);
 	as_record_destroy(gone);
 
 	gone = get_raw(as, ns, k, &st);
@@ -859,7 +944,7 @@ gc_ordered(aerospike *as, const char *ns, const gc_data *d)
 	as_record *ord = get_raw(as, ns, k, &st);
 
 	reset_bc(&bc, true, false);
-	run_check(as, ord, &bc);
+	run_check(as, ord, &bc, NULL);
 	check(bc.vector.cdt_fix_failed == 1 && bc.vector.cdt_fixed == 0 &&
 			bc.vector.fixed == n_vec && bc.vector.fix_failed == 0, "counters",
 			k, NULL);
@@ -897,15 +982,15 @@ gc_valid(aerospike *as, const char *ns, const gc_data *d)
 	as_record *valid = get_raw(as, ns, k, &st);
 
 	reset_bc(&bc, true, false);
-	run_check(as, valid, &bc);
+	run_check(as, valid, &bc, NULL);
 	check(bc.vector.bins == 1 && bc.vector.results[VECTOR_OK] == 1 &&
 			fixed_count(&bc) + failed_count(&bc) == 0, "counters", k, NULL);
 	as_record_destroy(valid);
 	check(stored_gen(as, ns, k) == 1, "written", k, NULL);
 }
 
-// A record with a vector finding and a list that needs the padding fix, which
-// rewrites the whole record, read back padded.
+// A record with a vector finding and a list that needs the padding fix, read
+// back padded.
 static as_record *
 read_padded(aerospike *as, const char *ns, const char *k, const gc_data *d,
 		const tbuf *list)
@@ -927,25 +1012,37 @@ read_padded(aerospike *as, const char *ns, const char *k, const gc_data *d,
 	return read;
 }
 
-// Without --vector-fix, the padding fix is skipped: its whole-record write
-// would carry the vector finding.
+// The padding fix writes its own bin only, so without --vector-fix it still
+// runs on a list that holds no vector bytes, beside a vector finding.
 static void
-gc_list_fix_skipped(aerospike *as, const char *ns, const gc_data *d)
+gc_padding_fix_beside(aerospike *as, const char *ns, const gc_data *d)
 {
-	const char *k = "gc-list-fix-skipped";
+	const char *k = "gc-padding-fix-beside";
 	backup_config bc;
+	as_status st;
 	as_record *read = read_padded(as, ns, k, d, &d->clean);
 
+	record_report rr = { 0 };
+
 	reset_bc(&bc, false, true);
-	run_check(as, read, &bc);
-	check(bc.cdt_fix_skipped_vector == 1 && bc.cdt_list.fixed == 0,
-			"the list fix wasn't skipped", k, NULL);
+	run_check(as, read, &bc, &rr);
+	check(bc.cdt_fix_skipped_vector == 0 && bc.cdt_list.fixed == 1,
+			"the padding fix didn't run", k, NULL);
+	check(fix_is(&rr, "c", LABEL_PADDING, FIX_FIXED, NULL),
+			"the report doesn't say the list was fixed", k, NULL);
+	report_destroy(&rr);
 	as_record_destroy(read);
-	check(stored_gen(as, ns, k) == 1, "written", k, NULL);
+
+	as_record *after = get_raw(as, ns, k, &st);
+
+	check(after != NULL && after->gen == 2 &&
+			bytes_are(find_bin(after, "c"), AS_BYTES_LIST, &d->clean) &&
+			! finding_fixed(after, d),
+			"the padding fix wasn't stored, or wrote the vector finding", k, NULL);
+	as_record_destroy(after);
 }
 
-// With --vector-fix, the padding fix runs after the vector fix, and its
-// whole-record write keeps the vector fix.
+// With --vector-fix, the padding fix runs after the vector fix, and keeps it.
 static void
 gc_list_fix_after(aerospike *as, const char *ns, const gc_data *d)
 {
@@ -954,11 +1051,16 @@ gc_list_fix_after(aerospike *as, const char *ns, const gc_data *d)
 	as_status st;
 	as_record *read = read_padded(as, ns, k, d, &d->clean);
 
+	record_report rr = { 0 };
+
 	reset_bc(&bc, true, true);
-	run_check(as, read, &bc);
+	run_check(as, read, &bc, &rr);
 	check(fixed_count(&bc) == 1 && failed_count(&bc) == 0 &&
 			bc.cdt_list.fixed == 1 && bc.cdt_fix_skipped_vector == 0,
 			"counters", k, NULL);
+	check(fix_is(&rr, "c", LABEL_PADDING, FIX_FIXED, NULL),
+			"the report doesn't say the list was fixed", k, NULL);
+	report_destroy(&rr);
 	as_record_destroy(read);
 
 	as_record *after = get_raw(as, ns, k, &st);
@@ -979,10 +1081,16 @@ gc_padded_vector_list(aerospike *as, const char *ns, const gc_data *d)
 	as_status st;
 	as_record *read = read_padded(as, ns, k, d, &d->l_orig);
 
+	record_report rr = { 0 };
+
 	reset_bc(&bc, true, true);
-	run_check(as, read, &bc);
+	run_check(as, read, &bc, &rr);
 	check(fixed_count(&bc) == 2 && failed_count(&bc) == 0 &&
 			bc.cdt_list.fixed == 1, "counters", k, NULL);
+	check(fix_is(&rr, "c", LABEL_CDT_VECTOR, FIX_FIXED, NULL) &&
+			fix_is(&rr, "c", LABEL_PADDING, FIX_FIXED, NULL),
+			"the report doesn't say the list was fixed", k, NULL);
+	report_destroy(&rr);
 	check(bytes_are(find_bin(read, "c"), AS_BYTES_LIST, &d->l_fixed),
 			"the read doesn't match the write", k, NULL);
 	as_record_destroy(read);
@@ -1025,7 +1133,7 @@ gc_refused(aerospike *as, const char *ns, const gc_data *d, const char *k,
 
 	set_raw_copy(read, "m", bad, AS_BYTES_MAP);
 	reset_bc(&bc, true, false);
-	run_check(as, read, &bc);
+	run_check(as, read, &bc, NULL);
 	check(bc.vector.fixed == 1 && bc.vector.cdt_fix_failed == 1 &&
 			bc.vector.cdt_fixed == 1, "counters", k, NULL);
 	as_record_destroy(read);
@@ -1060,7 +1168,7 @@ gc_unfixable(aerospike *as, const char *ns, const gc_data *d, const char *k,
 
 	set_raw_copy(read, "l", bad, type);
 	reset_bc(&bc, true, false);
-	run_check(as, read, &bc);
+	run_check(as, read, &bc, NULL);
 	check(bc.vector.cdt_bins == 1 && bc.vector.cdt_fix_failed == 1 &&
 			bc.vector.cdt_fixed == 0 && bc.cdt_depth_over == want_over,
 			"counters", k, NULL);
@@ -1096,6 +1204,14 @@ read_order(aerospike *as, const char *ns, const char *k, const gc_data *d,
 	return read;
 }
 
+// Whether a record still has the TTL it was written with. The client works it out
+// from its own clock, so it reads high if the server's clock is ahead.
+static bool
+ttl_kept(uint32_t ttl)
+{
+	return ttl <= TTL + 60 && ttl > TTL - 3600;
+}
+
 // Checks bin s on the server, and the record's generation.
 static void
 check_order_stored(aerospike *as, const char *ns, const char *k,
@@ -1106,6 +1222,7 @@ check_order_stored(aerospike *as, const char *ns, const char *k,
 
 	check(after != NULL && after->gen == want_gen &&
 			bytes_are(find_bin(after, "s"), AS_BYTES_LIST, want), what, k, NULL);
+	check(after != NULL && ttl_kept(after->ttl), "TTL not kept", k, NULL);
 	as_record_destroy(after);
 }
 
@@ -1122,7 +1239,7 @@ gc_order_fix(aerospike *as, const char *ns, const gc_data *d)
 					&d->swapped);
 
 	reset_bc(&bc, false, true);
-	run_check(as, read, &bc);
+	run_check(as, read, &bc, NULL);
 	check(bc.cdt_list.fixed == 1 && bc.cdt_fix_skipped_vector == 0,
 			"the order fix didn't run", k, NULL);
 	as_record_destroy(read);
@@ -1140,15 +1257,100 @@ gc_order_fix_unfixable(aerospike *as, const char *ns, const gc_data *d)
 			AS_BYTES_LIST, &d->swapped);
 
 	reset_bc(&bc, true, true);
-	run_check(as, read, &bc);
+	run_check(as, read, &bc, NULL);
 	check(bc.vector.cdt_fix_failed == 1 && bc.cdt_list.fixed == 1 &&
 			bc.cdt_fix_skipped_vector == 0, "the order fix didn't run", k, NULL);
 	as_record_destroy(read);
 	check_order_stored(as, ns, k, &d->sorted, 2, "the order fix wasn't stored");
 }
 
+// The list fix of a record updated or deleted since it was read: nothing is
+// written, so the update stays, and a deleted record stays deleted. 'padding'
+// tests the padding fix, and otherwise the order fix.
+static void
+gc_list_fix_stale(aerospike *as, const char *ns, const gc_data *d, bool padding,
+		bool deleted)
+{
+	const char *k = "gc-list-fix-stale";
+	const char *what = padding ?
+			(deleted ? "padding fix, deleted" : "padding fix, updated") :
+			(deleted ? "order fix, deleted" : "order fix, updated");
+	backup_config bc;
+	as_status st;
+	as_record *read = read_order(as, ns, k, d, NULL, NULL, AS_BYTES_UNDEF,
+			&d->swapped);
+
+	if (padding) {
+		set_padded(read, "s", &d->sorted, AS_BYTES_LIST);
+	}
+
+	if (deleted) {
+		remove_key(as, ns, k);
+	}
+	else {
+		as_record rec;
+
+		as_record_inita(&rec, 2);
+		set_raw(&rec, "s", &d->sorted_other, AS_BYTES_LIST);
+		as_record_set_int64(&rec, "n", 42);
+		put_bins(as, ns, k, &rec);
+		as_record_destroy(&rec);
+	}
+
+	record_report rr = { 0 };
+
+	reset_bc(&bc, false, true);
+	run_check(as, read, &bc, &rr);
+	check(bc.cdt_list.fixed == 0 && bc.cdt_list.nf_failed == 1, "counters",
+			what, NULL);
+	check(fix_is(&rr, "s", padding ? LABEL_PADDING : LABEL_ORDER, FIX_FAILED,
+			"record changed since it was read"),
+			"the report doesn't say the record changed", what, NULL);
+	report_destroy(&rr);
+	as_record_destroy(read);
+
+	if (! deleted) {
+		check_order_stored(as, ns, k, &d->sorted_other, 2, "overwrote the update");
+		return;
+	}
+
+	as_record *after = get_raw(as, ns, k, &st);
+
+	check(after == NULL && st == AEROSPIKE_ERR_RECORD_NOT_FOUND,
+			"the fix brought the record back", what, NULL);
+	as_record_destroy(after);
+}
+
+// Two list bins to fix in one record: each write checks the generation the one
+// before it left. A bin added since the read, which the fix doesn't know of,
+// would change the generation, so here nothing else writes.
+static void
+gc_two_list_fixes(aerospike *as, const char *ns, const gc_data *d)
+{
+	const char *k = "gc-two-list-fixes";
+	backup_config bc;
+	as_status st;
+	as_record *read = read_order(as, ns, k, d, "c", &d->clean, AS_BYTES_LIST,
+			&d->swapped);
+
+	set_padded(read, "c", &d->clean, AS_BYTES_LIST);
+	reset_bc(&bc, false, true);
+	run_check(as, read, &bc, NULL);
+	check(bc.cdt_list.fixed == 2 && bc.cdt_list.nf_failed == 0, "counters", k,
+			NULL);
+	as_record_destroy(read);
+	check_order_stored(as, ns, k, &d->sorted, 3, "the order fix wasn't stored");
+
+	as_record *after = get_raw(as, ns, k, &st);
+
+	check(after != NULL &&
+			bytes_are(find_bin(after, "c"), AS_BYTES_LIST, &d->clean),
+			"the padding fix wasn't stored", k, NULL);
+	as_record_destroy(after);
+}
+
 // After the vector fix finds the record updated since it was read, the order
-// fix doesn't run either, since it has no generation check.
+// fix doesn't run either: it would fail the same way.
 static void
 gc_order_fix_updated(aerospike *as, const char *ns, const gc_data *d)
 {
@@ -1166,7 +1368,7 @@ gc_order_fix_updated(aerospike *as, const char *ns, const gc_data *d)
 	as_record_destroy(&rec);
 
 	reset_bc(&bc, true, true);
-	run_check(as, read, &bc);
+	run_check(as, read, &bc, NULL);
 	check(bc.cdt_list.fixed == 0 && bc.cdt_fix_skipped_vector == 1,
 			"the order fix wasn't skipped", k, NULL);
 	as_record_destroy(read);
@@ -1184,7 +1386,7 @@ gc_order_fix_vector(aerospike *as, const char *ns, const gc_data *d)
 			&d->swapped_vec);
 
 	reset_bc(&bc, false, true);
-	run_check(as, read, &bc);
+	run_check(as, read, &bc, NULL);
 	check(bc.cdt_list.fixed == 0 && bc.cdt_fix_skipped_vector == 1,
 			"the order fix wasn't skipped", k, NULL);
 	as_record_destroy(read);
@@ -1211,7 +1413,7 @@ gc_list_fix_clean(aerospike *as, const char *ns, const gc_data *d)
 
 	set_padded(read, "c", &d->clean, AS_BYTES_LIST);
 	reset_bc(&bc, false, true);
-	run_check(as, read, &bc);
+	run_check(as, read, &bc, NULL);
 	check(bc.cdt_list.fixed == 1 && bc.cdt_fix_skipped_vector == 0,
 			"the padding fix didn't run", k, NULL);
 	check(bytes_are(find_bin(read, "c"), AS_BYTES_LIST, &d->clean),
@@ -1226,9 +1428,10 @@ gc_list_fix_clean(aerospike *as, const char *ns, const gc_data *d)
 	as_record_destroy(after);
 }
 
-// A record with a list nested too deep skips its list fixes. With vector
-// bytes, a padded list and map the vector fix wrote count as fixed, since the
-// write dropped the padding. Without, the padded list is left alone.
+// A list nested too deep doesn't hold back the fixes of the record's other
+// bins, which write those bins alone. With vector bytes, a padded list and
+// map the vector fix wrote count as fixed, since the write dropped the
+// padding. Without, the padding fix writes the list.
 static void
 gc_padded_deep(aerospike *as, const char *ns, const gc_data *d, bool vectors)
 {
@@ -1268,7 +1471,7 @@ gc_padded_deep(aerospike *as, const char *ns, const gc_data *d, bool vectors)
 	tb_free(&tb);
 
 	reset_bc(&bc, true, true);
-	run_check(as, read, &bc);
+	run_check(as, read, &bc, NULL);
 
 	if (vectors) {
 		check(bc.vector.cdt_fixed == 2 && bc.cdt_list.fixed == 1 &&
@@ -1276,8 +1479,8 @@ gc_padded_deep(aerospike *as, const char *ns, const gc_data *d, bool vectors)
 				bc.cdt_depth_over == 1, "counters", k, NULL);
 	}
 	else {
-		check(bc.vector.cdt_bins == 0 && bc.cdt_list.fixed == 0 &&
-				bc.cdt_fix_skipped_depth == 1 && bc.cdt_depth_over == 1,
+		check(bc.vector.cdt_bins == 0 && bc.cdt_list.fixed == 1 &&
+				bc.cdt_fix_skipped_depth == 0 && bc.cdt_depth_over == 1,
 				"counters", k, NULL);
 	}
 
@@ -1285,7 +1488,7 @@ gc_padded_deep(aerospike *as, const char *ns, const gc_data *d, bool vectors)
 
 	as_record *after = get_raw(as, ns, k, &st);
 
-	check(after != NULL && after->gen == (vectors ? 2 : 1) &&
+	check(after != NULL && after->gen == 2 &&
 			bytes_are(find_bin(after, "c"), AS_BYTES_LIST,
 					vectors ? &d->l_fixed : &d->clean) &&
 			bytes_are(find_bin(after, "d"), AS_BYTES_LIST, &d->clean) &&
@@ -1320,9 +1523,12 @@ gc_vector_only(aerospike *as, const char *ns, const gc_data *d)
 	reset_bc(&bc, true, true);
 	bc.vector_only = true;
 	bc.check_map_keys = false;
-	check(! record_check(as, read, &bc, &deepest) && deepest == 1 &&
+	record_report rr = { 0 };
+
+	check(! record_check(as, read, &bc, &deepest, &rr) && deepest == 1 &&
 			bc.cdt_list.fixed == 0 && bc.cdt_fix_skipped_vector == 0,
 			"the list was checked", k, NULL);
+	report_destroy(&rr);
 	as_record_destroy(read);
 	check(stored_gen(as, ns, k) == 1, "written", k, NULL);
 }
@@ -1425,15 +1631,7 @@ load(aerospike *as, const char *ns)
 				continue;
 			}
 
-			if (b->type == AS_BYTES_VECTOR) {
-				print_blob_line(b);
-			}
-			else if (b->cls == BIN_BOOL) {
-				printf("OUTLINE - Z %s %c\n", b->name, b->ival != 0 ? 'T' : 'F');
-			}
-			else if (b->cls == BIN_HLL) {
-				printf("OUTPREFIX - Y %s \n", b->name);
-			}
+			print_report_lines(r->key, b);
 		}
 
 		if (flagged) {
@@ -1449,6 +1647,17 @@ load(aerospike *as, const char *ns)
 	printf("load: %u stored, %u refused\n", n_stored, n_refused);
 	printf("EXPECT %u %u %u %u %u %u %u\n", n_bins, n_valid, n_bins - n_valid,
 			n_cdt, n_flagged, n_unfixable, n_unfixable_recs);
+
+	// The partition of the list bin with a vector map key, so a run can
+	// check it alone.
+	if (g_any_map_key) {
+		as_key key;
+
+		as_key_init_str(&key, ns, SET, "list-map-key-vector");
+		printf("LIST_KEY_PARTITION %u\n",
+				as_partition_getid(as_key_digest(&key)->value, 4096));
+		as_key_destroy(&key);
+	}
 	printf("RULES");
 
 	for (int res = VECTOR_OK + 1; res < VECTOR_N_RESULTS; res++) {
@@ -1491,8 +1700,7 @@ verify(aerospike *as, const char *ns, bool fixed)
 					rec->gen, gen);
 		}
 
-		check(rec->ttl <= TTL && rec->ttl > TTL - 3600, "TTL not kept",
-				r->key, NULL);
+		check(ttl_kept(rec->ttl), "TTL not kept", r->key, NULL);
 		check(rec->bins.size == r->n_bins, "bin count", r->key, NULL);
 
 		for (uint32_t j = 0; j < r->n_bins; j++) {
@@ -1556,12 +1764,17 @@ gencheck(aerospike *as, const char *ns)
 	gc_deleted(as, ns, &d);
 	gc_ordered(as, ns, &d);
 	gc_valid(as, ns, &d);
-	gc_list_fix_skipped(as, ns, &d);
+	gc_padding_fix_beside(as, ns, &d);
 	gc_list_fix_after(as, ns, &d);
 	gc_padded_vector_list(as, ns, &d);
 	gc_order_fix(as, ns, &d);
 	gc_order_fix_unfixable(as, ns, &d);
 	gc_order_fix_updated(as, ns, &d);
+	gc_list_fix_stale(as, ns, &d, false, false);
+	gc_list_fix_stale(as, ns, &d, false, true);
+	gc_list_fix_stale(as, ns, &d, true, false);
+	gc_list_fix_stale(as, ns, &d, true, true);
+	gc_two_list_fixes(as, ns, &d);
 	gc_order_fix_vector(as, ns, &d);
 	gc_list_fix_clean(as, ns, &d);
 	gc_padded_deep(as, ns, &d, true);
@@ -1611,9 +1824,10 @@ gencheck(aerospike *as, const char *ns)
 	tb_free(&bad);
 
 	static const char *done[] = { "gc-updated", "gc-ordered", "gc-valid",
-			"gc-list-fix-skipped", "gc-list-fix-after", "gc-padded-vector-list",
+			"gc-padding-fix-beside", "gc-list-fix-after", "gc-padded-vector-list",
 			"gc-order-fix", "gc-order-fix-unfixable", "gc-order-fix-updated",
-			"gc-order-fix-vector", "gc-list-fix-clean", "gc-padded-deep",
+			"gc-order-fix-vector", "gc-list-fix-stale", "gc-two-list-fixes",
+			"gc-list-fix-clean", "gc-padded-deep",
 			"gc-padded-deep-clean", "gc-vector-only",
 			"gc-refused-key", "gc-refused-nested", "gc-vector-key",
 			"gc-too-deep" };
@@ -1673,8 +1887,8 @@ bulk(aerospike *as, const char *ns, uint32_t n_records)
 	return g_failures == 0 ? 0 : 1;
 }
 
-// Nested past 64 levels only through an empty list, which server 8.2.0 still
-// stores.
+// Nested past 64 levels only through an empty list, which servers before
+// 8.2.1 still store.
 static int
 deep(aerospike *as, const char *ns)
 {
@@ -1708,6 +1922,307 @@ deep(aerospike *as, const char *ns)
 
 
 //==========================================================
+// Language-specific blobs.
+//
+
+#define LANG_SET "lang"
+#define MAX_LANG_FINDINGS 2
+
+// A record of the language blob data set: one bin, as loaded and as
+// --language-blob-fix and --vector-fix leave it, and its report findings.
+typedef struct lrec_s {
+	const char *key;
+	as_bytes_type type;
+	tbuf orig;
+	as_bytes_type fixed_type;
+	tbuf fixed;
+	// "mode fixable label", as print_report_lines() writes them.
+	const char *findings[MAX_LANG_FINDINGS];
+	bool any_map_key; // only servers before 7.1 store it
+	bool cdt; // a list/map
+	bool fixable; // its language blobs can be fixed
+} lrec;
+
+static lrec g_lrecs[16];
+static uint32_t g_n_lrecs;
+
+// A Java serialization stream: the magic, the version, and a short string.
+static const uint8_t JAVA_STREAM[] = {
+	0xac, 0xed, 0x00, 0x05, 0x74, 0x00, 0x02, 'h', 'i'
+};
+
+static lrec *
+add_lrec(const char *key, as_bytes_type type)
+{
+	lrec *r = &g_lrecs[g_n_lrecs++];
+
+	r->key = key;
+	r->type = type;
+	r->fixed_type = type;
+	r->cdt = type == AS_BYTES_LIST || type == AS_BYTES_MAP;
+
+	return r;
+}
+
+// A list/map built twice, with sub as the language blob's type byte, and as
+// the fix leaves it.
+typedef void (*lang_builder)(tbuf *tb, uint8_t sub);
+
+static void
+lang_cdt(const char *key, as_bytes_type type, lang_builder f, bool fixable,
+		bool any_map_key)
+{
+	lrec *r = add_lrec(key, type);
+
+	f(&r->orig, AS_BYTES_JAVA);
+	f(&r->fixed, fixable ? AS_BYTES_BLOB : AS_BYTES_JAVA);
+	r->fixable = fixable;
+	r->any_map_key = any_map_key;
+	r->findings[0] = fixable ? "- 1 List/Map bins with language blobs" :
+			"- 0 List/Map bins with language blobs";
+}
+
+// [1, java]
+static void
+lb_list(tbuf *tb, uint8_t sub)
+{
+	mp_list(tb, 2);
+	mp_int(tb, 1);
+	mp_raw(tb, sub, JAVA_STREAM, sizeof(JAVA_STREAM));
+}
+
+// {"k": java}
+static void
+lb_map(tbuf *tb, uint8_t sub)
+{
+	mp_map(tb, 1);
+	mp_str(tb, "k");
+	mp_raw(tb, sub, JAVA_STREAM, sizeof(JAVA_STREAM));
+}
+
+// [[{1: java}]]
+static void
+lb_nested(tbuf *tb, uint8_t sub)
+{
+	mp_list(tb, 1);
+	mp_list(tb, 1);
+	mp_map(tb, 1);
+	mp_int(tb, 1);
+	mp_raw(tb, sub, JAVA_STREAM, sizeof(JAVA_STREAM));
+}
+
+// An ordered list, [1, java]: changing the type could reorder it.
+static void
+lb_ordered(tbuf *tb, uint8_t sub)
+{
+	mp_list(tb, 3);
+	tb_raw(tb, (const uint8_t[]){ 0xc7, 0x00, 0x01 }, 3);
+	mp_int(tb, 1);
+	mp_raw(tb, sub, JAVA_STREAM, sizeof(JAVA_STREAM));
+}
+
+// {java: 1}: a key is never changed.
+static void
+lb_key(tbuf *tb, uint8_t sub)
+{
+	mp_map(tb, 1);
+	mp_raw(tb, sub, JAVA_STREAM, sizeof(JAVA_STREAM));
+	mp_int(tb, 1);
+}
+
+static void
+lang_build(void)
+{
+	static const char *const keys[N_LANGS] = {
+		"lang-java", "lang-csharp", "lang-python", "lang-ruby", "lang-php",
+		"lang-erlang"
+	};
+	static char findings[N_LANGS][64];
+
+	g_n_lrecs = 0;
+
+	for (int l = 0; l < N_LANGS; l++) {
+		lrec *r = add_lrec(keys[l], (as_bytes_type)(LANG_BLOB_FIRST_TYPE + l));
+
+		if (l == LANG_JAVA) {
+			tb_raw(&r->orig, JAVA_STREAM, sizeof(JAVA_STREAM));
+		}
+		else {
+			tb_raw(&r->orig, keys[l], (uint32_t)strlen(keys[l]));
+		}
+
+		tb_raw(&r->fixed, r->orig.buf, r->orig.sz);
+		r->fixed_type = AS_BYTES_BLOB;
+		r->fixable = true;
+		snprintf(findings[l], sizeof(findings[l]), "- 1 Language blob: %s",
+				lang_blob_str((lang_blob)l));
+		r->findings[0] = findings[l];
+	}
+
+	lang_cdt("lang-list", AS_BYTES_LIST, lb_list, true, false);
+	lang_cdt("lang-map", AS_BYTES_MAP, lb_map, true, false);
+	lang_cdt("lang-nested", AS_BYTES_LIST, lb_nested, true, false);
+	lang_cdt("lang-ordered", AS_BYTES_LIST, lb_ordered, false, false);
+	lang_cdt("lang-key", AS_BYTES_MAP, lb_key, false, true);
+	g_lrecs[g_n_lrecs - 1].findings[1] = "keys 0 Invalid Keys";
+
+	// [vector, ruby]: one write fixes both, with both fixes on.
+	lrec *r = add_lrec("lang-vector", AS_BYTES_LIST);
+
+	mp_list(&r->orig, 2);
+	mp_vec(&r->orig, AS_BYTES_VECTOR, 1);
+	mp_raw(&r->orig, AS_BYTES_RUBY, (const uint8_t *)"rb", 2);
+	mp_list(&r->fixed, 2);
+	mp_vec(&r->fixed, AS_BYTES_BLOB, 1);
+	mp_raw(&r->fixed, AS_BYTES_BLOB, (const uint8_t *)"rb", 2);
+	r->fixable = true;
+	r->findings[0] = "- 1 List/Map bins with language blobs";
+	r->findings[1] = "- 1 List/Map bins with vector bytes";
+}
+
+static bool
+lrec_storable(const lrec *r)
+{
+	return ! r->any_map_key || g_any_map_key;
+}
+
+static as_status
+put_lrec(aerospike *as, const char *ns, const lrec *r, as_error *err)
+{
+	as_key key;
+	as_record rec;
+
+	as_key_init_str(&key, ns, LANG_SET, r->key);
+
+	// Removed first, so a reload starts the record at generation 1.
+	as_error rm_err;
+
+	aerospike_key_remove(as, &rm_err, NULL, &key);
+
+	as_record_inita(&rec, 1);
+	as_record_set_raw_typep(&rec, "b", r->orig.buf, r->orig.sz, r->type,
+			false);
+
+	as_policy_write policy;
+
+	as_policy_write_init(&policy);
+	policy.key = AS_POLICY_KEY_SEND;
+
+	as_status st = aerospike_key_put(as, err, &policy, &key, &rec);
+
+	as_record_destroy(&rec);
+	as_key_destroy(&key);
+
+	return st;
+}
+
+// Writes the language blob records, and prints FLAGGED, FINDING and DATA
+// lines for them, and "LANG bins cdt_bins fixable": the bins of types 7 to
+// 12, the lists/maps holding language blobs, and how many of those two the
+// fix can change.
+static int
+lang_load(aerospike *as, const char *ns)
+{
+	uint32_t n_bins = 0;
+	uint32_t n_cdt = 0;
+	uint32_t n_fixable = 0;
+
+	lang_build();
+
+	for (uint32_t i = 0; i < g_n_lrecs; i++) {
+		const lrec *r = &g_lrecs[i];
+
+		if (! lrec_storable(r)) {
+			continue;
+		}
+
+		as_error err;
+		as_status st = put_lrec(as, ns, r, &err);
+
+		if (st != AEROSPIKE_OK) {
+			check(false, "stored", r->key, NULL);
+			fprintf(stderr, "  %d - %s\n", err.code, err.message);
+			continue;
+		}
+
+		n_bins += r->cdt ? 0 : 1;
+		n_cdt += r->cdt ? 1 : 0;
+		n_fixable += r->fixable ? 1 : 0;
+		printf("FLAGGED %s\n", r->key);
+
+		for (uint32_t j = 0; j < MAX_LANG_FINDINGS && r->findings[j] != NULL;
+				j++) {
+			printf("FINDING %s b %s\n", r->key, r->findings[j]);
+		}
+
+		uint32_t enc_sz = cf_b64_encoded_len(r->orig.sz);
+		char *enc = malloc(enc_sz + 1);
+
+		cf_b64_encode(r->orig.buf, r->orig.sz, enc);
+		enc[enc_sz] = 0;
+		printf("DATA %s b %s\n", r->key, enc);
+		free(enc);
+	}
+
+	printf("LANG %u %u %u\n", n_bins, n_cdt, n_fixable);
+
+	return g_failures == 0 ? 0 : 1;
+}
+
+// Checks the stored language blob records: as loaded, or as the fixes leave
+// them.
+static int
+lang_verify(aerospike *as, const char *ns, bool fixed)
+{
+	lang_build();
+
+	for (uint32_t i = 0; i < g_n_lrecs; i++) {
+		const lrec *r = &g_lrecs[i];
+		as_key key;
+		as_error err;
+		as_policy_read policy;
+		as_record *rec = NULL;
+
+		if (! lrec_storable(r)) {
+			continue;
+		}
+
+		as_key_init_str(&key, ns, LANG_SET, r->key);
+		as_policy_read_init(&policy);
+		policy.deserialize = false;
+
+		as_status st = aerospike_key_get(as, &err, &policy, &key, &rec);
+
+		as_key_destroy(&key);
+		check(st == AEROSPIKE_OK && bytes_are(find_bin(rec, "b"),
+				fixed ? r->fixed_type : r->type, fixed ? &r->fixed : &r->orig),
+				fixed ? "not as the fix leaves it" : "changed", r->key, "b");
+
+		// The vector and language blob fixes are one write, and only to
+		// records they change.
+		bool changed = r->fixed_type != r->type || r->fixed.sz != r->orig.sz ||
+				memcmp(r->fixed.buf, r->orig.buf, r->orig.sz) != 0;
+		uint16_t gen = fixed && changed ? 2 : 1;
+
+		g_checks++;
+
+		if (st == AEROSPIKE_OK && rec->gen != gen) {
+			g_failures++;
+			fprintf(stderr, "FAIL %s: generation %u, expected %u\n", r->key,
+					rec->gen, gen);
+		}
+
+		as_record_destroy(rec);
+	}
+
+	printf("lang verify %s: %u checks, %u failures\n",
+			fixed ? "fixed" : "unfixed", g_checks, g_failures);
+
+	return g_failures == 0 ? 0 : 1;
+}
+
+
+//==========================================================
 // Main.
 //
 
@@ -1715,8 +2230,9 @@ static void __attribute__((noreturn))
 usage(void)
 {
 	fprintf(stderr,
-			"usage: gen_vector load|verify|gencheck|bulk|deep -h host [-p port]\n"
-			"                  -n ns [--no-type16] [--any-map-key]\n"
+			"usage: gen_vector load|verify|gencheck|bulk|deep|lang|lang-verify\n"
+			"                  -h host [-p port]\n"
+			"                  -n ns [--no-type16] [--no-bool] [--any-map-key]\n"
 			"                  [--fixed|--unfixed] [-r records]\n");
 	exit(2);
 }
@@ -1750,6 +2266,9 @@ main(int argc, char **argv)
 		}
 		else if (strcmp(argv[i], "--no-type16") == 0) {
 			g_no_type16 = true;
+		}
+		else if (strcmp(argv[i], "--no-bool") == 0) {
+			g_no_bool = true;
 		}
 		else if (strcmp(argv[i], "--any-map-key") == 0) {
 			g_any_map_key = true;
@@ -1797,6 +2316,12 @@ main(int argc, char **argv)
 	}
 	else if (strcmp(mode, "bulk") == 0 && n_records != 0) {
 		rc = bulk(&as, ns, n_records);
+	}
+	else if (strcmp(mode, "lang") == 0) {
+		rc = lang_load(&as, ns);
+	}
+	else if (strcmp(mode, "lang-verify") == 0 && fixed >= 0) {
+		rc = lang_verify(&as, ns, fixed == 1);
 	}
 	else if (strcmp(mode, "deep") == 0) {
 		rc = deep(&as, ns);

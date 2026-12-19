@@ -27,22 +27,24 @@
 #include <stdint.h>
 
 #include <shared.h>
+#include <lang_blob.h>
+#include <password.h>
+#include <scan_plan.h>
 #include <vector_check.h>
 
-#define DEFAULT_FILE_LIMIT 250                      ///< By default, start a new backup file when
-                                                    ///  the current backup file crosses this size
-                                                    ///  in MiB.
-#define DEFAULT_PARALLEL 10                         ///< By default, backup up to this many nodes in
-                                                    ///  parallel.
-#define MAX_PARALLEL 100                            ///< Allow up to this many nodes to be backed up
-                                                    ///  in parallel.
+#define DEFAULT_PARALLEL 10                         ///< With --node-list, scan up to this many nodes
+                                                    ///  at once by default.
+#define DEFAULT_PARALLEL_RANGES 1                   ///< Otherwise, scan this many partition ranges
+                                                    ///  at once by default. Each reads from every
+                                                    ///  node at once.
+#define MAX_PARALLEL 100                            ///< Allow up to this many scans at once.
 
-#define MAX_PARTITIONS 4096
 
 #define DEFAULT_CDT_MAX_DEPTH 64                    ///< Server 8.2 rejects lists/maps nested
                                                     ///  deeper than this.
 #define EXIT_CDT_DEPTH 3                            ///< Exit code for --fail-on-cdt-depth.
 #define EXIT_VECTOR 4                               ///< Exit code for --fail-on-vector.
+#define EXIT_INVALID_KEYS 5                         ///< Exit code for --fail-on-invalid-keys.
 
 // Only used for counters: nothing else is ordered by them, and final values
 // are read after the worker threads are joined.
@@ -51,22 +53,16 @@
 #define atomic_load(_target) __atomic_load_n(_target, __ATOMIC_RELAXED)
 #define atomic_store(_target, _value) __atomic_store_n(_target, _value, __ATOMIC_RELAXED)
 
-///
-/// The interface exposed by the backup file format encoder.
-///
-typedef struct {
-	///
-	/// Writes a record to the backup file.
-	///
-	/// @param bytes    The number of bytes written to the backup file.
-	/// @param fd       The file descriptor of the backup file.
-	/// @param compact  If true, don't use base-64 encoding on BLOB bin values.
-	/// @param rec      The record to be written.
-	///
-	/// @result         `true`, if successful.
-	///
-	bool (*put_record)(uint64_t* bytes, FILE* fd, bool compact, const as_record* rec);
-} backup_encoder;
+// Raises *target to value if value is larger.
+static inline void
+atomic_max(uint32_t *target, uint32_t value)
+{
+	uint32_t cur = atomic_load(target);
+
+	while (value > cur && ! __atomic_compare_exchange_n(target, &cur, value,
+			false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+	}
+}
 
 typedef struct cdt_stats_s {
 	uint64_t count;
@@ -76,6 +72,7 @@ typedef struct cdt_stats_s {
 	uint64_t nf_failed;
 	uint64_t nf_order;
 	uint64_t nf_padding;
+	uint64_t fix_skipped; // bins whose list fix was skipped, for any reason
 
 	uint64_t cannot_fix;
 	uint64_t cf_dupkey; // map top level only
@@ -89,6 +86,8 @@ typedef struct cdt_stats_s {
 ///
 typedef struct {
 	char* host;
+	char* tls_name;                     ///< The TLS name of each host that doesn't give one.
+	char* prefer_racks;                 ///< The racks to read from, by preference.
 	bool use_services_alternate;
 	int32_t port;
 	char* user;
@@ -96,34 +95,31 @@ typedef struct {
 	bool remove_files;
 	char* bin_list;
 	char* node_list;
+	char* set_list;                     ///< --set as given: comma-separated set names.
+	as_vector sets_v;                   ///< The sets to check, char[AS_SET_MAX_SIZE]
+	                                    ///  each. Empty for all sets.
+	struct as_exp* set_filter;          ///< Passes the records of sets_v, when it
+	                                    ///  has more than one set.
 
 	as_config_tls tls;
+	sa_config sa;                       ///< The Secret Agent, for secrets: passwords.
 
 	aerospike* as;                      ///< The Aerospike client to be used for the node scans.
 	as_policy_scan* policy;             ///< The scan policy to be used for the node scans.
 	as_scan* scan;                      ///< The scan configuration to be used for the node scans.
-	char* directory;                    ///< The backup directory. `NULL`, when backing up to a
-	                                    ///  single file.
-	char* output_file;                  ///< The backup file. `NULL`, when backing up to a
-	                                    ///  directory.
-	bool compact;                       ///< Disables base-64 encoding for BLOB bin values.
-	int32_t parallel;                   ///< The maximal number of cluster nodes scanned in
-	                                    ///  parallel.
-	char* machine;                      ///< The path for the machine-readable output.
-	uint64_t bandwidth;                 ///< The B/s cap for throttling.
-	uint64_t file_limit;                ///< Start a new backup file when the current backup file
-	                                    ///  crosses this size.
-	backup_encoder* encoder;            ///< The file format encoder to be used for writing data to
-	                                    ///  a backup file.
+	char* output_file;                  ///< The output file, or "-" for stdout.
+	bool include_bin_data;              ///< Adds each reported bin's bytes to the report.
+	bool fail_on_skipped;               ///< Stop when a config file was skipped.
+	int32_t parallel;                   ///< How many scans run at once: nodes with
+	                                    ///  --node-list, partition ranges otherwise. 0
+	                                    ///  until set, then the mode's default.
+	uint64_t max_records;               ///< Check at most this many records in all. 0
+	                                    ///  for no limit.
 	uint64_t rec_count_estimate;        ///< The number of objects to be backed up. This can change
 	                                    ///  during the backup, so it's just treated as an estimate.
-	uint64_t rec_count_total;        ///< The total number of records backed up so far.
-	uint64_t rec_count_checked;      ///< The total number of records checked so far.
-	uint64_t byte_count_total;       ///< The total number of bytes written to the backup file(s)
-	                                    ///  so far.
-	volatile uint64_t byte_count_limit; ///< The current limit for byte_count_total for throttling.
-	                                    ///  This is periodically increased by the counter thread to
-	                                    ///  raise the limit according to the bandwidth limit.
+	uint64_t rec_count_reported;        ///< The report lines written so far.
+	uint64_t rec_count_checked;         ///< The records checked so far.
+	uint64_t report_bytes;              ///< The bytes written to the report so far.
 	char* auth_mode;					///< Authentication mode
 
 	char* partition_str;
@@ -140,17 +136,27 @@ typedef struct {
 
 	uint64_t cdt_depth_over;            ///< Bins with a list/map holding elements or flags nested too deep.
 	uint64_t cdt_depth_over_strict;     ///< Bins too deep only through empty lists/maps.
-	uint64_t cdt_fix_skipped_depth;     ///< Fixes skipped because the record is too deep.
+	uint64_t cdt_fix_skipped_depth;     ///< List/map fixes skipped because the bin is too deep.
+	uint64_t cdt_dup_unchecked;         ///< Map bins whose duplicate-key check stopped early.
 	uint32_t cdt_deepest;               ///< Deepest list/map level seen, at most
 	                                    ///  cdt_max_depth + 1.
 
 	bool vector_fix;                    ///< Rewrite what server 8.2.1 refuses as a vector.
 	bool vector_only;                   ///< Only run the vector and depth checks.
+	bool lang_fix;                      ///< Rewrite language-specific blobs as blobs.
 	bool fail_on_vector;                ///< Exit with EXIT_VECTOR on a vector finding.
+	bool fail_on_invalid_keys;          ///< Exit with EXIT_INVALID_KEYS on an Invalid Keys
+	                                    ///  finding.
 
 	vector_stats vector;
+	lang_stats lang;
 	uint64_t cdt_fix_skipped_vector;    ///< List fixes skipped because the record
 	                                    ///  still holds vector findings.
+
+	char* recheck_file;                 ///< --recheck: the report to read, or "-".
+	as_vector recheck_v;                ///< Its records, recheck_rec each, by digest.
+	uint64_t recheck_not_found;         ///< Named records no longer there.
+	uint64_t recheck_changed;           ///< Named records with another generation.
 } backup_config;
 
 ///
@@ -158,43 +164,33 @@ typedef struct {
 ///
 typedef struct {
 	backup_config* conf;                ///< The global backup configuration and stats.
-	char node_name[AS_NODE_NAME_SIZE];  ///< The node ID of the cluster node to be backed up.
-	FILE* shared_fd;                    ///< When backing up to a single file, the file descriptor
-	                                    ///  of that file.
-	uint64_t bytes;                     ///< When backing up to a single file, the number of bytes
-	                                    ///  that were written when open_file() created that file
-	                                    ///  (version header, meta data).
+	char node_name[AS_NODE_NAME_SIZE];  ///< The node to scan, without use_partition_filter.
+	char label[48];                     ///< What the job scans, for the log.
+	FILE* shared_fd;                    ///< The output file, shared by all threads.
+	uint64_t max_records;               ///< The job's share of --max-records. 0 for no limit.
+	uint32_t records_per_second;        ///< The job's share of --records-per-second.
 
 	as_partition_filter filter; // partition ranges/digest to be backed up
 	bool use_partition_filter;
+	bool recheck;                       ///< Read batch_count records of recheck_v from batch_start.
+	uint32_t batch_start;
+	uint32_t batch_count;
 } backup_thread_args;
 
 ///
-/// The per-node context for information about the currently processed cluster node. Each backup
-/// thread creates one of these for each node that it scans.
+/// The context of one scan job. Each validation thread creates one for each job it runs. In
+/// a partition scan of several nodes, the client's node threads share it, so its counters
+/// change only atomically.
 ///
 typedef struct {
 	char node_name[AS_NODE_NAME_SIZE];  ///< The node ID of the currently processed cluster node.
 	backup_config *conf;                ///< The global backup configuration and stats. Copied from
 	                                    ///  backup_thread_args.conf.
-	FILE* shared_fd;                    ///< When backing up to a single file, the file descriptor
-	                                    ///  of that file. Copied from backup_thread_args.shared_fd.
-	FILE* fd;                           ///< The file descriptor of the current backup file for the
-	                                    ///  currently processed cluster node.
-	void* fd_buf;                       ///< When backing up to a directory, the I/O buffer
-	                                    ///  associated with the current backup file descriptor.
-	uint32_t file_count;                ///< When backing up to a directory, counts the number of
-	                                    ///  backup files created for the currently processed
-	                                    ///  cluster node.
-	uint64_t rec_count_file;            ///< When backing up to a directory, counts the number of
-	                                    ///  records in the current backup file for the currently
-	                                    ///  processed cluster node.
-	uint64_t byte_count_file;           ///< When backing up to a directory, tracks the size of the
-	                                    ///  current backup file for the currently processed cluster
-	                                    ///  node.
+	FILE* fd;                           ///< The output file. Copied from
+	                                    ///  backup_thread_args.shared_fd.
 	uint64_t rec_count_node;            ///< Counts the number of records read from the currently
 	                                    ///  processed cluster node.
-	uint64_t byte_count_node;           ///< Counts the number of bytes written to all backup files
+	uint64_t byte_count_node;           ///< Counts the number of bytes written to the output file
 	                                    ///  for the currently processed cluster node.
 	uint32_t cdt_deepest;               ///< Deepest list/map level seen in this node's scan.
 	bool failed;                        ///< The scan callback stopped the scan early. The
