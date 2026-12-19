@@ -286,7 +286,7 @@ These options say how to reach the Secret Agent:
 | Option | Default | Description|
 |--------|---------|------------|
 | --no-config-file | disabled | Do not read any config file. |
-| --instance NAME | - | Section with this instance is read. e.g. in case instance a is specified, sections cluster_a, asvalidation_a, secret-agent_a is read. |
+| --instance NAME | - | Read the sections of this instance. With instance `a`, `[cluster_a]` is read in place of `[cluster]`, and `[asvalidation_a]` and `[secret-agent_a]` in place of `[asvalidation]` and `[secret-agent]` when the file has them. |
 | --config-file PATH | - | Read this file after default configuration file. |
 | --only-config-file PATH | - | Read only this configuration file. |
 

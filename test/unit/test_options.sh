@@ -665,5 +665,30 @@ if grep -q 'null' "$work/stderr"; then
 	failures=$((failures + 1))
 fi
 
+# --usage lists each option under the config file section that reads its key:
+# the Secret Agent's under [secret-agent], since [cluster] refuses them.
+"$bin" --usage >/dev/null 2>"$work/usage" </dev/null || true
+
+for opt in --sa-address --sa-port --sa-timeout --sa-ca-file; do
+	checks=$((checks + 1))
+	section=$(awk -v opt="$opt" '/^\[[a-z-]+\]$/ { s = $0 }
+		index($0, " " opt) == 1 { print s; exit }' "$work/usage")
+
+	if [ "$section" != "[secret-agent]" ]; then
+		echo "  FAIL: --usage lists $opt under ${section:-no section}, not [secret-agent]"
+		failures=$((failures + 1))
+	fi
+done
+
+for pattern in 'sections are read: (cluster asvalidation secret-agent include)' \
+		'secret-agent_a in place of asvalidation and'; do
+	checks=$((checks + 1))
+
+	if ! grep -qF -- "$pattern" "$work/usage"; then
+		echo "  FAIL: --usage has no \"$pattern\""
+		failures=$((failures + 1))
+	fi
+done
+
 echo "test_options: $checks checks, $failures failures"
 [ "$failures" -eq 0 ]

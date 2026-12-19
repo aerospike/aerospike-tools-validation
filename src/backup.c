@@ -1574,6 +1574,8 @@ usage(const char *name)
                     "                      --host.\n");
 	fprintf(stderr, " --tls-log-session-info\n");
 	fprintf(stderr, "                      Log TLS session information for each connection.\n");
+
+	fprintf(stderr, "\n[secret-agent]\n");
 	fprintf(stderr, " --sa-address=HOST[:PORT]\n");
 	fprintf(stderr, "                      The Aerospike Secret Agent to get 'secrets:' passwords\n"
                     "                      from. An IPv6 address with a port goes in brackets.\n"
@@ -1584,8 +1586,7 @@ usage(const char *name)
 	fprintf(stderr, " --sa-ca-file=PATH    The CA certificate file to check its certificate with.\n"
                     "                      Connects to it with TLS. Default: no TLS\n");
 
-
-	fprintf(stderr, "[asvalidation]\n");
+	fprintf(stderr, "\n[asvalidation]\n");
 	fprintf(stderr, "  -n, --namespace <namespace>\n");
 	fprintf(stderr, "                      The namespace to be validated. Required.\n");
 	fprintf(stderr, "  -s, --set <set 1>[,<set 2>[,...]]\n");
@@ -1645,13 +1646,15 @@ usage(const char *name)
 	fprintf(stderr, "\n\n");
 	fprintf(stderr, "Default configuration files are read from the following files in the given order:\n");
 	fprintf(stderr, "/etc/aerospike/astools.conf ~/.aerospike/astools.conf\n");
-	fprintf(stderr, "The following sections are read: (cluster asvalidation include)\n");
+	fprintf(stderr, "The following sections are read: (cluster asvalidation secret-agent include)\n");
 	fprintf(stderr, "The following options effect configuration file behavior\n");
 	fprintf(stderr, " --no-config-file \n");
 	fprintf(stderr, "                      Do not read any config file. Default: disabled\n");
 	fprintf(stderr, " --instance <name>\n");
-	fprintf(stderr, "                      Section with these instance is read. e.g in case instance `a` is specified\n");
-	fprintf(stderr, "                      sections cluster_a, asvalidation_a is read.\n");
+	fprintf(stderr, "                      Read the sections of this instance. With instance `a`,\n");
+	fprintf(stderr, "                      cluster_a is read in place of cluster, and asvalidation_a\n");
+	fprintf(stderr, "                      and secret-agent_a in place of asvalidation and\n");
+	fprintf(stderr, "                      secret-agent when the file has them.\n");
 	fprintf(stderr, " --config-file <path>\n");
 	fprintf(stderr, "                      Read this file after default configuration file.\n");
 	fprintf(stderr, " --only-config-file <path>\n");
