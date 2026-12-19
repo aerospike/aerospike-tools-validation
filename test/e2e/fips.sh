@@ -14,8 +14,8 @@
 # It forces FIPS mode because CI runners and Docker Desktop can't boot a kernel
 # in FIPS mode.
 #
-# Needs docker, python3 and openssl, and bin/test/gen_vector (make e2e-fips
-# builds it and runs this script).
+# Needs docker, Python 3.11 or later and openssl, and bin/test/gen_vector
+# (make e2e-fips builds it and runs this script).
 #
 # fips.sh RPM     the rpm must be for docker's architecture
 #

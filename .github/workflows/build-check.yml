@@ -275,6 +275,11 @@ jobs:
         with:
           egress-policy: audit
 
+      - name: Set up Python 3.11, the oldest the tests support
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
       - name: Install dependencies
         run: |
           sudo apt-get update -y
