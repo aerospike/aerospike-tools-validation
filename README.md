@@ -590,11 +590,11 @@ Then build the validation tools and generate the Doxygen documentation.
 
 This provides `asvalidation` binary in the `bin` subdirectory -- as well as the Doxygen HTML documentation in `docs`. Open `docs/index.html` to access the generated documentation.
 
-To run the unit tests (no server needed; needs Python 3.11 or later):
+To run the unit tests (no server needed):
 
     make test
 
-To run the end-to-end tests (needs Docker, Python 3.11 or later and openssl), which start
+To run the end-to-end tests (needs Docker, python3 and openssl), which start
 Aerospike 4.9.0, 5.7.0, 6.4.0, 7.2.0, 8.0.0, 8.1.2 and 8.2.1 containers for the
 depth and vector checks, and check TLS 1.2 and 1.3 connections, and each source
 of passwords with a Secret Agent container, on 8.2.1. 8.2.1 runs from the
@@ -616,14 +616,14 @@ issue when a pin is behind. 4.9, 5.7 and 6.4 get no new releases, so they
 aren't checked.
 
 To check an el9 rpm on a RHEL 9 container's OpenSSL in FIPS mode, with PKI
-logins over TLS to 8.2.1 (needs Docker, Python 3.11 or later and openssl):
+logins over TLS to 8.2.1 (needs Docker, python3 and openssl):
 
     make e2e-fips RPM=aerospike-asvalidation-3.0.0-1.el9.x86_64.rpm
 
 It forces FIPS mode with `OPENSSL_FORCE_FIPS_MODE=1`, not with a kernel in FIPS
 mode. The rpm must be for Docker's architecture.
 
-To compare this tree's scan speed with a release's (needs Docker and Python 3.11 or later):
+To compare this tree's scan speed with a release's (needs Docker and python3):
 
     make bench BENCH_ARGS="-b 2.4.0"
 

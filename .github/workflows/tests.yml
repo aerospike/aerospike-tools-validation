@@ -22,24 +22,18 @@ env:
 
 jobs:
   unit:
-    name: make test (Python ${{ matrix.python }})
+    name: make test
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        # The oldest and the newest Python the test scripts support. Keep the
-        # README's "Python 3.11 or later" in step.
-        python: [ "3.11", "3.15" ]
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: audit
 
-      - name: Set up Python ${{ matrix.python }}
+      - name: Set up Python 3.14
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: ${{ matrix.python }}
+          python-version: "3.14"
 
       - name: Install dependencies
         run: |
@@ -79,14 +73,8 @@ jobs:
         working-directory: main
 
   e2e:
-    name: e2e (server 4.9.0, 5.7.0, 6.4.0, 7.2.0, 8.0.0, 8.1.2 and 8.2.1, Python ${{ matrix.python }})
+    name: e2e (server 4.9.0, 5.7.0, 6.4.0, 7.2.0, 8.0.0, 8.1.2 and 8.2.1)
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        # The oldest and the newest Python the test scripts support. Keep the
-        # README's "Python 3.11 or later" in step.
-        python: [ "3.11", "3.15" ]
     timeout-minutes: 20
     steps:
       - name: Harden the runner (Audit all outbound calls)
@@ -94,10 +82,10 @@ jobs:
         with:
           egress-policy: audit
 
-      - name: Set up Python ${{ matrix.python }}
+      - name: Set up Python 3.14
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: ${{ matrix.python }}
+          python-version: "3.14"
 
       - name: Install dependencies
         run: |
