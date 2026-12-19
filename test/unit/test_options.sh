@@ -486,6 +486,26 @@ expect 1 "Invalid parameter value for \`fail-on-skipped\`" --only-config-file \
 not_started
 rm "$work/conf.d/on.conf" "$work/conf.d/fifo.conf" "$work/conf.d/off.conf"
 
+# A directory in an include directory that can't be opened is a skip too.
+if [ "$(id -u)" != 0 ]; then
+	mkdir "$work/conf.d/locked"
+	chmod 000 "$work/conf.d/locked"
+	expect 1 "$fail_skipped" --only-config-file "$conf" "${base[@]}" -o "$out" \
+		--fail-on-skipped
+	not_started
+	chmod 755 "$work/conf.d/locked"
+	rmdir "$work/conf.d/locked"
+fi
+
+# Includes nest four deep at most. The error has a line of its own.
+for i in 1 2 3 4 5; do
+	write_conf "$work/nest$i.conf" "[include]\nfile = \"$work/nest$((i + 1)).conf\"\n"
+done
+write_conf "$work/nest6.conf" '[asvalidation]\nset = "deep"\n'
+expect 1 '^include max recursion level 4$' --only-config-file "$work/nest1.conf" \
+	"${base[@]}" -o "$out"
+not_started
+
 # With nothing skipped, it changes nothing.
 expect 1 "^validation of .* to $out" --only-config-file "$conf" "${base[@]}" \
 	-o "$out" --fail-on-skipped
@@ -826,7 +846,8 @@ for opt in --recheck '-X,'; do
 done
 
 for pattern in 'sections are read: (cluster asvalidation secret-agent include)' \
-		'secret-agent_a in place of asvalidation and'; do
+		'secret-agent_a in place of asvalidation and' \
+		'or a directory in one that' "can't be opened"; do
 	checks=$((checks + 1))
 
 	if ! grep -qF -- "$pattern" "$work/usage"; then
