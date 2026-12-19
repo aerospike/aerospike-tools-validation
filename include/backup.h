@@ -109,6 +109,7 @@ typedef struct {
 	as_scan* scan;                      ///< The scan configuration to be used for the node scans.
 	char* output_file;                  ///< The output file, or "-" for stdout.
 	bool include_bin_data;              ///< Adds each reported bin's bytes to the report.
+	bool fail_on_skipped;               ///< Stop when a config file was skipped.
 	int32_t parallel;                   ///< How many scans run at once: nodes with
 	                                    ///  --node-list, partition ranges otherwise. 0
 	                                    ///  until set, then the mode's default.

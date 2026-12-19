@@ -1662,6 +1662,23 @@ usage(const char *name)
 	fprintf(stderr, "                      Read this file after default configuration file.\n");
 	fprintf(stderr, " --only-config-file <path>\n");
 	fprintf(stderr, "                      Read only this configuration file.\n");
+	fprintf(stderr, " --fail-on-skipped\n");
+	fprintf(stderr, "                      Stop, before a password is read or asvalidation\n");
+	fprintf(stderr, "                      connects, when a config file was skipped: a default\n");
+	fprintf(stderr, "                      file, or one in an include directory, that couldn't be\n");
+	fprintf(stderr, "                      read, or one in an include directory that isn't a\n");
+	fprintf(stderr, "                      regular file. In a config file: fail-on-skipped = true,\n");
+	fprintf(stderr, "                      in [asvalidation]. Default: false\n");
+	fprintf(stderr, "A file that --config-file, --only-config-file or [include] file names must be\n");
+	fprintf(stderr, "read, and a directory that [include] directory names must be opened. Any file\n");
+	fprintf(stderr, "that is read must load whole: an error stops the run. A file in an include\n");
+	fprintf(stderr, "directory that can't be read or isn't a regular file is skipped, and then a\n");
+	fprintf(stderr, "secrets: password isn't fetched. An include directory's files are read in the\n");
+	fprintf(stderr, "order of their paths, sorted byte by byte, so where two set the same key, the\n");
+	fprintf(stderr, "one whose path sorts last wins. Files an editor or a package manager leaves\n");
+	fprintf(stderr, "there are passed over: vim's swap files (.NAME.swp), emacs' .#NAME and #NAME#,\n");
+	fprintf(stderr, "and names that end with '~', .rpmsave, .rpmnew, .rpmorig, .dpkg-old, .dpkg-new\n");
+	fprintf(stderr, "or .dpkg-dist.\n");
 }
 
 ///
@@ -1746,6 +1763,7 @@ main(int32_t argc, char **argv)
 		{ "prefer-racks", required_argument, NULL, PREFER_RACKS_OPT },
 		{ "max-records", required_argument, NULL, MAX_RECORDS_OPT },
 		{ "recheck", required_argument, NULL, RECHECK_OPT },
+		{ "fail-on-skipped", no_argument, NULL, FAIL_ON_SKIPPED_OPT },
 		{ "remove-files", no_argument, NULL, 'r' },
 		{ "partition-list", required_argument, NULL, 'X' },
 		{ "node-list", required_argument, NULL, 'l' },
@@ -2150,6 +2168,10 @@ main(int32_t argc, char **argv)
 			conf.recheck_file = safe_strdup(optarg);
 			break;
 
+		case FAIL_ON_SKIPPED_OPT:
+			conf.fail_on_skipped = true;
+			break;
+
 		default:
 			usage(argv[0]);
 			goto cleanup1;
@@ -2158,6 +2180,14 @@ main(int32_t argc, char **argv)
 
 	if (optind < argc) {
 		err("Unexpected trailing argument %s", argv[optind]);
+		goto cleanup1;
+	}
+
+	// Before a password is read or asked for, a Secret Agent is asked, or the
+	// cluster is reached. A skipped file may have held the TLS settings. The
+	// "Skipped config file" lines name each one.
+	if (conf.fail_on_skipped && conf.sa.skipped_file != NULL) {
+		err("A config file was skipped, and fail-on-skipped is set");
 		goto cleanup1;
 	}
 

@@ -314,7 +314,7 @@ expect 1 "Error in config file \[0:$work/.aerospike/astools.conf\]: \`no-bins\` 
 rm -r "$work/.aerospike"
 
 # A removed key stops the run from an included file and from a file or
-# subdirectory of an included directory, which skips files with other errors.
+# subdirectory of an included directory.
 inc=$work/inc.conf
 write_conf "$inc" '[asvalidation]\nbandwidth = 8\n'
 write_conf "$conf" "[include]\nfile = \"$inc\"\n"
@@ -371,57 +371,124 @@ if [ "$(id -u)" != 0 ]; then
 	expect 1 "Warning: cannot read config file $work/.aerospike/astools.conf" \
 		"${base[@]}" -o "$out"
 	expect 1 "^validation of .* to $out" "${base[@]}" -o "$out"
+	expect 1 "A config file was skipped, and fail-on-skipped is set" \
+		"${base[@]}" -o "$out" --fail-on-skipped
+	not_started
 	rm -rf "$work/.aerospike"
 fi
 
-# Other errors in an include directory are still skipped.
+# A file in an include directory with an error stops the run, as aql 9.4.0
+# does. 3.0.0 betas skipped it, and 2.4.0 kept the keys read before the error.
 rm -r "$work/conf.d/sub"
-write_conf "$work/conf.d/bad.conf" '[asvalidation]\nno-such-key = 1\n'
+write_conf "$work/conf.d/bad.conf" '[cluster]\nport = 2\n[asvalidation]\nno-such-key = 1\n'
 write_conf "$conf" "[include]\ndirectory = \"$work/conf.d\"\n"
-expect 1 "^validation of .* to $out" --only-config-file "$conf" "${base[@]}" -o "$out"
+expect 1 "Error in config file \[1:$work/conf.d/bad.conf\]: Unknown parameter \`no-such-key\`" \
+	--only-config-file "$conf" "${base[@]}" -o "$out"
+not_started
 
-# A skipped file leaves none of its keys behind, not even those before the
-# error. A good file beside it still applies, and a bad file in the good
-# file's own include directory is reported once, though the good file is
-# read twice: once to see that it loads in full, then for real.
-mkdir "$work/sub2"
-write_conf "$work/sub2/bad2.conf" '[asvalidation]\nno-such-key = 1\n'
-write_conf "$work/conf.d/bad.conf" '[cluster]\nport = 2\n[asvalidation]\nset = "skipped"\nno-such-key = 1\n'
-write_conf "$work/conf.d/good.conf" "[asvalidation]\nset = \"kept\"\n[include]\ndirectory = \"$work/sub2\"\n"
-write_conf "$conf" "[cluster]\nport = 1\n[include]\ndirectory = \"$work/conf.d\"\n"
-expect 1 "Skipped config file $work/conf.d/bad.conf" --only-config-file "$conf" \
-	-h 127.0.0.1 -n test -o "$out"
-checks=$((checks + 1))
+mkdir "$work/conf.d/sub"
+mv "$work/conf.d/bad.conf" "$work/conf.d/sub/"
+expect 1 "Error in config file \[1:$work/conf.d/sub/bad.conf\]: Unknown parameter \`no-such-key\`" \
+	--only-config-file "$conf" "${base[@]}" -o "$out"
+not_started
+rm -r "$work/conf.d/sub"
 
-if ! grep -q '^validation of .*, set: kept, bins: ' "$work/stderr"; then
-	echo "  FAIL: the banner doesn't name the set kept:"
-	grep '^validation of' "$work/stderr" | sed 's/^/    /'
-	failures=$((failures + 1))
-fi
-
-expect_lines() {
+# banner_set name: the last run's banner names this set.
+banner_set() {
 	checks=$((checks + 1))
 
-	if [ "$(grep -c "$1" "$work/stderr")" != 2 ]; then
-		echo "  FAIL: $1's error and skip line aren't printed once each:"
-		grep "$1" "$work/stderr" | sed 's/^/    /'
+	if ! grep -q "^validation of .*, set: $1, bins: " "$work/stderr"; then
+		echo "  FAIL: the banner doesn't name the set $1:"
+		grep '^validation of' "$work/stderr" | sed 's/^/    /'
 		failures=$((failures + 1))
 	fi
 }
-expect_lines 'conf.d/bad.conf'
-expect_lines 'sub2/bad2.conf'
+
+# An include directory's files are read sorted by path, byte by byte, so the
+# last one to set a key wins on every machine. readdir() gives the file
+# system's order. A directory sorts as its name and a "/": a.conf, then a/.
+for i in 19 07 12 03 15 00 11 05 18 09 14 01 16 08 13 02 17 06 10 04; do
+	write_conf "$work/conf.d/$i.conf" "[asvalidation]\nset = \"s$i\"\n"
+done
+write_conf "$conf" "[cluster]\nport = 1\n[include]\ndirectory = \"$work/conf.d\"\n"
+expect 1 "^validation of .* to $out" --only-config-file "$conf" -h 127.0.0.1 \
+	-n test -o "$out"
+banner_set s19
+rm "$work/conf.d/"*.conf
+mkdir "$work/conf.d/m"
+write_conf "$work/conf.d/m/x.conf" '[asvalidation]\nset = "in-m"\n'
+write_conf "$work/conf.d/m.conf" '[asvalidation]\nset = "m-conf"\n'
+expect 1 "^validation of .* to $out" --only-config-file "$conf" -h 127.0.0.1 \
+	-n test -o "$out"
+banner_set in-m
+rm -r "$work/conf.d/m" "$work/conf.d/m.conf"
+
+# Files an editor or a package manager leaves there are passed over, and not
+# counted as skips: a backup sorts after its file, so its old settings won,
+# and a swap file stopped the run.
+write_conf "$work/conf.d/tls.conf" '[asvalidation]\nset = "kept"\n'
+for leftover in 'tls.conf~' tls.conf.rpmsave tls.conf.rpmnew tls.conf.rpmorig \
+	tls.conf.dpkg-old tls.conf.dpkg-new tls.conf.dpkg-dist; do
+	write_conf "$work/conf.d/$leftover" '[asvalidation]\nset = "backup"\n'
+done
+for leftover in .tls.conf.swp .tls.conf.swo '.#tls.conf' '#tls.conf#'; do
+	write_conf "$work/conf.d/$leftover" 'not toml\n'
+done
+expect 1 "^validation of .* to $out" --only-config-file "$conf" -h 127.0.0.1 \
+	-n test -o "$out" --fail-on-skipped
+banner_set kept
 checks=$((checks + 1))
 
-# bad.conf's port 2 would have replaced the main file's port 1.
-if ! grep -q 'Error while connecting to 127.0.0.1:1 ' "$work/stderr"; then
-	echo "  FAIL: a skipped file's port was used:"
-	grep 'connecting' "$work/stderr" | sed 's/^/    /'
+if grep -q 'Skipped config file' "$work/stderr"; then
+	echo "  FAIL: a leftover was counted as a skip:"
+	grep 'Skipped' "$work/stderr" | sed 's/^/    /'
 	failures=$((failures + 1))
 fi
 
-rm -r "$work/conf.d/good.conf" "$work/sub2"
-write_conf "$work/conf.d/bad.conf" '[asvalidation]\nno-such-key = 1\n'
-write_conf "$conf" "[include]\ndirectory = \"$work/conf.d\"\n"
+rm -f "$work/conf.d/"* "$work/conf.d/".tls* "$work/conf.d/.#tls.conf"
+
+# Any other hidden file is read.
+write_conf "$work/conf.d/.hidden.conf" '[asvalidation]\nset = "hidden"\n'
+expect 1 "^validation of .* to $out" --only-config-file "$conf" -h 127.0.0.1 \
+	-n test -o "$out"
+banner_set hidden
+rm "$work/conf.d/.hidden.conf"
+
+# A FIFO in an include directory isn't read, and is skipped: it may have been
+# meant to hold settings. A link to /dev/null, which a Kubernetes mount uses to
+# turn a file off, is passed over.
+mkfifo "$work/conf.d/fifo.conf"
+ln -s /dev/null "$work/conf.d/off.conf"
+expect 1 "Skipped config file $work/conf.d/fifo.conf: not a regular file" \
+	--only-config-file "$conf" "${base[@]}" -o "$out"
+expect 1 "^validation of .* to $out" --only-config-file "$conf" "${base[@]}" \
+	-o "$out"
+checks=$((checks + 1))
+
+if grep -q "off.conf" "$work/stderr"; then
+	echo "  FAIL: a link to /dev/null was skipped:"
+	grep 'off.conf' "$work/stderr" | sed 's/^/    /'
+	failures=$((failures + 1))
+fi
+
+# --fail-on-skipped, or fail-on-skipped in [asvalidation], stops the run when a
+# file was skipped, before a password is read or the cluster is reached.
+fail_skipped="A config file was skipped, and fail-on-skipped is set"
+expect 1 "$fail_skipped" --only-config-file "$conf" "${base[@]}" -o "$out" \
+	--fail-on-skipped
+not_started
+write_conf "$work/conf.d/on.conf" '[asvalidation]\nfail-on-skipped = true\n'
+expect 1 "$fail_skipped" --only-config-file "$conf" "${base[@]}" -o "$out"
+not_started
+write_conf "$work/conf.d/on.conf" '[asvalidation]\nfail-on-skipped = "yes"\n'
+expect 1 "Invalid parameter value for \`fail-on-skipped\`" --only-config-file \
+	"$conf" "${base[@]}" -o "$out"
+not_started
+rm "$work/conf.d/on.conf" "$work/conf.d/fifo.conf" "$work/conf.d/off.conf"
+
+# With nothing skipped, it changes nothing.
+expect 1 "^validation of .* to $out" --only-config-file "$conf" "${base[@]}" \
+	-o "$out" --fail-on-skipped
 
 # What stays is still accepted: the run gets as far as connecting.
 expect 1 "^validation of .* to $out" "${cli[@]}" -r -L 100
@@ -594,8 +661,8 @@ expect 1 "CA file $work/new" "${sa[@]}"
 write_conf "$conf" "[secret-agent]\nsa-cafile = \"$work/old\"\n"
 expect 1 "CA file $work/old" "${sa[@]}"
 
-# A bad section stops the run, even in an include directory, whose other bad
-# files are skipped: without it, another agent could be asked, or without TLS.
+# A bad section stops the run, in an include directory too: without it, another
+# agent could be asked, or without TLS.
 mkdir "$work/include"
 write_conf "$conf" "[include]\ndirectory = \"$work/include\"\n"
 
@@ -610,19 +677,20 @@ printf '[secret-agent]\nsa-host = "x"\n' >"$work/include/a.conf"
 expect 1 "Unknown parameter \`sa-host\`" "${sa[@]}"
 not_started
 
-# A file in an include directory that's skipped for another reason may hold the
-# agent's settings, so a secrets: password isn't fetched without them. Other
-# passwords still are.
-skipped="not asking the Secret Agent for the password secrets:r:k, because config file"
+# A file in an include directory that doesn't parse stops the run.
 printf '[secret-agent]\nsa-ca-file = "%s\n' "$work/ca.pem" >"$work/include/a.conf"
-expect 1 "$skipped $work/include/a.conf was skipped" "${sa[@]}"
-expect 1 "Skipped config file $work/include/a.conf" "${sa[@]}"
-expect 1 "Error while connecting" --only-config-file "$conf" "${base[@]}" -o "$out" \
-	-U u -P b64:c2VjcmV0
+expect 1 "Error in config file \[1:$work/include/a.conf\]" "${sa[@]}"
+not_started
 rm "$work/include/a.conf"
 
+# One that's skipped, because it can't be read, may hold the agent's settings,
+# so a secrets: password isn't fetched without them. Other passwords still are.
+skipped="not asking the Secret Agent for the password secrets:r:k, because config file"
 ln -s "$work/none.conf" "$work/include/broken.conf"
 expect 1 "$skipped $work/include/broken.conf was skipped" "${sa[@]}"
+expect 1 "Skipped config file $work/include/broken.conf" "${sa[@]}"
+expect 1 "Error while connecting" --only-config-file "$conf" "${base[@]}" -o "$out" \
+	-U u -P b64:c2VjcmV0
 rm "$work/include/broken.conf"
 
 # So may a default file that's there but can't be read. A link to itself can't
@@ -653,22 +721,25 @@ expect 1 "$agent 127.0.0.1 port 2$" "${sa[@]}"
 rm -r "$work/include/a.conf" "$work/include/sub" "$work/linked"
 
 # A Kubernetes ConfigMap or Secret volume holds each file in a dated directory
-# and as a link to it: the file is loaded once, and skipped once.
+# and as a link to it: the file is loaded once. Its include directory holds a
+# FIFO, which is skipped once for each load.
 write_conf "$conf" "[include]\ndirectory = \"$work/include\"\n"
-mkdir "$work/include/..2026_12_18"
-printf '[asvalidation]\nno-such-key = 1\n' >"$work/include/..2026_12_18/bad.conf"
+mkdir "$work/include/..2026_12_18" "$work/fifos"
+mkfifo "$work/fifos/f.conf"
+printf '[include]\ndirectory = "%s"\n' "$work/fifos" >"$work/include/..2026_12_18/c.conf"
 ln -s ..2026_12_18 "$work/include/..data"
-ln -s ..data/bad.conf "$work/include/bad.conf"
+ln -s ..data/c.conf "$work/include/c.conf"
 expect 1 "Error while connecting" --only-config-file "$conf" "${base[@]}" -o "$out"
 checks=$((checks + 1))
 
 if [ "$(grep -c '^Skipped config file' "$work/stderr")" != 1 ]; then
-	echo "  FAIL: a ConfigMap's file wasn't skipped once:"
+	echo "  FAIL: a ConfigMap's file wasn't loaded once:"
 	grep '^Skipped' "$work/stderr" | sed 's/^/    /'
 	failures=$((failures + 1))
 fi
 
-rm -r "$work/include/..2026_12_18" "$work/include/..data" "$work/include/bad.conf"
+rm -r "$work/include/..2026_12_18" "$work/include/..data" "$work/include/c.conf" \
+	"$work/fifos"
 
 # Deep nesting overflowed the parser's stack.
 deep=$(printf '%*s' 100000 '' | tr ' ' '[')

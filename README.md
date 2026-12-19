@@ -289,6 +289,7 @@ These options say how to reach the Secret Agent:
 | --instance NAME | - | Read the sections of this instance. With instance `a`, `[cluster_a]` is read in place of `[cluster]`, and `[asvalidation_a]` and `[secret-agent_a]` in place of `[asvalidation]` and `[secret-agent]` when the file has them. |
 | --config-file PATH | - | Read this file after default configuration file. |
 | --only-config-file PATH | - | Read only this configuration file. |
+| --fail-on-skipped | disabled | Stop, before a password is read or asvalidation connects, when a config file was skipped: a default file, or one in an include directory, that couldn't be read, or one in an include directory that isn't a regular file. |
 
 Default configuration files are read from the following files in the given order:
 * /etc/aerospike/astools.conf
@@ -300,25 +301,36 @@ noted, each is named for its option and does the same:
 | Section | Keys |
 |---------|------|
 | `[cluster]` | `host`, `port`, `user`, `password`, `auth`, `services-alternate`, `tls-enable`, `tls-name`, `tls-cafile`, `tls-capath`, `tls-protocols`, `tls-cipher-suite`, `tls-keyfile`, `tls-keyfile-password`, `tls-certfile`, `tls-cert-blacklist`, `tls-crl-check`, `tls-crl-check-all` (for `--tls-crl-checkall`), `tls-log-session-info` |
-| `[asvalidation]` | `namespace`, `set`, `bin_list` (for `--bin-list`), `output-file`, `include-bin-data`, `max-records`, `records-per-second`, `parallel`, `node-list`, `prefer-racks` |
+| `[asvalidation]` | `namespace`, `set`, `bin_list` (for `--bin-list`), `output-file`, `include-bin-data`, `max-records`, `fail-on-skipped`, `records-per-second`, `parallel`, `node-list`, `prefer-racks` |
 | `[secret-agent]` | `sa-address`, `sa-port`, `sa-timeout`, `sa-ca-file` (also spelled `sa-cafile`, as asbackup does; `sa-ca-file` wins) |
 | `[include]` | `file`, `directory` |
 
 The other options, among them `--recheck`, `--partition-list`, `--remove-files`
-and the check, fix and `--fail-on` options, are for the command line only. A key
-that isn't listed stops the run with exit code 1, and so does a file named with
+and the check, fix and other `--fail-on` options, are for the command line
+only. A key that isn't listed stops the run with exit code 1, and so does any
+other error in a config file that is read, and a file named with
 `--config-file`, `--only-config-file` or `[include]`'s `file` that can't be
-read. A default file that's there but can't be read gets a warning, and then,
-as after a skipped file below, a `secrets:` password isn't fetched. That
-includes a file in a directory the user can't search, as with `su`, which
-keeps `HOME`.
+read. A default file that's there but can't be read gets a warning, and is
+skipped. That includes a file in a directory the user can't search, as with
+`su`, which keeps `HOME`.
 
-Files in an `[include]` `directory` are read in turn, and a link to a file is
-followed, but not a link to a directory. A file there with an error is skipped,
-with none of its keys applied, unless the error is in its `[secret-agent]`
-section or is a key 3.0 removed, which stops the run; a file that can't be
-parsed is skipped. After a file was skipped, a `secrets:` password isn't
-fetched, because the agent's settings could have been in it.
+Files in an `[include]` `directory`, and in the directories in it, are read in
+the order of their paths, sorted byte by byte as asadm and aql read them: where
+two set the same key, the one whose path sorts last wins. A link to a file is
+followed, but not a link to a directory. A file there with an error stops the
+run, as aql 9.4.0 does. A file there that can't be read, a FIFO, socket or
+device, and a directory in it that can't be opened are skipped; a link to
+`/dev/null` is passed over. Files an editor or a package manager leaves there
+aren't read: vim's swap files (`.NAME.swp`), emacs' `.#NAME` and `#NAME#`, and
+names that end with `~`, `.rpmsave`, `.rpmnew`, `.rpmorig`, `.dpkg-old`,
+`.dpkg-new` or `.dpkg-dist`.
+
+After a file was skipped, a `secrets:` password isn't fetched, because the
+agent's settings could have been in it, and asvalidation goes on without the
+file's other settings: without TLS, if they were in it. `--fail-on-skipped`, or
+`fail-on-skipped = true` in `[asvalidation]`, stops the run then instead, before
+a password is read or the cluster is reached. A file that must load can also be
+named with `[include]`'s `file`.
 
 An instance section, such as `[secret-agent_dc2]` with `--instance dc2`,
 replaces its default section in the same file. So repeat `sa-ca-file` in it to
