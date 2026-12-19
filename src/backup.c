@@ -1600,6 +1600,7 @@ usage(const char *name)
 	fprintf(stderr, "                      fix, to the report, base64-encoded.\n");
 	fprintf(stderr, "  -L, --records-per-second <rps>\n");
 	fprintf(stderr, "                      Limit returned records per second (rps) rate for each server.\n");
+	fprintf(stderr, "                      With --recheck, the records read from the whole cluster.\n");
 	fprintf(stderr, "                      Do not apply rps limit if records-per-second is zero.\n");
 	fprintf(stderr, "                      Default: 0.\n");
 	fprintf(stderr, "  -B, --bin-list <bin 1>[,<bin 2>[,...]]\n");
@@ -1624,6 +1625,7 @@ usage(const char *name)
 	fprintf(stderr, "                      instead of scanning, and check and fix them as a scan\n");
 	fprintf(stderr, "                      would. - reads the report from stdin. Cannot be used\n");
 	fprintf(stderr, "                      with -s, -X, -l, -B, --max-records or --prefer-racks.\n");
+	fprintf(stderr, "                      NOT allowed in configuration file\n");
 	fprintf(stderr, "  --max-records <n>\n");
 	fprintf(stderr, "                      Check at most about n records, divided among the\n");
 	fprintf(stderr, "                      scans, then among the nodes. Default: all records.\n");
@@ -1642,6 +1644,7 @@ usage(const char *name)
 	fprintf(stderr, "                      digest: base64 encoded string\n");
 	fprintf(stderr, "                      Examples: 0-1000, 1000-1000, 2222, EjRWeJq83vEjRRI0VniavN7xI0U=\n");
 	fprintf(stderr, "                      Default: 0-4096 (all partitions)\n");
+	fprintf(stderr, "                      NOT allowed in configuration file\n");
 
 	fprintf(stderr, "\n\n");
 	fprintf(stderr, "Default configuration files are read from the following files in the given order:\n");
@@ -2448,12 +2451,22 @@ main(int32_t argc, char **argv)
 	}
 
 	if (conf.tls.keyfile && conf.tls.keyfile_pw) {
-		char *password = strcmp(conf.tls.keyfile_pw, DEFAULTPASSWORD) == 0 ?
+		bool ask = strcmp(conf.tls.keyfile_pw, DEFAULTPASSWORD) == 0;
+		char *password = ask ?
 				password_ask("Enter TLS-Keyfile Password: ", "TLS key password") :
 				password_find(conf.tls.keyfile_pw, "TLS key password",
 						TLS_KEY_PASSWORD_MAX, true, &conf.sa);
 
 		if (password == NULL) {
+			goto cleanup2;
+		}
+
+		// As for the user's password: an empty answer is no terminal, or
+		// standard input already read to its end, as with --recheck -.
+		if (ask && password[0] == '\0') {
+			err("No TLS key password was typed, or there is no terminal to "
+					"type it on");
+			password_free(password);
 			goto cleanup2;
 		}
 
@@ -2552,6 +2565,17 @@ main(int32_t argc, char **argv)
 		goto cleanup5;
 	}
 
+	FILE *shared_fd = NULL;
+	void *fd_buf = NULL;
+
+	// The validation threads share the report. Open it before the counter
+	// thread starts, so a report that can't be created stops the run without
+	// a progress bar or a summary of a scan that never ran.
+	if (! open_file(conf.output_file, &shared_fd, &fd_buf)) {
+		err("Error while opening shared output file");
+		goto cleanup5;
+	}
+
 	pthread_t counter_thread;
 	counter_thread_args counter_args;
 	cf_clock scan_start_ms = cf_getms();
@@ -2567,6 +2591,7 @@ main(int32_t argc, char **argv)
 	if (pthread_create(&counter_thread, NULL, counter_thread_func,
 			&counter_args) != 0) {
 		err_code("Error while creating counter thread");
+		close_file(&shared_fd, &fd_buf);
 		goto cleanup5;
 	}
 
@@ -2646,20 +2671,13 @@ main(int32_t argc, char **argv)
 	backup_thread_args backup_args;
 	memset(&backup_args, 0, sizeof(backup_args));
 	backup_args.conf = &conf;
-	backup_args.shared_fd = NULL;
+	backup_args.shared_fd = shared_fd;
 	cf_queue *job_queue = cf_queue_create(sizeof (backup_thread_args), true);
 
 	if (job_queue == NULL) {
 		err_code("Error while allocating job queue");
+		close_file(&shared_fd, &fd_buf);
 		goto cleanup6;
-	}
-
-	void *fd_buf = NULL;
-
-	// Open the output file now; all validation threads share it.
-	if (! open_file(conf.output_file, &backup_args.shared_fd, &fd_buf)) {
-		err("Error while opening shared output file");
-		goto cleanup7;
 	}
 
 	if (verbose) {
@@ -2822,12 +2840,11 @@ cleanup9:
 	}
 
 cleanup8:
-	if (! close_file(&backup_args.shared_fd, &fd_buf)) {
+	if (! close_file(&shared_fd, &fd_buf)) {
 		err("Error while closing shared output file");
 		res = EXIT_FAILURE;
 	}
 
-cleanup7:
 	cf_queue_destroy(job_queue);
 
 cleanup6:

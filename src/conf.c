@@ -20,6 +20,7 @@
 //
 
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -80,6 +81,12 @@ static bool config_backup(toml_table_t *conftab, backup_config *c, const char *i
 
 static bool config_include(toml_table_t *conftab, void *c, const char *instance, int level);
 static bool config_from_dir(void *c, const char *instance, char *dirname, int level, as_vector *loaded_ids);
+static bool trial_load_file(backup_config *c, const char *instance, const char *fname, int level);
+static void say(const char *format, ...) __attribute__((format(printf, 1, 2)));
+
+// Set while a file that already loaded on trial loads for real, which prints
+// nothing the trial didn't.
+static bool quiet = false;
 
 static bool config_secret_agent(toml_table_t *conftab, backup_config *c, const char *instance, char errbuf[]);
 
@@ -136,10 +143,10 @@ load_file(void *c, const char *instance, const char *fname, int level,
 
 	if (! status) {
 		if (errbuf[0] != '\0') {
-			fprintf(stderr, "Error in config file [%d:%s]: %s\n", level, fname,
+			say("Error in config file [%d:%s]: %s\n", level, fname,
 					errbuf);
 		} else {
-			fprintf(stderr, "Error in config file [%d:%s]\n", level, fname);
+			say("Error in config file [%d:%s]\n", level, fname);
 		}
 	}
 	return status;
@@ -162,7 +169,7 @@ config_from_files(void *c, const char *instance, const char *cmd_config_fname)
 				home, BACKUP_CONFIG_FILE);
 
 		if (len < 0 || (size_t)len >= sizeof(user_config_fname)) {
-			fprintf(stderr, "HOME is too long\n");
+			say("HOME is too long\n");
 			return false;
 		}
 
@@ -485,7 +492,7 @@ config_from_dir(void *c, const char *instance, char *dirname, int level,
 	struct dirent *entry;
 
 	if ((dp = opendir(dirname)) == NULL) {
-		fprintf(stderr, "Failed to open directory %s: %s\n", dirname,
+		say("Failed to open directory %s: %s\n", dirname,
 				strerror(errno));
 		return false;
 	}
@@ -503,7 +510,7 @@ config_from_dir(void *c, const char *instance, char *dirname, int level,
 		struct stat statbuf;
 
 		if (lstat(path, &statbuf) != 0) {
-			fprintf(stderr, "Skipped config file %s: %s\n", path, strerror(errno));
+			say("Skipped config file %s: %s\n", path, strerror(errno));
 			note_skipped(c, path);
 			continue;
 		}
@@ -514,7 +521,7 @@ config_from_dir(void *c, const char *instance, char *dirname, int level,
 		bool link = S_ISLNK(statbuf.st_mode);
 
 		if (link && stat(path, &statbuf) != 0) {
-			fprintf(stderr, "Skipped config file %s: %s\n", path, strerror(errno));
+			say("Skipped config file %s: %s\n", path, strerror(errno));
 			note_skipped(c, path);
 			continue;
 		}
@@ -526,7 +533,17 @@ config_from_dir(void *c, const char *instance, char *dirname, int level,
 		}
 		else if (S_ISREG(statbuf.st_mode) &&
 				! loaded_before(loaded_ids, &statbuf)) {
-			loaded = load_file(c, instance, path, level, false);
+			// A file here is applied only if it loads in full, so one skipped
+			// for an error leaves no keys behind.
+			loaded = trial_load_file(c, instance, path, level);
+
+			if (loaded) {
+				bool was_quiet = quiet;
+
+				quiet = true;
+				loaded = load_file(c, instance, path, level, false);
+				quiet = was_quiet;
+			}
 		}
 
 		if (! loaded) {
@@ -536,13 +553,56 @@ config_from_dir(void *c, const char *instance, char *dirname, int level,
 			}
 
 			// ignore file loading error inside include directory
-			fprintf(stderr, "Skipped config file %s\n", path);
+			say("Skipped config file %s\n", path);
 			note_skipped(c, path);
 		}
 	}
 
 	closedir(dp);
 	return true;
+}
+
+// Loads a file into a copy of the config, to learn whether it loads in full.
+// The copy owns what loading can free or write through: the set list, the
+// Secret Agent's settings, and the scan and scan policy. Values a key replaces
+// are dropped, as in any load.
+static bool
+trial_load_file(backup_config *c, const char *instance, const char *fname,
+		int level)
+{
+	backup_config trial = *c;
+	as_scan scan = *c->scan;
+	as_policy_scan policy = *c->policy;
+
+	trial.scan = &scan;
+	trial.policy = &policy;
+	trial.set_list = c->set_list != NULL ? safe_strdup(c->set_list) : NULL;
+	trial.sa.host = c->sa.host != NULL ? safe_strdup(c->sa.host) : NULL;
+	trial.sa.port = c->sa.port != NULL ? safe_strdup(c->sa.port) : NULL;
+	trial.sa.ca_file = c->sa.ca_file != NULL ? safe_strdup(c->sa.ca_file) : NULL;
+	trial.sa.skipped_file = c->sa.skipped_file != NULL ?
+			safe_strdup(c->sa.skipped_file) : NULL;
+
+	bool ok = load_file(&trial, instance, fname, level, false);
+
+	cf_free(trial.set_list);
+	sa_config_destroy(&trial.sa);
+
+	return ok;
+}
+
+static void
+say(const char *format, ...)
+{
+	if (quiet) {
+		return;
+	}
+
+	va_list args;
+
+	va_start(args, format);
+	vfprintf(stderr, format, args);
+	va_end(args);
 }
 
 static void
@@ -555,7 +615,7 @@ static bool
 config_include(toml_table_t *conftab, void *c, const char *instance, int level)
 {
 	if (level > 3) {
-		fprintf(stderr, "include max recursion level %d", level);
+		say("include max recursion level %d", level);
 		return false;
 	}
 
@@ -602,12 +662,12 @@ config_include(toml_table_t *conftab, void *c, const char *instance, int level)
 			}
 
 		} else {
-			fprintf(stderr, "Unknown parameter `%s` in `include` section.\n", name);
+			say("Unknown parameter `%s` in `include` section.\n", name);
 			return false;
 		}
 
 		if (! status) {
-			fprintf(stderr, "Invalid parameter value for `%s` in `include` section.\n",
+			say("Invalid parameter value for `%s` in `include` section.\n",
 					name);
 			return false;
 		}
@@ -632,7 +692,7 @@ config_parse_file(const char *fname, toml_table_t **tab, bool optional,
 		// As in aql, a default file that's there but can't be read is passed
 		// over. One that was named must be read.
 		if (optional) {
-			fprintf(stderr, "Warning: cannot read config file %s: %s\n", fname,
+			say("Warning: cannot read config file %s: %s\n", fname,
 					strerror(errno));
 			*passed_over = true;
 			return true;

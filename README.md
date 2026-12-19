@@ -278,7 +278,7 @@ These options say how to reach the Secret Agent:
 | Option | Default | Description|
 |--------|---------|------------|
 | `-v` or `--verbose` | disabled | Write diagnostic log lines to standard error, such as each scan's start and end and each refused fix. |
-| `-L RPS` or `--records-per-second RPS` | 0 | Limit the records per second (RPS) that each server returns, divided among the scans running at once. If `RPS` is zero (the default), a records-per-second limit is not applied. |
+| `-L RPS` or `--records-per-second RPS` | 0 | Limit the records per second (RPS) that each server returns, divided among the scans running at once. With `--recheck`, the records read from the whole cluster, divided among the jobs running at once. If `RPS` is zero (the default), a records-per-second limit is not applied. |
 | `-V` or `--version` | - | Print the version information. |
 | `-Z` or `--usage` | - | Print the options. |
 
@@ -315,10 +315,10 @@ keeps `HOME`.
 
 Files in an `[include]` `directory` are read in turn, and a link to a file is
 followed, but not a link to a directory. A file there with an error is skipped,
-unless the error is in its `[secret-agent]` section or is a key 3.0 removed,
-which stops the run; a file that can't be parsed is skipped. After a
-file was skipped, a `secrets:` password isn't fetched, because the agent's
-settings could have been in it.
+with none of its keys applied, unless the error is in its `[secret-agent]`
+section or is a key 3.0 removed, which stops the run; a file that can't be
+parsed is skipped. After a file was skipped, a `secrets:` password isn't
+fetched, because the agent's settings could have been in it.
 
 An instance section, such as `[secret-agent_dc2]` with `--instance dc2`,
 replaces its default section in the same file. So repeat `sa-ca-file` in it to
@@ -528,7 +528,8 @@ means every fix held. To pick which records to recheck, filter the report with
   are the ones used.
 * Each job reads 1,000 records, 100 at a time, so a job holds at most 100
   records at once. `--parallel` sets how many jobs run at once, and
-  `--records-per-second` limits the records read.
+  `--records-per-second` limits the records read from the whole cluster, not
+  from each server as in a scan.
 * A record that can't be read, as when a node times out or the server refuses
   the read, doesn't hold back the others. Once they're checked, the run exits
   with code 1, and the log names the first such record's digest. The server

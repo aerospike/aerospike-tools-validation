@@ -183,6 +183,27 @@ check_services_alternate() {
 	[ ! -e "$report" ] || fail "-S: the report was created"
 }
 
+# A report that can't be created stops the run before it scans: exit code 1,
+# the error, and no status or summary lines that a script could read as a
+# clean run: check_unwritable_report version
+check_unwritable_report() {
+	local rc=0 dir=$work/read-only
+
+	mkdir -p "$dir"
+	chmod 555 "$dir"
+	run bin/asvalidation -h "$host" -n test -o "$dir/report.ndjson" \
+		>"$work/out" 2>"$work/log" || rc=$?
+	chmod 755 "$dir"
+
+	echo "$1 a report that can't be created: exit $rc"
+	[ "$rc" = 1 ] || fail "unwritable -o: exit code $rc, expected 1"
+	grep -q 'Error while creating output file' "$work/log" ||
+		fail "unwritable -o: no error: $(head -c 300 "$work/log")"
+	! grep -q '^{' "$work/log" ||
+		fail "unwritable -o: status or summary lines: $(grep -m 1 '^{' "$work/log")"
+	[ ! -e "$dir/report.ndjson" ] || fail "unwritable -o: the report was created"
+}
+
 check_small_stack() {
 	local rc=0
 
@@ -445,6 +466,7 @@ check_recheck 8.2.1
 check_stdout 8.2.1
 check_terminal 8.2.1
 check_services_alternate 8.2.1
+check_unwritable_report 8.2.1
 
 if [ "$failures" -ne 0 ]; then
 	echo "e2e: $failures failure(s)"
