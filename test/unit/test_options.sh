@@ -380,6 +380,49 @@ write_conf "$work/conf.d/bad.conf" '[asvalidation]\nno-such-key = 1\n'
 write_conf "$conf" "[include]\ndirectory = \"$work/conf.d\"\n"
 expect 1 "^validation of .* to $out" --only-config-file "$conf" "${base[@]}" -o "$out"
 
+# A skipped file leaves none of its keys behind, not even those before the
+# error. A good file beside it still applies, and a bad file in the good
+# file's own include directory is reported once, though the good file is
+# read twice: once to see that it loads in full, then for real.
+mkdir "$work/sub2"
+write_conf "$work/sub2/bad2.conf" '[asvalidation]\nno-such-key = 1\n'
+write_conf "$work/conf.d/bad.conf" '[cluster]\nport = 2\n[asvalidation]\nset = "skipped"\nno-such-key = 1\n'
+write_conf "$work/conf.d/good.conf" "[asvalidation]\nset = \"kept\"\n[include]\ndirectory = \"$work/sub2\"\n"
+write_conf "$conf" "[cluster]\nport = 1\n[include]\ndirectory = \"$work/conf.d\"\n"
+expect 1 "Skipped config file $work/conf.d/bad.conf" --only-config-file "$conf" \
+	-h 127.0.0.1 -n test -o "$out"
+checks=$((checks + 1))
+
+if ! grep -q '^validation of .*, set: kept, bins: ' "$work/stderr"; then
+	echo "  FAIL: the banner doesn't name the set kept:"
+	grep '^validation of' "$work/stderr" | sed 's/^/    /'
+	failures=$((failures + 1))
+fi
+
+expect_lines() {
+	checks=$((checks + 1))
+
+	if [ "$(grep -c "$1" "$work/stderr")" != 2 ]; then
+		echo "  FAIL: $1's error and skip line aren't printed once each:"
+		grep "$1" "$work/stderr" | sed 's/^/    /'
+		failures=$((failures + 1))
+	fi
+}
+expect_lines 'conf.d/bad.conf'
+expect_lines 'sub2/bad2.conf'
+checks=$((checks + 1))
+
+# bad.conf's port 2 would have replaced the main file's port 1.
+if ! grep -q 'Error while connecting to 127.0.0.1:1 ' "$work/stderr"; then
+	echo "  FAIL: a skipped file's port was used:"
+	grep 'connecting' "$work/stderr" | sed 's/^/    /'
+	failures=$((failures + 1))
+fi
+
+rm -r "$work/conf.d/good.conf" "$work/sub2"
+write_conf "$work/conf.d/bad.conf" '[asvalidation]\nno-such-key = 1\n'
+write_conf "$conf" "[include]\ndirectory = \"$work/conf.d\"\n"
+
 # What stays is still accepted: the run gets as far as connecting.
 expect 1 "^validation of .* to $out" "${cli[@]}" -r -L 100
 expect 1 '^validation of .* to \[stdout\]' --no-config-file "${base[@]}" -o -
@@ -479,6 +522,24 @@ if [ "$rc" != 1 ] || ! grep -q 'No password was typed' "$work/stderr"; then
 	sed 's/^/    /' "$work/stderr" | head -5
 	failures=$((failures + 1))
 fi
+
+# The same for a bare --tls-keyfile-password, which would otherwise reach the
+# key's decryption as an empty password.
+checks=$((checks + 1))
+rc=0
+python3 "$repo/test/e2e/type_at_prompt.py" "" "$bin" "${cli[@]}" --tls-enable \
+	--tls-keyfile "$work/pw" --tls-keyfile-password \
+	>"$work/stderr" 2>&1 </dev/null || rc=$?
+
+if [ "$rc" != 1 ] || ! grep -q 'No TLS key password was typed' "$work/stderr"; then
+	echo "  FAIL: an empty typed TLS key password: exit $rc"
+	sed 's/^/    /' "$work/stderr" | head -5
+	failures=$((failures + 1))
+fi
+
+# With no terminal at all, as when --recheck - has read standard input.
+expect 1 'No TLS key password was typed' "${cli[@]}" --tls-enable \
+	--tls-keyfile "$work/pw" --tls-keyfile-password
 expect 1 "missing TLS key password environment variable ASVAL_NO_SUCH" \
 	"${cli[@]}" --tls-enable --tls-keyfile "$work/pw" \
 	--tls-keyfile-password=env:ASVAL_NO_SUCH
@@ -676,6 +737,19 @@ for opt in --sa-address --sa-port --sa-timeout --sa-ca-file; do
 
 	if [ "$section" != "[secret-agent]" ]; then
 		echo "  FAIL: --usage lists $opt under ${section:-no section}, not [secret-agent]"
+		failures=$((failures + 1))
+	fi
+done
+
+# --recheck and -X have no config file key, which their entries say.
+for opt in --recheck '-X,'; do
+	checks=$((checks + 1))
+	note=$(awk -v opt="$opt" 'found && /^ +-/ { exit }
+		found && /NOT allowed in configuration file/ { print "yes"; exit }
+		$1 == opt { found = 1 }' "$work/usage")
+
+	if [ "$note" != yes ]; then
+		echo "  FAIL: --usage doesn't say $opt isn't allowed in a config file"
 		failures=$((failures + 1))
 	fi
 done
