@@ -166,6 +166,23 @@ check_terminal() {
 		fail "terminal: the tables differ from the summary line"
 }
 
+# -S connects through each node's alternate-access-address. The server here
+# has none, so the run stops before it opens the report, with exit code 1 and
+# an error naming the setting; 2.4.0 used the standard address instead:
+# check_services_alternate version
+check_services_alternate() {
+	local rc=0 report=$work/alternate.ndjson
+
+	rm -f "$report"
+	run bin/asvalidation -h "$host" -S -n test -o "$report" >"$work/log" 2>&1 || rc=$?
+
+	echo "$1 -S without an alternate-access-address: exit $rc"
+	[ "$rc" = 1 ] || fail "-S: exit code $rc, expected 1"
+	grep -q 'has no alternate-access-address' "$work/log" ||
+		fail "-S: no error naming alternate-access-address: $(head -c 300 "$work/log")"
+	[ ! -e "$report" ] || fail "-S: the report was created"
+}
+
 check_small_stack() {
 	local rc=0
 
@@ -427,6 +444,7 @@ check_rewrite 8.2.1 rejects-strict
 check_recheck 8.2.1
 check_stdout 8.2.1
 check_terminal 8.2.1
+check_services_alternate 8.2.1
 
 if [ "$failures" -ne 0 ]; then
 	echo "e2e: $failures failure(s)"
