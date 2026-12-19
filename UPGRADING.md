@@ -238,6 +238,14 @@ also stops the run; 2.4 went on without it. So a file that the shared
 asvalidation: otherwise their runs stop. A link to a file in an `[include]`
 directory is now followed; 2.4 passed over it.
 
+A file in an `[include]` directory with an error now stops the run too, as in
+aql 9.4.0; 2.4 skipped it, and kept the keys it read before the error. Files
+there are read sorted by path, so where two set the same key, the one whose
+path sorts last wins; 2.4 read them in the file system's order. Editor and
+package leftovers there, such as `tls.conf~`, `tls.conf.rpmsave` and vim's
+`.tls.conf.swp`, aren't read. A file there that can't be read, or isn't a
+regular file, is still skipped; `--fail-on-skipped` stops the run then.
+
 2.4 passed over a `[secret-agent]` section. 3.0 reads it in every config file,
 and a value it refuses there stops the run, even when no password uses
 `secrets:`: for example `sa-timeout = -1`, which asbackup 4.5.9 and older

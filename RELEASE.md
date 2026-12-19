@@ -8,10 +8,11 @@ were removed. Besides:
   10); with `--node-list` they still count nodes.
 * Exit codes 0, 3 and 4 keep their meaning. Exit code 1 now also covers errors
   after which 2.4.0 went on, or exited 0 without scanning: a config-file error
-  or a named config file that can't be read, a value out of range, a set name
-  over 63 characters, more than one set before Aerospike Database 5.2, an `-o`
-  path that isn't a regular file, `--services-alternate` when the node has no
-  `alternate-access-address`, and the removed options and config keys.
+  or a named config file that can't be read, an error in a file in an include
+  directory, a value out of range, a set name over 63 characters, more than one
+  set before Aerospike Database 5.2, an `-o` path that isn't a regular file,
+  `--services-alternate` when the node has no `alternate-access-address`, and
+  the removed options and config keys.
 * `--cdt-fix-ordered-list-unique` writes only the list bin and keeps the TTL. A
   record that changed since it was read is left as it is and counts under "Fix
   failed". It also fixes lists that 2.4.0 skipped beside vector findings or a
@@ -35,6 +36,7 @@ See [UPGRADING.md](https://github.com/aerospike/aerospike-tools-validation/blob/
 * [TOOLS-4736] - (ASVALIDATION) Find language-specific blobs: bins of particle types 7 to 12, which old Java, C#, Python, Ruby, PHP and Erlang clients serialized, and lists and maps that hold them. Add `--language-blob-fix`, which rewrites them as blobs with the same bytes.
 * [TOOLS-4737] - (ASVALIDATION) Add `--fail-on-invalid-keys`, which exits with code 5 when a map key is one that Aerospike Database 7.1 and later refuse: anything but an integer, a string, or a blob of the generic blob type.
 * [TOOLS-4747] - (ASVALIDATION) Add `--recheck FILE`, which reads the records a findings report names, by digest with batch reads, and checks and fixes them without a full scan. The summary adds `records_requested`, `records_not_found` and `records_changed`.
+* [TOOLS-4743] - (ASVALIDATION) Add `--fail-on-skipped` and the `fail-on-skipped` config key, which stop the run, before a password is read or the cluster is reached, when a config file was skipped: a default file or a file in an include directory that can't be read, or a file there that isn't a regular file.
 
 ## Improvements
 * [TOOLS-3117] - (ASVALIDATION) Scan by partition, in `--parallel` ranges, so `--max-records` caps the whole run and `--prefer-racks` applies. `--node-list` still scans node by node. `--records-per-second` is divided among the scans running at once.
@@ -57,7 +59,7 @@ See [UPGRADING.md](https://github.com/aerospike/aerospike-tools-validation/blob/
 * [TOOLS-4743] - (ASVALIDATION) A string or blob in a list or map that claims a length near 4 GiB could be read past its end and crash the run. It's now reported as Corrupted.
 * [TOOLS-4743] - (ASVALIDATION) A map with many double, list or map keys could hold up the run for minutes. Those keys are now sorted too, and the keys with a NaN inside, which can't be sorted, are compared for a bounded time.
 * [TOOLS-4743] - (ASVALIDATION) Don't crash on a long TLS name in `--node-list`, or on a config file nested very deep, or hang on one with an unclosed array. Refuse numbers out of range in `-L` and the config file.
-* [TOOLS-4743] - (ASVALIDATION) A config file named with `--config-file` or `[include]` that can't be read stops the run; it was passed over. A link to a file in an `[include]` directory is now followed, as aql and asadm do. A file there that is skipped for an error now applies none of its keys; 2.4.0 kept those read before the error.
+* [TOOLS-4743] - (ASVALIDATION) A config file named with `--config-file` or `[include]` that can't be read stops the run; it was passed over. A link to a file in an `[include]` directory is now followed, as aql and asadm do. A file there with an error now stops the run, as in aql 9.4.0; 2.4.0 skipped it, and kept the keys read before the error. The files there are read sorted by path, as asadm and aql read them, so the last to set a key wins on every machine; 2.4.0 read them in the file system's order. Files an editor or a package manager leaves there, such as `tls.conf~`, `tls.conf.rpmsave` and vim's swap files, aren't read.
 * [TOOLS-4743] - (ASVALIDATION) `-r` no longer removes an output path that isn't a regular file, such as `/dev/null` when run as root.
 * [TOOLS-4744] - (ASVALIDATION) A list or map bin holding a corrupt extension-type element or key could crash the scan. A list or map bin whose header is cut short is now reported as Corrupted; it was skipped.
 * [TOOLS-4741] - (ASVALIDATION) A list or map whose header claims more elements than its bytes can hold is now reported as Corrupted. A map count of 2^31 or more wrapped, and the map was checked against the wrong number of elements.

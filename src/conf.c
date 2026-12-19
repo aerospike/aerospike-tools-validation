@@ -19,6 +19,7 @@
 // Includes.
 //
 
+#include <ctype.h>
 #include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -58,11 +59,20 @@
 //
 char *DEFAULTPASSWORD = "SomeDefaultRandomPassword";
 
-// A config file set a key that asvalidation 3.0 removed, or has a bad
-// secret-agent section. Skipping a bad section would fetch a secrets: password
-// from the default agent, or without TLS. Either error stops the run, even from
-// an include directory, which skips files with other errors.
+// A file in an include directory had an error, which stops the run, as a named
+// file's does. Only a file there that can't be read, or isn't a regular file,
+// is skipped.
 static bool stop_run = false;
+
+// How a config file came to be read, which decides what happens when it can't
+// be read: a default file that isn't there is passed over, one that's there but
+// can't be read is skipped, as is a file in an include directory that can't be
+// read, and a named file must be read.
+typedef enum {
+	CONF_NAMED,
+	CONF_DEFAULT,
+	CONF_IN_DIR
+} conf_kind;
 
 //=========================================================
 // Forward Declarations.
@@ -71,8 +81,8 @@ static bool stop_run = false;
 static bool config_str(toml_table_t *curtab, const char *name, void *ptr);
 static bool config_int(toml_table_t *curtab, const char *name, int64_t min, int64_t max, int64_t *val);
 static bool config_bool(toml_table_t *curtab, const char *name, void *ptr);
-static bool config_parse_file(const char *fname, toml_table_t **tab, bool optional, bool *passed_over, char errbuf[]);
-static bool load_file(void *c, const char *instance, const char *fname, int level, bool optional);
+static bool config_parse_file(const char *fname, toml_table_t **tab, conf_kind kind, bool *passed_over, char errbuf[]);
+static bool load_file(void *c, const char *instance, const char *fname, int level, conf_kind kind);
 static void note_skipped(void *c, const char *path);
 
 
@@ -81,12 +91,7 @@ static bool config_backup(toml_table_t *conftab, backup_config *c, const char *i
 
 static bool config_include(toml_table_t *conftab, void *c, const char *instance, int level);
 static bool config_from_dir(void *c, const char *instance, char *dirname, int level, as_vector *loaded_ids);
-static bool trial_load_file(backup_config *c, const char *instance, const char *fname, int level);
 static void say(const char *format, ...) __attribute__((format(printf, 1, 2)));
-
-// Set while a file that already loaded on trial loads for real, which prints
-// nothing the trial didn't.
-static bool quiet = false;
 
 static bool config_secret_agent(toml_table_t *conftab, backup_config *c, const char *instance, char errbuf[]);
 
@@ -97,13 +102,12 @@ static bool config_secret_agent(toml_table_t *conftab, backup_config *c, const c
 bool
 config_from_file(void *c, const char *instance, const char *fname, int level)
 {
-	return load_file(c, instance, fname, level, false);
+	return load_file(c, instance, fname, level, CONF_NAMED);
 }
 
-// 'optional' is for the default files, which needn't exist.
 static bool
 load_file(void *c, const char *instance, const char *fname, int level,
-		bool optional)
+		conf_kind kind)
 {
 	bool status = true;
 	toml_table_t *conftab = NULL;
@@ -111,12 +115,12 @@ load_file(void *c, const char *instance, const char *fname, int level,
 	char errbuf[ERR_BUF_SIZE] = {""};
 	bool passed_over = false;
 
-	if (! config_parse_file(fname, &conftab, optional, &passed_over, errbuf)) {
+	if (! config_parse_file(fname, &conftab, kind, &passed_over, errbuf)) {
 		status = false;
 	}
 	else if (! conftab) {
 		// A default file passed over may hold the agent's settings, as a
-		// skipped one in an include directory may.
+		// file skipped in an include directory may.
 		if (passed_over) {
 			note_skipped(c, fname);
 		}
@@ -126,7 +130,6 @@ load_file(void *c, const char *instance, const char *fname, int level,
 	else {
 		if (! config_secret_agent(conftab, (backup_config*) c, instance,
 				errbuf)) {
-			stop_run = true;
 			status = false;
 		} else if (! config_backup_cluster(conftab, (backup_config*) c, instance,
 				errbuf)) {
@@ -156,7 +159,7 @@ bool
 config_from_files(void *c, const char *instance, const char *cmd_config_fname)
 {
 	// Load /etc/aerospike/astools.conf
-	if (! load_file(c, instance, "/etc/aerospike/astools.conf", 0, true)) {
+	if (! load_file(c, instance, "/etc/aerospike/astools.conf", 0, CONF_DEFAULT)) {
 		return false;
 	}
 
@@ -173,7 +176,7 @@ config_from_files(void *c, const char *instance, const char *cmd_config_fname)
 			return false;
 		}
 
-		if (! load_file(c, instance, user_config_fname, 0, true)) {
+		if (! load_file(c, instance, user_config_fname, 0, CONF_DEFAULT)) {
 			return false;
 		}
 	}
@@ -480,10 +483,115 @@ loaded_before(as_vector *loaded_ids, const struct stat *st)
 	return false;
 }
 
-// A file in the directory that can't be read is skipped, and noted, so that a
-// "secrets:" password isn't fetched without the agent settings it may hold. A
-// file reached twice in the walk is loaded once: a Kubernetes ConfigMap or
-// Secret volume holds each file in a dated directory and as a link to it.
+// A name in an include directory that an editor or a package manager leaves,
+// which isn't read, nor counted as a skip, as in aql. Vim's swap file
+// (".tls.conf.swp", then ".swo", ...) has the edited file's mode, and would stop
+// the run while the file is open. A backup ("tls.conf~") or a package's copy
+// ("tls.conf.rpmsave") sorts after its file, so its old settings won. Emacs
+// leaves ".#tls.conf" and "#tls.conf#". Any other hidden name, such as
+// Kubernetes' "..data", is read.
+static bool
+config_leftover(const char *name)
+{
+	static const char *const suffixes[] = {
+		"~", ".rpmsave", ".rpmnew", ".rpmorig", ".dpkg-old", ".dpkg-new",
+		".dpkg-dist"
+	};
+
+	size_t len = strlen(name);
+
+	// Vim: a hidden name ending in ".sw" and a letter.
+	if (name[0] == '.' && len > 4 && strncmp(name + len - 4, ".sw", 3) == 0 &&
+			isalpha((unsigned char)name[len - 1])) {
+		return true;
+	}
+
+	// Emacs: a lock file and an auto-save file.
+	if (strncmp(name, ".#", 2) == 0 ||
+			(len >= 2 && name[0] == '#' && name[len - 1] == '#')) {
+		return true;
+	}
+
+	for (size_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++) {
+		size_t slen = strlen(suffixes[i]);
+
+		if (len >= slen && strcmp(name + len - slen, suffixes[i]) == 0) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+// An entry of an include directory, with what lstat() said of it.
+typedef struct dir_entry_s {
+	char *path;
+	const char *name; // in path
+	struct stat st;
+	int err; // from lstat(); 0 if it worked
+} dir_entry;
+
+// Compares two entries as asadm and aql sort the files they read, by their
+// paths, byte by byte: a directory compares as its name and a "/", so the files
+// in it sort where their paths do ("a.conf" before "a/x.conf"). Names in a
+// directory differ and hold no "/", so two entries never compare equal.
+static int
+dir_entry_cmp(const void *a, const void *b)
+{
+	const dir_entry *x = a;
+	const dir_entry *y = b;
+	const unsigned char *p = (const unsigned char *)x->name;
+	const unsigned char *q = (const unsigned char *)y->name;
+
+	while (*p != 0 && *p == *q) {
+		p++;
+		q++;
+	}
+
+	int cx = *p != 0 ? *p : (x->err == 0 && S_ISDIR(x->st.st_mode) ? '/' : 0);
+	int cy = *q != 0 ? *q : (y->err == 0 && S_ISDIR(y->st.st_mode) ? '/' : 0);
+
+	return (cx > cy) - (cx < cy);
+}
+
+static void
+dir_entries_free(dir_entry *entries, uint32_t count)
+{
+	for (uint32_t i = 0; i < count; i++) {
+		cf_free(entries[i].path);
+	}
+
+	cf_free(entries);
+}
+
+// A device that reads as empty, such as a link a Kubernetes mount uses to turn
+// a file off.
+static bool
+is_dev_null(const struct stat *st)
+{
+	struct stat null_st;
+
+	return S_ISCHR(st->st_mode) && stat("/dev/null", &null_st) == 0 &&
+			st->st_rdev == null_st.st_rdev;
+}
+
+static void
+dir_skip(void *c, const char *path, const char *reason)
+{
+	say("Skipped config file %s: %s\n", path, reason);
+	note_skipped(c, path);
+}
+
+// Reads the files of an include directory, and of the directories in it, in the
+// order of their paths, sorted byte by byte as asadm and aql read them, so the
+// last file to set a key is the same on every machine. readdir()'s order is the
+// file system's: "90-local.conf" came before "10-defaults.conf" on APFS, so the
+// defaults won. A file with an error stops the run, as a named file's does. A
+// file that can't be read, or isn't a regular file, is skipped, and noted, so
+// that a "secrets:" password isn't fetched without the agent settings it may
+// hold, and --fail-on-skipped can stop the run. A file reached twice in the walk
+// is loaded once: a Kubernetes ConfigMap or Secret volume holds each file in a
+// dated directory and as a link to it.
 static bool
 config_from_dir(void *c, const char *instance, char *dirname, int level,
 		as_vector *loaded_ids)
@@ -497,107 +605,116 @@ config_from_dir(void *c, const char *instance, char *dirname, int level,
 		return false;
 	}
 
-	while ((entry = readdir(dp)) != NULL) {
+	dir_entry *entries = NULL;
+	uint32_t count = 0;
+	uint32_t cap = 0;
+	size_t dir_len = strlen(dirname);
 
-		if (strcmp(".", entry->d_name) == 0
-				|| strcmp("..", entry->d_name) == 0) {
+	// readdir() returns NULL at the end and on an error, which only errno
+	// tells apart.
+	while ((errno = 0, (entry = readdir(dp)) != NULL)) {
+		if (strcmp(".", entry->d_name) == 0 ||
+				strcmp("..", entry->d_name) == 0 ||
+				config_leftover(entry->d_name)) {
 			continue;
 		}
 
-		char path[strlen(dirname) + 1 + strlen(entry->d_name) + 1];
-		snprintf(path, sizeof(path), "%s/%s", dirname, entry->d_name);
+		if (count == cap) {
+			uint32_t new_cap = cap != 0 ? cap * 2 : 16;
+			dir_entry *grown = cf_realloc(entries,
+					new_cap * sizeof(dir_entry));
 
-		struct stat statbuf;
-
-		if (lstat(path, &statbuf) != 0) {
-			say("Skipped config file %s: %s\n", path, strerror(errno));
-			note_skipped(c, path);
-			continue;
-		}
-
-		// As in aql and asadm, a link to a file is followed, but not a link to
-		// a directory, so a loop of links isn't walked. A Kubernetes ConfigMap
-		// mounts its files as links.
-		bool link = S_ISLNK(statbuf.st_mode);
-
-		if (link && stat(path, &statbuf) != 0) {
-			say("Skipped config file %s: %s\n", path, strerror(errno));
-			note_skipped(c, path);
-			continue;
-		}
-
-		bool loaded = true;
-
-		if (S_ISDIR(statbuf.st_mode) && ! link) {
-			loaded = config_from_dir(c, instance, path, level, loaded_ids);
-		}
-		else if (S_ISREG(statbuf.st_mode) &&
-				! loaded_before(loaded_ids, &statbuf)) {
-			// A file here is applied only if it loads in full, so one skipped
-			// for an error leaves no keys behind.
-			loaded = trial_load_file(c, instance, path, level);
-
-			if (loaded) {
-				bool was_quiet = quiet;
-
-				quiet = true;
-				loaded = load_file(c, instance, path, level, false);
-				quiet = was_quiet;
-			}
-		}
-
-		if (! loaded) {
-			if (stop_run) {
+			if (grown == NULL) {
 				closedir(dp);
+				say("Failed to read directory %s: out of memory\n", dirname);
+				dir_entries_free(entries, count);
+				stop_run = true;
 				return false;
 			}
 
-			// ignore file loading error inside include directory
-			say("Skipped config file %s\n", path);
-			note_skipped(c, path);
+			entries = grown;
+			cap = new_cap;
+		}
+
+		size_t len = dir_len + 1 + strlen(entry->d_name) + 1;
+		dir_entry *e = &entries[count++];
+
+		e->path = safe_malloc(len);
+		snprintf(e->path, len, "%s/%s", dirname, entry->d_name);
+		e->name = e->path + dir_len + 1;
+		e->err = lstat(e->path, &e->st) != 0 ? errno : 0;
+	}
+
+	int read_err = errno;
+
+	closedir(dp);
+
+	// None of its files is read, rather than those before the error.
+	if (read_err != 0) {
+		say("Failed to read directory %s: %s\n", dirname, strerror(read_err));
+		dir_entries_free(entries, count);
+		return false;
+	}
+
+	if (count != 0) {
+		qsort(entries, count, sizeof(dir_entry), dir_entry_cmp);
+	}
+
+	for (uint32_t i = 0; i < count; i++) {
+		const char *path = entries[i].path;
+		struct stat st = entries[i].st;
+
+		if (entries[i].err != 0) {
+			dir_skip(c, path, strerror(entries[i].err));
+			continue;
+		}
+
+		// As in asadm, a link to a file is followed, but not a link to a
+		// directory, so a loop of links isn't walked. A Kubernetes ConfigMap
+		// mounts its files as links.
+		bool link = S_ISLNK(st.st_mode);
+
+		if (link && stat(path, &st) != 0) {
+			dir_skip(c, path, strerror(errno));
+			continue;
+		}
+
+		if (S_ISDIR(st.st_mode)) {
+			if (! link &&
+					! config_from_dir(c, instance, (char *)path, level,
+							loaded_ids)) {
+				if (stop_run) {
+					dir_entries_free(entries, count);
+					return false;
+				}
+
+				// A directory in it that can't be opened or read.
+				say("Skipped config file %s\n", path);
+				note_skipped(c, path);
+			}
+		}
+		else if (S_ISREG(st.st_mode)) {
+			if (! loaded_before(loaded_ids, &st) &&
+					! load_file(c, instance, path, level, CONF_IN_DIR)) {
+				stop_run = true;
+				dir_entries_free(entries, count);
+				return false;
+			}
+		}
+		else if (! is_dev_null(&st)) {
+			// A FIFO, socket or device isn't read, and may have been meant to
+			// hold settings.
+			dir_skip(c, path, "not a regular file");
 		}
 	}
 
-	closedir(dp);
+	dir_entries_free(entries, count);
 	return true;
-}
-
-// Loads a file into a copy of the config, to learn whether it loads in full.
-// The copy owns what loading can free or write through: the set list, the
-// Secret Agent's settings, and the scan and scan policy. Values a key replaces
-// are dropped, as in any load.
-static bool
-trial_load_file(backup_config *c, const char *instance, const char *fname,
-		int level)
-{
-	backup_config trial = *c;
-	as_scan scan = *c->scan;
-	as_policy_scan policy = *c->policy;
-
-	trial.scan = &scan;
-	trial.policy = &policy;
-	trial.set_list = c->set_list != NULL ? safe_strdup(c->set_list) : NULL;
-	trial.sa.host = c->sa.host != NULL ? safe_strdup(c->sa.host) : NULL;
-	trial.sa.port = c->sa.port != NULL ? safe_strdup(c->sa.port) : NULL;
-	trial.sa.ca_file = c->sa.ca_file != NULL ? safe_strdup(c->sa.ca_file) : NULL;
-	trial.sa.skipped_file = c->sa.skipped_file != NULL ?
-			safe_strdup(c->sa.skipped_file) : NULL;
-
-	bool ok = load_file(&trial, instance, fname, level, false);
-
-	cf_free(trial.set_list);
-	sa_config_destroy(&trial.sa);
-
-	return ok;
 }
 
 static void
 say(const char *format, ...)
 {
-	if (quiet) {
-		return;
-	}
-
 	va_list args;
 
 	va_start(args, format);
@@ -635,7 +752,7 @@ config_include(toml_table_t *conftab, void *c, const char *instance, int level)
 			status = config_str(curtab, name, (void*)&fname);
 
 			if (status) {
-				if (! load_file(c, instance, fname, level + 1, false)) {
+				if (! load_file(c, instance, fname, level + 1, CONF_NAMED)) {
 					free(fname);
 					return false;
 				}
@@ -675,9 +792,10 @@ config_include(toml_table_t *conftab, void *c, const char *instance, int level)
 	return true;
 }
 
-// '*passed_over' is set for a default file that's there but can't be read.
+// '*passed_over' is set for a default file that's there but can't be read, and
+// for a file in an include directory that can't be read: both are skips.
 static bool
-config_parse_file(const char *fname, toml_table_t **tab, bool optional,
+config_parse_file(const char *fname, toml_table_t **tab, conf_kind kind,
 		bool *passed_over, char errbuf[])
 {
 	FILE *fp = fopen(fname, "r");
@@ -685,15 +803,22 @@ config_parse_file(const char *fname, toml_table_t **tab, bool optional,
 	if (! fp) {
 		// No such file, or a part of its path isn't a directory, so it can't
 		// be there.
-		if (optional && (errno == ENOENT || errno == ENOTDIR)) {
+		if (kind == CONF_DEFAULT && (errno == ENOENT || errno == ENOTDIR)) {
 			return true;
 		}
 
 		// As in aql, a default file that's there but can't be read is passed
-		// over. One that was named must be read.
-		if (optional) {
+		// over, as a file in an include directory that can't be read is. One
+		// that was named must be read.
+		if (kind == CONF_DEFAULT) {
 			say("Warning: cannot read config file %s: %s\n", fname,
 					strerror(errno));
+			*passed_over = true;
+			return true;
+		}
+
+		if (kind == CONF_IN_DIR) {
+			say("Skipped config file %s: %s\n", fname, strerror(errno));
 			*passed_over = true;
 			return true;
 		}
@@ -785,6 +910,9 @@ config_backup(toml_table_t *conftab, backup_config *c, const char *instance,
 		} else if (! strcasecmp("include-bin-data", name)) {
 			status = config_bool(curtab, name, (void*)&c->include_bin_data);
 
+		} else if (! strcasecmp("fail-on-skipped", name)) {
+			status = config_bool(curtab, name, (void*)&c->fail_on_skipped);
+
 		} else if (! strcasecmp("bin_list", name)) {
 			status = config_str(curtab, name, (void*)&c->bin_list);
 
@@ -802,7 +930,6 @@ config_backup(toml_table_t *conftab, backup_config *c, const char *instance,
 			snprintf(errbuf, ERR_BUF_SIZE, "`%s` in `%s` section was removed in "
 					"asvalidation 3.0. Redirect standard error to read the JSON "
 					"status and summary lines.", name, asbackup);
-			stop_run = true;
 			return false;
 
 		} else if (! strcasecmp("directory", name) ||
@@ -810,14 +937,12 @@ config_backup(toml_table_t *conftab, backup_config *c, const char *instance,
 			snprintf(errbuf, ERR_BUF_SIZE, "`%s` in `%s` section was removed in "
 					"asvalidation 3.0. Write the output to one file with "
 					"`output-file`.", name, asbackup);
-			stop_run = true;
 			return false;
 
 		} else if (! strcasecmp("bandwidth", name)) {
 			snprintf(errbuf, ERR_BUF_SIZE, "`%s` in `%s` section was removed in "
 					"asvalidation 3.0. Limit the scan with `records-per-second`.",
 					name, asbackup);
-			stop_run = true;
 			return false;
 
 		} else if (! strcasecmp("compact", name)) {
@@ -825,14 +950,12 @@ config_backup(toml_table_t *conftab, backup_config *c, const char *instance,
 					"asvalidation 3.0. The report holds bin values only with "
 					"--include-bin-data, which base64-encodes them.",
 					name, asbackup);
-			stop_run = true;
 			return false;
 
 		} else if (! strcasecmp("no-bins", name)) {
 			snprintf(errbuf, ERR_BUF_SIZE, "`%s` in `%s` section was removed in "
 					"asvalidation 3.0, because a scan without bins checks nothing.",
 					name, asbackup);
-			stop_run = true;
 			return false;
 
 		} else {

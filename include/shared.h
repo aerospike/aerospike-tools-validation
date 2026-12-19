@@ -140,6 +140,7 @@ typedef enum {
 #define PREFER_RACKS_OPT 3012
 #define LANG_FIX_OPT 3013
 #define RECHECK_OPT 3014
+#define FAIL_ON_SKIPPED_OPT 3015
 
 typedef struct {
 	void *conf;                                 ///< The global configuration and stats.
