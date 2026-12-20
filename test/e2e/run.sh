@@ -189,6 +189,12 @@ check_services_alternate() {
 check_unwritable_report() {
 	local rc=0 dir=$work/read-only
 
+	# Root ignores the mode.
+	if [ "$(id -u)" = 0 ]; then
+		echo "$1 a report that can't be created: skipped as root"
+		return
+	fi
+
 	mkdir -p "$dir"
 	chmod 555 "$dir"
 	run bin/asvalidation -h "$host" -n test -o "$dir/report.ndjson" \

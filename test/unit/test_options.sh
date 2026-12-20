@@ -371,7 +371,7 @@ if [ "$(id -u)" != 0 ]; then
 	expect 1 "Warning: cannot read config file $work/.aerospike/astools.conf" \
 		"${base[@]}" -o "$out"
 	expect 1 "^validation of .* to $out" "${base[@]}" -o "$out"
-	expect 1 "A config file was skipped, and fail-on-skipped is set" \
+	expect 1 "Config file $work/.aerospike/astools.conf was skipped, and fail-on-skipped is set" \
 		"${base[@]}" -o "$out" --fail-on-skipped
 	not_started
 	rm -rf "$work/.aerospike"
@@ -473,10 +473,22 @@ fi
 
 # --fail-on-skipped, or fail-on-skipped in [asvalidation], stops the run when a
 # file was skipped, before a password is read or the cluster is reached.
-fail_skipped="A config file was skipped, and fail-on-skipped is set"
-expect 1 "$fail_skipped" --only-config-file "$conf" "${base[@]}" -o "$out" \
-	--fail-on-skipped
+fail_skipped="was skipped, and fail-on-skipped is set"
+expect 1 "Config file $work/conf.d/fifo.conf $fail_skipped" --only-config-file \
+	"$conf" "${base[@]}" -o "$out" --fail-on-skipped
 not_started
+
+# Before a password is read: the Secret Agent isn't asked.
+expect 1 "$fail_skipped" --only-config-file "$conf" "${base[@]}" -o "$out" \
+	--fail-on-skipped -U u -P secrets:x:y --sa-port 1
+not_started
+checks=$((checks + 1))
+
+if grep -q 'Secret Agent' "$work/stderr"; then
+	echo "  FAIL: --fail-on-skipped asked the Secret Agent first:"
+	grep 'Secret Agent' "$work/stderr" | sed 's/^/    /'
+	failures=$((failures + 1))
+fi
 write_conf "$work/conf.d/on.conf" '[asvalidation]\nfail-on-skipped = true\n'
 expect 1 "$fail_skipped" --only-config-file "$conf" "${base[@]}" -o "$out"
 not_started
@@ -496,6 +508,14 @@ if [ "$(id -u)" != 0 ]; then
 	chmod 755 "$work/conf.d/locked"
 	rmdir "$work/conf.d/locked"
 fi
+
+# A directory an include reaches again, as from a file in it that names it, is
+# read once in the run, as in aql: the run goes on.
+mkdir "$work/self"
+write_conf "$work/self/astools.conf" "[asvalidation]\nset = \"self\"\n[include]\ndirectory = \"$work/self\"\n"
+expect 1 "^validation of .*, set: self, " --only-config-file "$work/self/astools.conf" \
+	"${base[@]}" -o "$out"
+rm -r "$work/self"
 
 # Includes nest four deep at most. The error has a line of its own.
 for i in 1 2 3 4 5; do
@@ -610,23 +630,58 @@ if [ "$rc" != 1 ] || ! grep -q 'No password was typed' "$work/stderr"; then
 	failures=$((failures + 1))
 fi
 
-# The same for a bare --tls-keyfile-password, which would otherwise reach the
-# key's decryption as an empty password.
-checks=$((checks + 1))
-rc=0
-python3 "$repo/test/e2e/type_at_prompt.py" "" "$bin" "${cli[@]}" --tls-enable \
-	--tls-keyfile "$work/pw" --tls-keyfile-password \
-	>"$work/stderr" 2>&1 </dev/null || rc=$?
+# The same for a bare --tls-keyfile-password with an encrypted key, which
+# would otherwise reach the key's decryption as an empty password. A key that
+# isn't encrypted needs none, so the run goes on, as 2.4's did. Only the
+# header is read, so the keys needn't be real.
+printf -- '-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n' \
+	>"$work/enc.pem"
+printf -- '-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n' >"$work/plain.pem"
 
-if [ "$rc" != 1 ] || ! grep -q 'No TLS key password was typed' "$work/stderr"; then
-	echo "  FAIL: an empty typed TLS key password: exit $rc"
-	sed 's/^/    /' "$work/stderr" | head -5
-	failures=$((failures + 1))
-fi
+# typed_tls key pattern: types nothing at the TLS key password prompt, and
+# wants exit 1 and the pattern.
+typed_tls() {
+	checks=$((checks + 1))
+	local rc=0
+	python3 "$repo/test/e2e/type_at_prompt.py" "" "$bin" "${cli[@]}" --tls-enable \
+		--tls-keyfile "$1" --tls-keyfile-password \
+		>"$work/stderr" 2>&1 </dev/null || rc=$?
+
+	if [ "$rc" != 1 ] || ! grep -q "$2" "$work/stderr"; then
+		echo "  FAIL: an empty typed TLS key password for $1: exit $rc, no \"$2\""
+		sed 's/^/    /' "$work/stderr" | head -5
+		failures=$((failures + 1))
+	fi
+}
+typed_tls "$work/enc.pem" 'No TLS key password was typed'
+typed_tls "$work/plain.pem" 'Error while connecting'
 
 # With no terminal at all, as when --recheck - has read standard input.
-expect 1 'No TLS key password was typed' "${cli[@]}" --tls-enable \
-	--tls-keyfile "$work/pw" --tls-keyfile-password
+# getpass() opens /dev/tty first, so the run has no controlling terminal:
+# setsid -w, or a skip when the test itself runs on one without setsid.
+if command -v setsid >/dev/null; then
+	no_tty=(setsid -w "$bin")
+elif ! (: </dev/tty) 2>/dev/null; then
+	no_tty=("$bin")
+else
+	no_tty=()
+fi
+
+# no_tty_tls key pattern: the same with no terminal.
+no_tty_tls() {
+	[ ${#no_tty[@]} -ne 0 ] || return 0
+	checks=$((checks + 1))
+	"${no_tty[@]}" "${cli[@]}" --tls-enable --tls-keyfile "$1" \
+		--tls-keyfile-password >"$work/stdout" 2>"$work/stderr" </dev/null || true
+
+	if ! grep -q "$2" "$work/stderr"; then
+		echo "  FAIL: no terminal, TLS key password for $1: no \"$2\""
+		sed 's/^/    /' "$work/stderr" | head -5
+		failures=$((failures + 1))
+	fi
+}
+no_tty_tls "$work/enc.pem" 'No TLS key password was typed'
+no_tty_tls "$work/plain.pem" 'Error while connecting'
 expect 1 "missing TLS key password environment variable ASVAL_NO_SUCH" \
 	"${cli[@]}" --tls-enable --tls-keyfile "$work/pw" \
 	--tls-keyfile-password=env:ASVAL_NO_SUCH

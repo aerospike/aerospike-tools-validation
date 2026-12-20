@@ -92,6 +92,7 @@ static bool config_backup(toml_table_t *conftab, backup_config *c, const char *i
 static bool config_include(toml_table_t *conftab, void *c, const char *instance, int level);
 static bool config_from_dir(void *c, const char *instance, char *dirname, int level, as_vector *loaded_ids);
 static void say(const char *format, ...) __attribute__((format(printf, 1, 2)));
+static void walk_done(void);
 
 static bool config_secret_agent(toml_table_t *conftab, backup_config *c, const char *instance, char errbuf[]);
 
@@ -102,7 +103,10 @@ static bool config_secret_agent(toml_table_t *conftab, backup_config *c, const c
 bool
 config_from_file(void *c, const char *instance, const char *fname, int level)
 {
-	return load_file(c, instance, fname, level, CONF_NAMED);
+	bool ok = load_file(c, instance, fname, level, CONF_NAMED);
+
+	walk_done();
+	return ok;
 }
 
 static bool
@@ -155,8 +159,20 @@ load_file(void *c, const char *instance, const char *fname, int level,
 	return status;
 }
 
+static bool
+load_files(void *c, const char *instance, const char *cmd_config_fname);
+
 bool
 config_from_files(void *c, const char *instance, const char *cmd_config_fname)
+{
+	bool ok = load_files(c, instance, cmd_config_fname);
+
+	walk_done();
+	return ok;
+}
+
+static bool
+load_files(void *c, const char *instance, const char *cmd_config_fname)
 {
 	// Load /etc/aerospike/astools.conf
 	if (! load_file(c, instance, "/etc/aerospike/astools.conf", 0, CONF_DEFAULT)) {
@@ -183,7 +199,7 @@ config_from_files(void *c, const char *instance, const char *cmd_config_fname)
 
 	// Load user passed conf file
 	if (cmd_config_fname) {
-		if (! config_from_file(c, instance, cmd_config_fname, 0)) {
+		if (! load_file(c, instance, cmd_config_fname, 0, CONF_NAMED)) {
 			return false;
 		}
 	}
@@ -463,6 +479,20 @@ typedef struct file_id_s {
 	dev_t dev;
 	ino_t ino;
 } file_id;
+
+// The files and directories the include directories' walks have read in
+// this run: config_from_file() and config_from_files() free it.
+static as_vector g_walked;
+static bool g_walk_init = false;
+
+static void
+walk_done(void)
+{
+	if (g_walk_init) {
+		as_vector_destroy(&g_walked);
+		g_walk_init = false;
+	}
+}
 
 // Whether the walk already loaded the file 'st' describes, which it then
 // remembers.
@@ -813,14 +843,16 @@ config_include(toml_table_t *conftab, void *c, const char *instance, int level)
 			char *dirname;
 			status = config_str(curtab, name, (void*)&dirname);
 			if (status) {
-				as_vector loaded_ids;
-
-				as_vector_init(&loaded_ids, sizeof(file_id), 16);
+				// One list for the whole run, as in aql, so a directory an
+				// include reaches again, as from a file in it, is read once.
+				if (! g_walk_init) {
+					as_vector_init(&g_walked, sizeof(file_id), 16);
+					g_walk_init = true;
+				}
 
 				bool ok = config_from_dir(c, instance, dirname, level + 1,
-						&loaded_ids);
+						&g_walked);
 
-				as_vector_destroy(&loaded_ids);
 				free(dirname);
 
 				if (! ok) {

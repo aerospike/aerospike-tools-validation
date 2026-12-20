@@ -1688,6 +1688,29 @@ usage(const char *name)
 	fprintf(stderr, ".rpmsave, .rpmnew, .rpmorig, .dpkg-old, .dpkg-new or .dpkg-dist.\n");
 }
 
+// Whether the PEM key file is encrypted: "ENCRYPTED PRIVATE KEY", or an
+// "ENCRYPTED" Proc-Type header. One that can't be read counts as encrypted, so
+// an empty password is refused, as for a key that needs one.
+static bool
+key_encrypted(const char *path)
+{
+	FILE *fp = fopen(path, "r");
+
+	if (fp == NULL) {
+		return true;
+	}
+
+	char line[256];
+	bool encrypted = false;
+
+	while (! encrypted && fgets(line, sizeof(line), fp) != NULL) {
+		encrypted = strstr(line, "ENCRYPTED") != NULL;
+	}
+
+	fclose(fp);
+	return encrypted;
+}
+
 ///
 /// It all starts here.
 ///
@@ -2192,9 +2215,11 @@ main(int32_t argc, char **argv)
 
 	// Before a password is read or asked for, a Secret Agent is asked, or the
 	// cluster is reached. A skipped file may have held the TLS settings. The
-	// "Skipped config file" lines name each one.
+	// error names the first one skipped; a "Skipped config file" or "cannot
+	// read config file" line names each.
 	if (conf.fail_on_skipped && conf.sa.skipped_file != NULL) {
-		err("A config file was skipped, and fail-on-skipped is set");
+		err("Config file %s was skipped, and fail-on-skipped is set",
+				conf.sa.skipped_file);
 		goto cleanup1;
 	}
 
@@ -2515,16 +2540,24 @@ main(int32_t argc, char **argv)
 						TLS_KEY_PASSWORD_MAX, true, &conf.sa);
 
 		if (password == NULL) {
+			// The user's password is in as_conf by now.
+			password_wipe(as_conf.password, sizeof(as_conf.password));
 			goto cleanup2;
 		}
 
-		// As for the user's password: an empty answer is no terminal, or
-		// standard input already read to its end, as with --recheck -.
+		// An empty answer is no terminal, or standard input already read to
+		// its end, as with --recheck -. A key that isn't encrypted needs no
+		// password, as in 2.4: the key is loaded without one.
 		if (ask && password[0] == '\0') {
-			err("No TLS key password was typed, or there is no terminal to "
-					"type it on");
 			password_free(password);
-			goto cleanup2;
+			password = NULL;
+
+			if (key_encrypted(conf.tls.keyfile)) {
+				err("No TLS key password was typed, or there is no terminal to "
+						"type it on");
+				password_wipe(as_conf.password, sizeof(as_conf.password));
+				goto cleanup2;
+			}
 		}
 
 		// The value it replaces can be the password itself.
