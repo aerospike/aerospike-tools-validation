@@ -2914,14 +2914,11 @@ cleanup5:
 cleanup4:
 	// The client frees its copies of the passwords without wiping them: the
 	// TLS key password is the buffer password_find() returned, and the user's
-	// password was copied in by aerospike_init(). The client reads them only to
-	// connect, and the TLS settings aren't reloaded.
-	if (as.config.tls.keyfile_pw != NULL) {
-		password_wipe(as.config.tls.keyfile_pw,
-				strlen(as.config.tls.keyfile_pw));
-	}
-
-	password_wipe(as.config.password, sizeof(as.config.password));
+	// password was copied in by aerospike_init(), and into config_orig with
+	// AEROSPIKE_CLIENT_CONFIG_URL. The client reads them only to connect, and
+	// from the tend thread, which has stopped by now; the TLS settings aren't
+	// reloaded.
+	password_wipe_client(&as);
 	aerospike_destroy(&as);
 
 cleanup3:

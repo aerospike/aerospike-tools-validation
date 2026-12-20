@@ -33,6 +33,7 @@
 #include <strings.h>
 #include <unistd.h>
 
+#include <aerospike/aerospike.h>
 #include <citrusleaf/alloc.h>
 #include <citrusleaf/cf_b64.h>
 
@@ -623,6 +624,23 @@ void
 password_wipe(char *buf, size_t size)
 {
 	wipe(buf, size);
+}
+
+void
+password_wipe_client(aerospike *as)
+{
+	if (as->config.tls.keyfile_pw != NULL) {
+		password_wipe(as->config.tls.keyfile_pw,
+				strlen(as->config.tls.keyfile_pw));
+	}
+
+	password_wipe(as->config.password, sizeof(as->config.password));
+
+	// A shallow copy of the config: its TLS key password is the one above.
+	if (as->config_orig != NULL) {
+		password_wipe(as->config_orig->password,
+				sizeof(as->config_orig->password));
+	}
 }
 
 void
