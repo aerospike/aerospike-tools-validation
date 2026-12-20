@@ -856,5 +856,40 @@ for pattern in 'sections are read: (cluster asvalidation secret-agent include)' 
 	fi
 done
 
+# Passwords are wiped before they're freed: the client's copy of the TLS key
+# password, which aerospike_destroy() frees, and an unresolved one when the run
+# stops before the client takes it. free_scan.so reports a freed block that
+# still holds FREE_SCAN_MARKER. glibc only.
+scan=$repo/bin/test/free_scan.so
+
+# freed_wiped args...: runs asvalidation with free_scan.so, and wants no freed
+# block to hold the marker.
+freed_wiped() {
+	checks=$((checks + 1))
+	LD_PRELOAD=$scan FREE_SCAN_MARKER=$marker "$bin" "$@" >"$work/stdout" \
+		2>"$work/stderr" </dev/null || true
+
+	if grep -q '^free_scan:' "$work/stderr"; then
+		echo "  FAIL: asvalidation $*: a password was freed unwiped"
+		failures=$((failures + 1))
+	fi
+}
+
+if [ "$(uname)" = Linux ] && [ -f "$scan" ]; then
+	marker=Wipe-Me-7f3a91c2
+	export ASVAL_PW=$marker ASVAL_TLSPW=$marker
+	# The connect fails at port 1, after the client took the passwords.
+	freed_wiped --no-config-file "${base[@]}" -o "$out" -U u -P env:ASVAL_PW \
+		--tls-enable --tls-keyfile "$work/none.pem" \
+		--tls-keyfile-password env:ASVAL_TLSPW
+	expect 1 'Error while connecting\|TLS\|tls' --no-config-file "${base[@]}" \
+		-o "$out" -U u -P env:ASVAL_PW --tls-enable --tls-keyfile "$work/none.pem" \
+		--tls-keyfile-password env:ASVAL_TLSPW
+	# The run stops before the client takes the TLS key password, given as it is.
+	freed_wiped --no-config-file "${base[@]}" -o "$out" -A NO-SUCH-MODE \
+		--tls-keyfile "$work/none.pem" --tls-keyfile-password "$marker"
+	unset ASVAL_PW ASVAL_TLSPW
+fi
+
 echo "test_options: $checks checks, $failures failures"
 [ "$failures" -eq 0 ]

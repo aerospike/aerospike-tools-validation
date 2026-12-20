@@ -240,11 +240,16 @@ $(DIR_SA)/include/sa_client.h $(SA_SRC) $(JANSSON_SRC):
 
 $(DIR_OBJ)/backup.o: CFLAGS += -DTOOL_VERSION=\"$(VERSION)\"
 
-test: all $(TESTS)
+test: all $(TESTS) $(DIR_TEST_BIN)/free_scan.so
 	@for t in $(TESTS) $(DIR_TEST)/test_version.sh $(DIR_TEST)/test_makefile.sh $(DIR_TEST)/test_options.sh; do $$t || exit 1; done
 
 $(DIR_TEST_BIN):
 	mkdir -p $(DIR_TEST_BIN)
+
+# test_options.sh preloads it to see that passwords are wiped before they're
+# freed. It's empty but on Linux.
+$(DIR_TEST_BIN)/free_scan.so: $(DIR_TEST)/free_scan.c | $(DIR_TEST_BIN)
+	$(CC) -std=gnu99 -O1 -Wall -Wextra -shared -fPIC -o $@ $<
 
 $(DIR_TEST_BIN)/test_cdt_walk: $(DIR_TEST)/test_cdt_walk.c $(DIR_TEST)/test_buf.h \
 		$(DIR_SRC)/cdt_walk.c $(DIR_INC)/cdt_walk.h | $(DIR_TEST_BIN)
