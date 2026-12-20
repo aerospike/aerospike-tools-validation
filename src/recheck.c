@@ -450,16 +450,19 @@ read_user_key(json_in *in, recheck_rec *r)
 
 	if (strcmp(type, "integer") == 0) {
 		// jq before 1.7 prints an integer past 2^53 as a double, such as
-		// 9.223372036854776e18. The digest picks the record, so such a key is
-		// dropped, as a float key is, rather than stopping the run.
+		// 9.223372036854776e18. The digest picks the record, so a number that
+		// isn't a 64-bit integer drops the key, as a float key is dropped,
+		// rather than stopping the run. Any other value is a bad key.
+		bool number = value.p < value.end && (*value.p == '-' ||
+				(*value.p >= '0' && *value.p <= '9'));
+
 		if (read_int(&value, &r->key_int)) {
 			r->key_type = RECHECK_KEY_INTEGER;
-		}
-		else {
-			r->key_type = RECHECK_KEY_NONE;
+			return true;
 		}
 
-		return true;
+		r->key_type = RECHECK_KEY_NONE;
+		return number;
 	}
 
 	if (strcmp(type, "float") == 0) {

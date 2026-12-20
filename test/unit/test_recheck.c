@@ -191,6 +191,22 @@ test_lines(void)
 	check_ok("integer key as a double", line_of(buf, sizeof(buf), "",
 			",\"user_key\":{\"type\":\"integer\","
 			"\"value\":9.223372036854776e18}", D1), "", RECHECK_KEY_NONE);
+	check_ok("negative integer key past 64 bits", line_of(buf, sizeof(buf), "",
+			",\"user_key\":{\"type\":\"integer\","
+			"\"value\":-9223372036854775809}", D1), "", RECHECK_KEY_NONE);
+
+	// An integer key that isn't a number at all is still a bad line.
+	static const char *not_numbers[] = { "\"42\"", "true", "null", "{}", "[]" };
+
+	for (size_t i = 0; i < sizeof(not_numbers) / sizeof(not_numbers[0]); i++) {
+		char key[96];
+		char name[64];
+
+		snprintf(key, sizeof(key), ",\"user_key\":{\"type\":\"integer\","
+				"\"value\":%s}", not_numbers[i]);
+		snprintf(name, sizeof(name), "integer key %s", not_numbers[i]);
+		check_bad(name, line_of(buf, sizeof(buf), "", key, D1), "bad user_key");
+	}
 
 	// A string key too long for the short buffer gets its own.
 	char long_key[300 + 1];
@@ -302,16 +318,18 @@ test_key(void)
 	char why[RECHECK_WHY_SZ];
 	as_key key;
 
-	// The key the digest was made from is kept.
-	as_key real;
-	char hex[2 * AS_DIGEST_VALUE_SIZE + 1];
-
-	as_key_init_int64(&real, "test", "users", 42);
-
-	const uint8_t *d = as_key_digest(&real)->value;
+	// The key the digest was made from is kept. The digest of set "users" and
+	// integer key 42 is RIPEMD-160 of "users", type 1 and the key's 8 bytes,
+	// big-endian, as openssl dgst -ripemd160 and Python's hashlib give it, so
+	// it doesn't come from the client that recheck_key() calls.
+	static const char hex[] = "69e283d0a9dac9b4a08c1f3270d7a6ce357a5517";
+	uint8_t d[AS_DIGEST_VALUE_SIZE];
 
 	for (int i = 0; i < AS_DIGEST_VALUE_SIZE; i++) {
-		snprintf(hex + 2 * i, 3, "%02x", d[i]);
+		unsigned int byte;
+
+		sscanf(hex + 2 * i, "%2x", &byte);
+		d[i] = (uint8_t)byte;
 	}
 
 	line_of(buf, sizeof(buf), ",\"set\":\"users\"",
@@ -343,7 +361,6 @@ test_key(void)
 	expect(key.valuep == NULL, "key", "another string key kept");
 	as_key_destroy(&key);
 	free(r.key_buf);
-	as_key_destroy(&real);
 }
 
 // recheck_load() of 'text', with standard error kept in 'log'.

@@ -744,6 +744,29 @@ expect 1 "$agent 127.0.0.1 port 3$" "${sa[@]}" --fail-on-skipped
 rm -r "$work/include/a.conf" "$work/include/sub" "$work/include/loop" \
 	"$work/linked"
 
+# A link to a directory sorts as the directory does, as its name and a "/":
+# after tls.conf, so the directory's port wins, as a real tls/ would.
+mkdir -p "$work/linked"
+printf '[secret-agent]\nsa-port = 2\n' >"$work/include/tls.conf"
+printf '[secret-agent]\nsa-port = 3\n' >"$work/linked/x.conf"
+ln -s "$work/linked" "$work/include/tls"
+expect 1 "$agent 127.0.0.1 port 3$" "${sa[@]}"
+rm -r "$work/include/tls.conf" "$work/include/tls" "$work/linked"
+
+# A walk reads at most 1000 files and directories, and a directory there holds
+# at most 1000 entries, as in aql: a link to "/" would walk the file system.
+mkdir -p "$work/many/a" "$work/many/b"
+for i in $(seq 1 600); do : >"$work/many/a/$i.conf"; : >"$work/many/b/$i.conf"; done
+ln -s "$work/many" "$work/include/many"
+expect 1 'Error: more than 1000 config files and directories, through an include directory' \
+	"${sa[@]}"
+not_started
+for i in $(seq 601 1001); do : >"$work/many/a/$i.conf"; done
+expect 1 "Error: more than 1000 entries in config directory $work/include/many/a" \
+	"${sa[@]}"
+not_started
+rm -r "$work/include/many" "$work/many"
+
 # A Kubernetes ConfigMap or Secret volume holds each file in a dated directory
 # and as a link to it: the file is loaded once. Its include directory holds a
 # FIFO, which is skipped once for each load.
@@ -823,6 +846,16 @@ fi
 
 # A name or a list too long for a log line is cut in the error, which names
 # the limit; the run doesn't stop at the log line.
+# A name is cut at the start of a UTF-8 character.
+expect 1 '^.*Set name a' "${cli[@]}" -s "$(python3 -c 'print("a" + "\u00e9" * 10000)')"
+checks=$((checks + 1))
+
+if ! grep -a 'Set name' "$work/stderr" | python3 -c 'import sys; sys.stdin.buffer.read().decode()' \
+		2>/dev/null; then
+	echo "  FAIL: a cut set name ends in the middle of a UTF-8 character"
+	failures=$((failures + 1))
+fi
+
 huge=$(printf '%*s' 20000 '' | tr ' ' s)
 expect 1 "Set name s\{200\}\.\.\. is longer than 63 characters" "${cli[@]}" -s "$huge"
 not_started

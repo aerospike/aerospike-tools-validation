@@ -219,8 +219,10 @@ $(DIR_OBJ):
 $(DIR_BIN):
 	mkdir $(DIR_BIN)
 
+# -MD, not -MMD: the client's headers come in through -isystem, and a change in
+# them must rebuild these objects.
 $(DIR_OBJ)/%.o: $(DIR_SRC)/%.c | $(DIR_OBJ)
-	$(CC) $(CFLAGS) -MMD -o $@ -c $(INCLUDES) $<
+	$(CC) $(CFLAGS) -MD -o $@ -c $(INCLUDES) $<
 
 # The submodules' code isn't held to this code's warnings.
 MODULE_CFLAGS = $(filter-out -Wextra -Wconversion -Wsign-conversion -Wmissing-declarations, $(CFLAGS)) \
