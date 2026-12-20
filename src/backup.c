@@ -1671,10 +1671,11 @@ usage(const char *name)
 	fprintf(stderr, "                      config file: fail-on-skipped = true, in [asvalidation].\n");
 	fprintf(stderr, "                      Default: false\n");
 	fprintf(stderr, "A file that --config-file, --only-config-file or [include] file names must be\n");
-	fprintf(stderr, "read, and a directory that [include] directory names must be opened. Any file\n");
-	fprintf(stderr, "that is read must load whole: an error stops the run. A file in an include\n");
-	fprintf(stderr, "directory that can't be read or isn't a regular file, or a directory in one\n");
-	fprintf(stderr, "that can't be opened, is skipped, and then a secrets: password isn't fetched.\n");
+	fprintf(stderr, "read, and a directory that [include] directory names must be opened, and\n");
+	fprintf(stderr, "[include]s nest at most three deep. Any file that is read must load whole:\n");
+	fprintf(stderr, "an error stops the run. A file in an include directory that can't be read or\n");
+	fprintf(stderr, "isn't a regular file, or a directory in one that can't be opened, is skipped,\n");
+	fprintf(stderr, "and then a secrets: password isn't fetched.\n");
 	fprintf(stderr, "An include directory's files are read in the order of their paths, sorted\n");
 	fprintf(stderr, "byte by byte, so where two set the same key, the one whose path sorts last\n");
 	fprintf(stderr, "wins. Files an editor or a package manager leaves there are passed over: vim's\n");

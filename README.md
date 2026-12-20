@@ -80,9 +80,9 @@ bytes are still the serialized object, so an application that reads them with a
 client that still deserializes them gets bytes instead of an object. Run the fix
 after those applications move to a current client, or convert the data first.
 
-## Options
+## Common options
 
-A minimal set of options to run this tool.
+A minimal set of options to run this tool. [Options](#options) lists them all.
 
 |config|definition|
 |------|---|
@@ -106,8 +106,8 @@ A minimal set of options to run this tool.
 |Has duplicate keys|A map bin has duplicate key entries. A map whose list or map keys that hold a NaN are too many, or too long, to compare them all in a fraction of a second isn't checked in full, and a warning says so.|This type of error is unfixable without your manual intervention.|
 |Corrupted|The bytes can't be read as a list or map, for example because the header is cut short or claims more elements than the bytes can hold.|This type of error is unfixable without your manual intervention.|
 |Invalid Keys|A map in the bin, at any depth, has a key that Aerospike Database 7.1 and later refuse: anything but an integer, a string, or a blob of the generic blob type. Empty strings and empty generic blobs are accepted.|This type of error is unfixable without your manual intervention.|
-|Order|The bin has elements out of order.|In a list, can be fixed by reordering it with the --cdt-fix-ordered-list-unique option. Not fixable in a map. See server version requirements in Recommendations and Server Versions for When to Run asvalidation.|
-|Padding|The bin has garbage bytes after the valid list or map.|In a list, can be fixed by truncating the extra bytes with the --cdt-fix-ordered-list-unique option. Not fixable in a map. See server version requirements in Recommendations and Server Versions for When to Run asvalidation.|
+|Order|The bin has elements out of order.|In a list, can be fixed by reordering it with the --cdt-fix-ordered-list-unique option. Not fixable in a map.|
+|Padding|The bin has garbage bytes after the valid list or map.|In a list, can be fixed by truncating the extra bytes with the --cdt-fix-ordered-list-unique option. Not fixable in a map.|
 |Rejected by server 8.2+|A list or map that holds elements or flags is nested deeper than 64 levels. An empty ordered list or map holds its order flags, so it counts here.|Not fixable by this tool. Reduce the nesting in the application before upgrading. The list fix skips such a bin, but the record's other bins are still fixed.|
 |Only via empty lists/maps|Only empty lists or maps without flags are nested deeper than 64 levels. Server 8.2.0 accepts the record, but server 8.2.1+ rejects it and C client 7.6+ and UDFs cannot read it.|Not fixable by this tool. Reduce the nesting in the application.|
 |Malformed vector|A bin of particle type 16 fails one of server 8.2.1's vector rules, counted under the first it fails: Short, Version, Element type, No dimensions, Too many dimensions, Size or Non-finite.|Can be fixed with `--vector-fix`, which rewrites the bin as a blob with the same bytes.|
@@ -132,7 +132,7 @@ You should probably run asvalidation first in validation mode to see the kinds o
 | Option | Default | Description|
 |--------|---------|------------|
 | `-n NAMESPACE` or `--namespace NAMESPACE` | - | Namespace to validate. **Mandatory.** |
-| `-s SETS` or `--set SETS` | All sets | The sets to validate, as a comma-separated list. More than one set needs Aerospike Database 5.2 or later. |
+| `-s SETS` or `--set SETS` | All sets | The sets to validate, as a comma-separated list. More than one set needs Aerospike Database 5.2 or later; on an earlier server the run exits with code 1. A set name longer than 63 characters exits with code 1. |
 | `-B  BIN1,BIN2,...` or `--bin-list BIN1,BIN2,...` | All bins | The bins to validate. |
 | `--recheck FILE` | - | Read the records a findings report names, by digest, instead of scanning; `-` reads the report from standard input. See [Rechecking a report](#rechecking-a-report). Cannot be combined with `-s`, `-X`, `-l`, `-B`, `--max-records` or `--prefer-racks`. From a config file, `set`, `max-records` and `prefer-racks` are passed over, and `node-list` or `bin_list` stops the run with exit code 1. |
 | `--max-records N` | All records | Check at most about `N` records in all, to sample the data before a full run. The cap is divided among the scans, then among the nodes, so a run can check fewer. Works with `-X`, `-l` and the fix options; a fix run fixes only the records it checks. |
@@ -158,9 +158,9 @@ Default number of partitions to scan: 0 to 4095: all partitions.
   - Or the optional `DIGEST`: Base64-encoded string of desired digest to start at in specified partition.
 
 > [!NOTE]
-> A single range is split into `--parallel` ranges, as the whole namespace is.
-> With several filters, each is one scan, so `--parallel` runs at most that many
-> at once.
+> A single range is split into up to `--parallel` ranges, as the whole
+> namespace is. A single digest filter is one scan. With several filters, each
+> is one scan, so `--parallel` runs at most that many at once.
 
 **Examples**
 
@@ -188,7 +188,7 @@ Default number of partitions to scan: 0 to 4095: all partitions.
 |--------------------------------------------------------------------|------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `-h HOST1:TLSNAME1:PORT1,...` or `--host HOST1:TLSNAME1:PORT1,...` | 127.0.0.1        | The host that acts as the entry point to the cluster. Any nodes in the cluster can be specified. The remaining nodes are discovered automatically.                                                                                                                                                                                                                                                                       |
 | `-p PORT` or `--port PORT`                                         | 3000             | Port to connect to.                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `-U USER` or `--user USER`                                         | -                | User name with read permission. **Mandatory if the server has security enabled.**                                                                                                                                                                                                                                                                                                                                                    |
+| `-U USER` or `--user USER`                                         | -                | User name with read permission, and write permission for a fix run. **Mandatory if the server has security enabled.**                                                                                                                                                                                                                                                                                                                                                    |
 | `-P PASSWORD` or `--password`                                      | -                | Password to authenticate the given user. The first form gives the password, or [where to get it from](#passwords). The second form prompts for it.                                                                                                                                                                                                                                                                                           |
 | `-A` or `--auth`                                                   | INTERNAL         | The authentication mode: INTERNAL, EXTERNAL (for LDAP), EXTERNAL_INSECURE or PKI. PKI logs in with the client certificate from `--tls-certfile` and `--tls-keyfile`, without `-U` and `-P`.                                                                                                                                                                                                                                      |
 | `-w N` or `--parallel N`                                           | 1, or 10 with `-l` | How many scans run at once, up to 100. Without `-l`, the namespace's partitions, or a single `-X` range, are split into `N` ranges, and each range is scanned from every node at once, so each node serves `N` scans. With several `-X` filters, each filter is one scan. With `-l`, the number of listed nodes scanned at once. `--records-per-second` is divided among the scans, so no server returns more than it. The client's thread pool runs every scan on up to 32 nodes at once; on a larger cluster fewer scans run at once, with a warning. With `--recheck`, the number of batches read at once. |
@@ -261,8 +261,8 @@ Other users of the host can see what's on the command line, so there, use
 of these prefixes must be given as `b64:`, or typed at the prompt.
 
 What's found is used as it is: a secret whose value is `env:VAR` is that text. If
-a password can't be found, `asvalidation` exits with code 1 and names where it
-looked, never the password.
+a password can't be found, or is empty or holds a NUL byte, `asvalidation` exits
+with code 1 and names where it looked, never the password.
 
 These options say how to reach the Secret Agent:
 
@@ -286,7 +286,7 @@ These options say how to reach the Secret Agent:
 | Option | Default | Description|
 |--------|---------|------------|
 | --no-config-file | disabled | Do not read any config file. |
-| --instance NAME | - | Read the sections of this instance. With instance `a`, `[cluster_a]` is read in place of `[cluster]`, and `[asvalidation_a]` and `[secret-agent_a]` in place of `[asvalidation]` and `[secret-agent]` when the file has them. |
+| --instance NAME | - | Read the sections of this instance. With instance `a`, `[cluster_a]` is read in place of `[cluster]`, which isn't read even in a file without `[cluster_a]`, and `[asvalidation_a]` and `[secret-agent_a]` in place of `[asvalidation]` and `[secret-agent]` when the file has them. |
 | --config-file PATH | - | Read this file after default configuration file. |
 | --only-config-file PATH | - | Read only this configuration file. |
 | --fail-on-skipped | disabled | Stop, before a password is read or asvalidation connects, when a config file was skipped: a default file, or one in an include directory, that couldn't be read, one in an include directory that isn't a regular file, or a directory in one that can't be opened. |
@@ -324,6 +324,9 @@ device, and a directory in it that can't be opened are skipped; a link to
 aren't read: vim's swap files (`.NAME.swp`), emacs' `.#NAME` and `#NAME#`, and
 names that end with `~`, `.rpmsave`, `.rpmnew`, `.rpmorig`, `.dpkg-old`,
 `.dpkg-new` or `.dpkg-dist`.
+
+`[include]`s nest at most three deep: a file reached through a fourth stops the
+run with exit code 1 (`include max recursion level 4`).
 
 After a file was skipped, a `secrets:` password isn't fetched, because the
 agent's settings could have been in it, and asvalidation goes on without the
@@ -381,8 +384,8 @@ Language blob bins: Java 1, C# 0, Python 0, Ruby 0, PHP 0, Erlang 0
   and the counts under a heading needn't add up: a list can be both out of
   order and padded. "Fix skipped" counts the bins whose list fix was skipped,
   for any reason.
-* The depth counts are per bin. A fix run adds the list/map fixes skipped
-  because the bin is nested too deep, and "List fixes skipped for vector
+* The depth counts are per bin. A run with `--cdt-fix-ordered-list-unique` adds
+  the list/map fixes skipped because the bin is nested too deep, and "List fixes skipped for vector
   findings": list fixes not applied because the list still holds something
   server 8.2.1 refuses as a vector, or the record's vector fix failed.
 * A malformed vector bin counts under the first rule it fails.
@@ -427,7 +430,8 @@ To read the summary in a script:
     grep '^{' status.ndjson | jq 'select(.type == "summary") | .vectors.malformed + .vectors.cdt_bins'
 
 Error lines, and with `-v` the diagnostic log lines, go to standard error as
-timestamped text in both forms. A script that reads standard error skips the
+timestamped text in both forms. Messages about config files, which come before
+the banner, have no timestamp. A script that reads standard error skips the
 lines that aren't JSON objects.
 
 Exit codes: 0 when the run completed, 1 on errors (including a scan that
@@ -440,12 +444,8 @@ writes fail, such as one by a user without write permission; without
 code 5 when any map key is one Aerospike Database 7.1 and later refuse. Code 3
 takes precedence over 4, and 4 over 5.
 
-Other corruption reasons:
-* Has non-storage -- The bin contains an infinite or wildcard element which are not allowed as storage (unfixable).
-* Has duplicate keys -- The map bin has duplicate key entries (unfixable).
-* Corrupted -- The bytes can't be read as a list or map (unfixable).
-* Order -- The bin has elements out of order. Can be fixed in a list, not in a map.
-* Padding -- The bin has garbage bytes after the valid list or map. Can be fixed in a list, not in a map.
+[Descriptions of possible corruption reasons](#descriptions-of-possible-corruption-reasons)
+says what each reason means and whether it can be fixed.
 
 ## Findings report
 
@@ -466,7 +466,7 @@ findings:
 | `set_b64` | There only when the set name isn't UTF-8, which the server allows: the name's bytes, in base64. `set` then has U+FFFD for each byte that isn't UTF-8, and `--recheck` reads the set from `set_b64`. |
 | `partition` | The partition ID, 0 to 4095. |
 | `digest` | 40 lowercase hex characters, the form `debug-record-meta` takes as `keyd=`. |
-| `user_key` | There only when the record stores its key: `type` (`integer`, `float`, `string` or `bytes`) and `value`. Bytes are base64. |
+| `user_key` | There only when the record stores its key: `type` (`integer`, `float`, `string` or `bytes`) and `value`. Bytes are base64. A float JSON can't hold, an infinity or a NaN, has `"value":null`. |
 | `generation` | The generation as read, before any fix. |
 | `bins` | An object for each bin with findings: `name`, `type` (`list`, `map`, `vector` or `language_blob`), `particle_type`, `size` (of the stored bytes) and `findings`. |
 
@@ -534,8 +534,9 @@ means every fix held. To pick which records to recheck, filter the report with
     jq -c 'select(any(.bins[].findings[]; .fix == "failed" or .fix == "skipped"))' fix.ndjson |
         asvalidation -n test --recheck - --vector-fix -o retry.ndjson
 
-* Each line must be a report line of the namespace given with `-n`. A line
-  that isn't stops the run with exit code 1 before anything is read. A record
+* Each line must be a report line of the namespace given with `-n`; it needs
+  only `version`, `namespace` and `digest`, and blank lines are skipped. A line
+  that isn't one stops the run with exit code 1 before anything is read. A record
   named twice is read once, and its first line's set, generation and user key
   are the ones used.
 * Each job reads 1,000 records, 100 at a time, so a job holds at most 100
@@ -566,6 +567,25 @@ record was read at, so a record updated or deleted since then is left as it is.
 Its finding counts under "Fix failed", with the reason "record changed since it
 was read" in the report. Run the fix again to fix it.
 
+## Docker image
+
+The `aerospike-asvalidation` image names the tool on the command line, and
+with no arguments prints how to run it:
+
+    docker run --rm <image> asvalidation --usage
+    docker run --rm <image> asvalidation -h <host> -n <namespace> -o -
+
+The image runs as user 65532, not root. To write a report to a mounted
+directory, or read a key file only you can read, run it as yourself:
+
+    docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/out" <image> \
+        asvalidation -h <host> -n <namespace> -o /out/report.ndjson
+
+The same goes for config files: `/root/.aerospike/astools.conf` isn't read, and
+an `/etc/aerospike/astools.conf` only root can read is skipped with a warning.
+Mount config files readable by the user the container runs as, and name one
+outside `/etc/aerospike` with `--config-file`.
+
 ## Building
 
 Building the validation tools requires the source code of the Aerospike C client. Please clone it from GitHub.
@@ -593,7 +613,8 @@ Now clone the source code of the Aerospike validation tools from GitHub.
 
     git clone https://github.com/aerospike/aerospike-tools-validation
 
-Then build the validation tools and generate the Doxygen documentation.
+Then build the validation tools and generate the Doxygen documentation, which
+needs `doxygen`.
 
     cd aerospike-tools-validation
     git submodule update --init
@@ -606,12 +627,13 @@ To run the unit tests (no server needed):
 
     make test
 
-To run the end-to-end tests (needs Docker, python3 and openssl), which start
+To run the end-to-end tests (needs Docker, python3, openssl and xxd), which start
 Aerospike 4.9.0, 5.7.0, 6.4.0, 7.2.0, 8.0.0, 8.1.2 and 8.2.1 containers for the
 depth and vector checks, and check TLS 1.2 and 1.3 connections, and each source
 of passwords with a Secret Agent container, on 8.2.1. 8.2.1 runs from the
 Enterprise image, since no CE image of 8.2.1 is published yet, as a single node
-on its bundled evaluation feature key. The other servers run from the CE images.
+on its bundled evaluation feature key. The other servers run from the CE images;
+the 4.9 and 5.7 images are amd64 only, so an arm64 host runs them emulated.
 
     make e2e
 
@@ -686,12 +708,12 @@ one line `x.y.z`, or `x.y.z-rcN` for a release candidate. `make` stamps it into
 the binary, and `make rpm` / `make deb` name the packages from it, both through
 `build/version`. Builds from other branches report `<version>-<n>-g<sha>`.
 `asvalidation --version` prints the part before the first `-` on a `Version`
-line and the last field, if any, on a `Build` line: `2.4.0-rc1` prints
-`Version 2.4.0` and `Build rc1`, and `2.4.0` prints no `Build` line.
+line and the last field, if any, on a `Build` line: `3.0.0-rc1` prints
+`Version 3.0.0` and `Build rc1`, and `3.0.0` prints no `Build` line.
 
 Packages never carry `rcN` in their version; it becomes the package iteration,
-so `2.4.0-rc2` builds `aerospike-asvalidation_2.4.0-2ubuntu24.04_amd64.deb` and
-`aerospike-asvalidation-2.4.0-2.el9.x86_64.rpm`. From 2.4.0 the packages are
+so `3.0.0-rc2` builds `aerospike-asvalidation_3.0.0-2ubuntu24.04_amd64.deb` and
+`aerospike-asvalidation-3.0.0-2.el9.x86_64.rpm`. From 2.4.0 the packages are
 named `aerospike-asvalidation` and replace the older `asvalidation` package:
 `dnf upgrade` swaps it automatically, and with apt run
 `apt install aerospike-asvalidation` once (`apt upgrade` alone keeps the old
@@ -700,7 +722,7 @@ package).
 ### Release
 
 1. Run the Bump Version workflow from the Actions tab with the new version
-   (`2.4.0-rc1`, then the next `-rcN` for each respin). It opens a PR that
+   (`3.0.0-rc1`, then the next `-rcN` for each respin). It opens a PR that
    changes `VERSION`; merge it.
 2. Run the Build and Release workflow on master with `release=true`. It builds
    and tests the Linux packages and the Docker image, signs the packages,
