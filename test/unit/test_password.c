@@ -34,6 +34,7 @@
 #include <citrusleaf/alloc.h>
 #include <citrusleaf/cf_b64.h>
 
+#include <aerospike/aerospike.h>
 #include <password.h>
 
 //==========================================================
@@ -652,6 +653,43 @@ test_settings(void)
 }
 
 
+// Every copy of a password a client holds is wiped: aerospike_destroy() frees
+// them as they are.
+static void
+test_wipe_client(void)
+{
+	static const char marker[] = "Wipe-Me-7f3a91c2";
+	aerospike as;
+
+	memset(&as, 0, sizeof(as));
+	strcpy(as.config.password, marker);
+	as.config.tls.keyfile_pw = strdup(marker);
+	as.config_orig = calloc(1, sizeof(as_config));
+	*as.config_orig = as.config;
+
+	password_wipe_client(&as);
+
+	char zeros[AS_PASSWORD_SIZE] = { 0 };
+
+	expect(memcmp(as.config.password, zeros, sizeof(zeros)) == 0,
+			"wipe client", "the config's password is left");
+	expect(memchr(as.config.tls.keyfile_pw, 'W', sizeof(marker)) == NULL,
+			"wipe client", "the TLS key password is left");
+	expect(memcmp(as.config_orig->password, zeros, sizeof(zeros)) == 0,
+			"wipe client", "config_orig's password is left");
+
+	free(as.config.tls.keyfile_pw);
+	free(as.config_orig);
+
+	// Without config_orig or a TLS key password.
+	memset(&as, 0, sizeof(as));
+	strcpy(as.config.password, marker);
+	password_wipe_client(&as);
+	expect(memcmp(as.config.password, zeros, sizeof(zeros)) == 0,
+			"wipe client", "the password is left without the others");
+}
+
+
 //==========================================================
 // Main.
 //
@@ -669,6 +707,7 @@ main(void)
 	test_file();
 	test_agent();
 	test_settings();
+	test_wipe_client();
 
 	char path[64];
 

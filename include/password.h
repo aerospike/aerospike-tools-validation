@@ -106,3 +106,11 @@ void password_free(char *pw);
 
 // Wipes a buffer that held a password, in a way the compiler can't drop.
 void password_wipe(char *buf, size_t size);
+
+struct aerospike_s;
+
+// Wipes the copies of the passwords a client holds, which aerospike_destroy()
+// frees without wiping: the user's password in its config, and in the copy of
+// the config it keeps when AEROSPIKE_CLIENT_CONFIG_URL is set, and the TLS key
+// password. Call it after aerospike_close(), when nothing reads them.
+void password_wipe_client(struct aerospike_s *as);
