@@ -216,7 +216,9 @@ static void
 set_error(vector_finding *f, as_status status, const char *message)
 {
 	f->status = status;
-	snprintf(f->error, sizeof(f->error), "%s", message);
+	// Cut to fit, as the report's error field is.
+	snprintf(f->error, sizeof(f->error), "%.*s", (int)sizeof(f->error) - 1,
+			message);
 }
 
 // Writes the n values of 'set' in one operation with a generation check. On

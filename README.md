@@ -191,7 +191,7 @@ Default number of partitions to scan: 0 to 4095: all partitions.
 | `-U USER` or `--user USER`                                         | -                | User name with read permission, and write permission for a fix run. **Mandatory if the server has security enabled.**                                                                                                                                                                                                                                                                                                                                                    |
 | `-P PASSWORD` or `--password`                                      | -                | Password to authenticate the given user. The first form gives the password, or [where to get it from](#passwords). The second form prompts for it.                                                                                                                                                                                                                                                                                           |
 | `-A` or `--auth`                                                   | INTERNAL         | The authentication mode: INTERNAL, EXTERNAL (for LDAP), EXTERNAL_INSECURE or PKI. PKI logs in with the client certificate from `--tls-certfile` and `--tls-keyfile`, without `-U` and `-P`.                                                                                                                                                                                                                                      |
-| `-w N` or `--parallel N`                                           | 1, or 10 with `-l` | How many scans run at once, up to 100. Without `-l`, the namespace's partitions, or a single `-X` range, are split into `N` ranges, and each range is scanned from every node at once, so each node serves `N` scans. With several `-X` filters, each filter is one scan. With `-l`, the number of listed nodes scanned at once. `--records-per-second` is divided among the scans, so no server returns more than it. The client's thread pool runs every scan on up to 32 nodes at once; on a larger cluster fewer scans run at once, with a warning. With `--recheck`, the number of batches read at once. |
+| `-w N` or `--parallel N`                                           | 1, or 10 with `-l` | How many scans run at once, up to 100. Without `-l`, the namespace's partitions, or a single `-X` range, are split into `N` ranges, and each range is scanned from every node at once, so each node serves `N` scans. With several `-X` filters, each filter is one scan. With `-l`, the number of listed nodes scanned at once. `--records-per-second` is divided among the scans, so no server returns more than it. The client's thread pool has 32 threads per scan, up to 256, and each scan takes a thread per node, so at most 256 divided by the number of nodes run at once: every scan up to 8 on 32 nodes, and fewer past that, with a warning. With `--recheck`, the number of batches read at once. |
 | `-l HOST1:[TLSNAME1:]PORT1,...` or `--node-list HOST1:[TLSNAME1:]PORT1,...` | -       | Validate the given cluster nodes only, instead of `-h` and `-p`, which it can't be combined with. Mutually exclusive with [`--partition-list`](#partition-list). |
 | `--tls-enable`                                                     | disabled         | Indicates a TLS connection should be used. |
 | `-S` or `--services-alternate`                                     | false            | Connect to each node's [`alternate-access-address`](https://aerospike.com/docs/server/reference/configuration?context=all&version=7#network__alternate-access-address). Every node must have one, or asvalidation exits with code 1. |
@@ -260,6 +260,9 @@ Other users of the host can see what's on the command line, so there, use
 `env:`, `env-b64:`, `file:` or `secrets:`. A password that itself starts with one
 of these prefixes must be given as `b64:`, or typed at the prompt.
 
+`--password` takes at most 63 bytes, and `--tls-keyfile-password` at most 1024.
+A longer one stops the run with exit code 1.
+
 What's found is used as it is: a secret whose value is `env:VAR` is that text. If
 a password can't be found, or is empty or holds a NUL byte, `asvalidation` exits
 with code 1 and names where it looked, never the password.
@@ -316,8 +319,11 @@ skipped. That includes a file in a directory the user can't search, as with
 
 Files in an `[include]` `directory`, and in the directories in it, are read in
 the order of their paths, sorted byte by byte as asadm and aql read them: where
-two set the same key, the one whose path sorts last wins. A link to a file is
-followed, but not a link to a directory. A file there with an error stops the
+two set the same key, the one whose path sorts last wins. A link is followed,
+to a file or to a directory, as in aql, and each file and directory is read
+once, so a loop of links ends. A link to a directory sorts as the directory
+does. As in aql, a walk reads at most 1,000 files and directories, and a
+directory there may hold at most 1,000 entries: past either, the run stops. A file there with an error stops the
 run, as aql 9.4.0 does. A file there that can't be read, a FIFO, socket or
 device, and a directory in it that can't be opened are skipped; a link to
 `/dev/null` is passed over. Files an editor or a package manager leaves there
@@ -551,7 +557,15 @@ means every fix held. To pick which records to recheck, filter the report with
 * A report of more than 17,895,697 lines stops the run with exit code 1. Split
   it, for example with `split -l 10000000`, and recheck each part.
 * The report repeats each record's set and user key from the line it was named
-  on, since a batch read doesn't return the user key.
+  on, since a batch read doesn't return the user key. A user key that isn't the
+  one the record's digest was made from, as on an edited line, is dropped, and
+  so is an integer key whose number isn't a 64-bit integer: `jq` before 1.7
+  prints an integer key past 2^53 as a double, such as `9.223372036854776e18`.
+  The digest picks the record either way. Use `jq` 1.7 or later to keep integer
+  keys exact. An integer key that isn't a number is a bad line.
+* A report with no lines, such as the input of a pipeline that failed before it
+  wrote anything, reads no records: the run logs a warning and exits with
+  code 0.
 * The summary adds `records_requested`, the report's records, each digest
   once; `records_not_found`, those deleted or expired since; and
   `records_changed`, those read at a generation other than the report's, such

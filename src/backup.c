@@ -913,8 +913,9 @@ parse_partition_list(const char* partition_str, as_vector* filters_v)
 	cf_free(clone);
 
 	if (! sort_partition_filters(filters_v)) {
-		err("Range overlap in partition list '%.200s%s'", partition_str,
-				strlen(partition_str) > 200 ? "..." : "");
+		err("Range overlap in partition list '%.*s%s'",
+				err_name_len(partition_str), partition_str,
+				err_name_more(partition_str));
 		return false;
 	}
 
@@ -1494,6 +1495,8 @@ usage(const char *name)
 	fprintf(stderr, "                      cluster's nodes publish IP addresses through access-address \n");
 	fprintf(stderr, "                      which are not accessible over WAN and alternate IP addresses \n");
 	fprintf(stderr, "                      accessible over WAN through alternate-access-address. Default: false.\n");
+	fprintf(stderr, "                      Exits with code 1 when the node it connects to has no\n");
+	fprintf(stderr, "                      alternate-access-address.\n");
 	fprintf(stderr, " -p PORT, --port=PORT Server default port. Default: 3000\n");
 	fprintf(stderr, " -U USER, --user=USER User name used to authenticate with cluster. Default: none\n");
 	fprintf(stderr, " -P, --password\n");
@@ -1503,11 +1506,12 @@ usage(const char *name)
                     "                      2) The same, base64-encoded: 'env-b64:<VAR>'\n"
                     "                      3) Base64-encoded value: 'b64:<BASE64>', which other users\n"
                     "                         can see and decode\n"
-                    "                      4) File: 'file:<PATH>'\n"
+                    "                      4) File: 'file:<PATH>', its contents without the line\n"
+                    "                         end at its end\n"
                     "                      5) Aerospike Secret Agent: 'secrets:[<RESOURCE>:]<KEY>'\n"
                     "                      6) String: 'PASSWORD', which other users can see\n"
                     "                      A password that starts with one of these prefixes must\n"
-                    "                      be given as 'b64:'.\n");
+                    "                      be given as 'b64:'. At most 63 bytes.\n");
 	fprintf(stderr, "                      User will be prompted on command line if -P specified and no\n");
 	fprintf(stderr, "                      password is given.\n");
 	fprintf(stderr, " -A, --auth\n");
@@ -1546,7 +1550,7 @@ usage(const char *name)
                     "                      5) Aerospike Secret Agent: 'secrets:[<RESOURCE>:]<KEY>'\n"
                     "                      6) String: 'PASSWORD', which other users can see\n"
                     "                      A password that starts with one of these prefixes must\n"
-                    "                      be given as 'b64:'.\n"
+                    "                      be given as 'b64:'. At most 1024 bytes.\n"
                     "                      Default: none\n"
                     "                      User will be prompted on command line if --tls-keyfile-password\n"
                     "                      specified and no password is given.\n");
@@ -1613,9 +1617,10 @@ usage(const char *name)
 	fprintf(stderr, "                      --partition-list filters, each scan reading from\n");
 	fprintf(stderr, "                      every node at once, so each node serves this many\n");
 	fprintf(stderr, "                      scans. Default: 1. --records-per-second is divided\n");
-	fprintf(stderr, "                      among them. Clusters of more than 32 nodes run\n");
-	fprintf(stderr, "                      fewer at once, with a warning. With --recheck, the\n");
-	fprintf(stderr, "                      number of batches read at once.\n");
+	fprintf(stderr, "                      among them. At most 256 divided by the number of\n");
+	fprintf(stderr, "                      nodes run at once: all up to 8 on 32 nodes, and\n");
+	fprintf(stderr, "                      fewer past that, with a warning. With --recheck,\n");
+	fprintf(stderr, "                      the number of batches read at once.\n");
 	fprintf(stderr, "  --prefer-racks <rack id 1>[,<rack id 2>[,...]]\n");
 	fprintf(stderr, "                      Read each partition from a node on these racks,\n");
 	fprintf(stderr, "                      in this order of preference, when one holds it.\n");
@@ -2354,6 +2359,7 @@ main(int32_t argc, char **argv)
 		if (! loaded) {
 			goto cleanup1;
 		}
+
 	}
 
 	// --parallel counts the nodes scanned at once with -l, and the partition
@@ -2391,8 +2397,9 @@ main(int32_t argc, char **argv)
 		}
 
 		if (! parse_partition_list(conf.partition_str, &conf.filters_v)) {
-			err("Error while parsing partition-list '%.200s%s'",
-					conf.partition_str, strlen(conf.partition_str) > 200 ? "..." : "");
+			err("Error while parsing partition-list '%.*s%s'",
+					err_name_len(conf.partition_str), conf.partition_str,
+					err_name_more(conf.partition_str));
 			goto cleanup1;
 		}
 	}
@@ -2418,6 +2425,15 @@ main(int32_t argc, char **argv)
 			strcmp(conf.output_file, "-") == 0 ? "[stdout]" : conf.output_file);
 	log_raw(banner);
 
+	// After the banner, which a script reads first. A report from a run with
+	// no findings is empty, but so is the input of a pipeline that failed
+	// before it wrote anything.
+	if (conf.recheck_file != NULL && conf.recheck_v.size == 0) {
+		err("Warning: %s names no records, so none are read",
+				strcmp(conf.recheck_file, "-") == 0 ? "standard input" :
+				conf.recheck_file);
+	}
+
 	if (conf.bin_list != NULL && !init_scan_bins(conf.bin_list, &scan)) {
 		err("Error while setting scan bin list");
 		goto cleanup2;
@@ -2430,15 +2446,24 @@ main(int32_t argc, char **argv)
 	as_conf.policies.operate.base.error_detail_verbosity =
 			AS_ERROR_DETAIL_MESSAGE;
 	as_conf.use_services_alternate = conf.use_services_alternate;
-	// A partition scan runs its node commands on the client's thread pool, so
-	// the pool caps the scans that run at once on all nodes together. Size it
-	// for --parallel scans on up to 32 nodes; larger clusters lower the
-	// scans run at once below. --recheck's batch reads use it too. -l scans
-	// each node from its own thread, without the pool, so it's left as it is.
+	// A partition scan runs its node commands on the client's thread pool, a
+	// thread per node, so the pool caps the scans that run at once on all
+	// nodes together. The client starts every thread at connect, so the pool
+	// gets 32 threads per --parallel scan, up to THREAD_POOL_MAX (256). At most
+	// the pool divided by the nodes then run at once, which the scan plan below
+	// sets, with a warning: every --parallel scan up to 8 on up to 32 nodes.
+	// --recheck's batch reads use the pool too. -l scans each node from its own
+	// thread, without the pool, so it's left as it is.
 	if (conf.node_list == NULL &&
 			(uint32_t)conf.parallel * 32 > as_conf.thread_pool_size) {
 		as_conf.thread_pool_size = (uint32_t)conf.parallel * 32;
+
+		if (as_conf.thread_pool_size > THREAD_POOL_MAX) {
+			as_conf.thread_pool_size = THREAD_POOL_MAX;
+		}
 	}
+
+	uint32_t thread_pool_size = as_conf.thread_pool_size;
 
 	if (! as_config_add_hosts(&as_conf, conf.host, (uint16_t)conf.port)) {
 		err("Invalid conf.host(s) string %s", conf.host);
@@ -2531,6 +2556,16 @@ main(int32_t argc, char **argv)
 	if (aerospike_connect(&as, &ae) != AEROSPIKE_OK) {
 		err("Error while connecting to %s:%d - code %d: %s at %s:%d", conf.host, conf.port, ae.code,
 				ae.message, ae.file, ae.line);
+
+		// A pool the host can't start fails the connect. Below the cap, a
+		// lower --parallel asks for fewer threads; -l doesn't size the pool.
+		if (strstr(ae.message, "thread pool") != NULL && conf.node_list == NULL &&
+				thread_pool_size / 32 > 1) {
+			err("The client's thread pool has %u threads, 32 for each --parallel "
+					"scan; a --parallel below %u asks for fewer",
+					thread_pool_size, thread_pool_size / 32);
+		}
+
 		goto cleanup4;
 	}
 

@@ -449,8 +449,20 @@ read_user_key(json_in *in, recheck_rec *r)
 	}
 
 	if (strcmp(type, "integer") == 0) {
-		r->key_type = RECHECK_KEY_INTEGER;
-		return read_int(&value, &r->key_int);
+		// jq before 1.7 prints an integer past 2^53 as a double, such as
+		// 9.223372036854776e18. The digest picks the record, so a number that
+		// isn't a 64-bit integer drops the key, as a float key is dropped,
+		// rather than stopping the run. Any other value is a bad key.
+		bool number = value.p < value.end && (*value.p == '-' ||
+				(*value.p >= '0' && *value.p <= '9'));
+
+		if (read_int(&value, &r->key_int)) {
+			r->key_type = RECHECK_KEY_INTEGER;
+			return true;
+		}
+
+		r->key_type = RECHECK_KEY_NONE;
+		return number;
 	}
 
 	if (strcmp(type, "float") == 0) {
@@ -832,6 +844,23 @@ recheck_key(const recheck_rec *r, const char *ns, as_key *key)
 		break;
 	default:
 		break;
+	}
+
+	// The digest picks the record, but the key's value is sent with a fix's
+	// write when the client config asks for send_key, and it's repeated in the
+	// report. So a key that isn't the one the digest was made from, as on an
+	// edited line, is dropped.
+	if (key->valuep != NULL) {
+		as_key check = *key;
+
+		check.digest.init = false;
+
+		as_digest *digest = as_key_digest(&check);
+
+		if (digest == NULL ||
+				memcmp(digest->value, r->digest, AS_DIGEST_VALUE_SIZE) != 0) {
+			key->valuep = NULL;
+		}
 	}
 }
 

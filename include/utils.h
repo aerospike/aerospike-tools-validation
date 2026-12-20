@@ -103,6 +103,16 @@ extern char *safe_strdup(const char *string);
 extern void safe_lock(void);
 extern void safe_unlock(void);
 extern bool better_atoi(const char *string, uint64_t *val);
+
+/// The most bytes of user input an error names: a log line holds 10000.
+#define ERR_NAME_MAX 200
+
+/// How many bytes of 's' to name in an error: at most ERR_NAME_MAX, cut at
+/// the start of a UTF-8 character. Use with "%.*s%s" and err_name_more().
+extern int err_name_len(const char *s);
+
+/// "..." when err_name_len() cut 's', else "".
+extern const char *err_name_more(const char *s);
 extern bool parse_date_time(const char *string, int64_t *nanos);
 extern bool format_date_time(int64_t nanos, char *buffer, size_t size);
 extern char *trim_string(char *str);

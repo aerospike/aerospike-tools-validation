@@ -523,12 +523,32 @@ config_leftover(const char *name)
 	return false;
 }
 
+// The most files and directories an [include] directory's walk reads, and the
+// most entries one directory there may hold, as in aql. A link to "/" would
+// walk the whole file system.
+#define CONF_FILES_MAX 1000
+
+// Past CONF_FILES_MAX files and directories in the walk: the error is logged,
+// and the walk stops.
+static bool
+too_many(const as_vector *loaded_ids)
+{
+	if (loaded_ids->size <= CONF_FILES_MAX) {
+		return false;
+	}
+
+	say("Error: more than %d config files and directories, through an "
+			"include directory\n", CONF_FILES_MAX);
+	stop_run = true;
+	return true;
+}
+
 // An entry of an include directory, with what lstat() said of it.
 typedef struct dir_entry_s {
 	char *path;
 	const char *name; // in path
-	struct stat st;
-	int err; // from lstat(); 0 if it worked
+	struct stat st; // of what a link points to
+	int err; // from lstat(), or stat() through a link; 0 if both worked
 } dir_entry;
 
 // Compares two entries as asadm and aql sort the files they read, by their
@@ -592,7 +612,8 @@ dir_skip(void *c, const char *path, const char *reason)
 // fetched without the agent settings it may hold, and --fail-on-skipped can stop
 // the run. A file reached twice in the walk
 // is loaded once: a Kubernetes ConfigMap or Secret volume holds each file in a
-// dated directory and as a link to it.
+// dated directory and as a link to it. A link to a directory is followed too,
+// as in aql, and each directory is read once, so a loop of links ends.
 static bool
 config_from_dir(void *c, const char *instance, char *dirname, int level,
 		as_vector *loaded_ids)
@@ -603,6 +624,25 @@ config_from_dir(void *c, const char *instance, char *dirname, int level,
 	if ((dp = opendir(dirname)) == NULL) {
 		say("Failed to open directory %s: %s\n", dirname,
 				strerror(errno));
+		return false;
+	}
+
+	struct stat dir_st;
+
+	if (fstat(dirfd(dp), &dir_st) != 0) {
+		say("Failed to read directory %s: %s\n", dirname, strerror(errno));
+		closedir(dp);
+		return false;
+	}
+
+	// Read already in this walk, through another link to it.
+	if (loaded_before(loaded_ids, &dir_st)) {
+		closedir(dp);
+		return true;
+	}
+
+	if (too_many(loaded_ids)) {
+		closedir(dp);
 		return false;
 	}
 
@@ -618,6 +658,15 @@ config_from_dir(void *c, const char *instance, char *dirname, int level,
 				strcmp("..", entry->d_name) == 0 ||
 				config_leftover(entry->d_name)) {
 			continue;
+		}
+
+		if (count == CONF_FILES_MAX) {
+			closedir(dp);
+			say("Error: more than %d entries in config directory %s\n",
+					CONF_FILES_MAX, dirname);
+			dir_entries_free(entries, count);
+			stop_run = true;
+			return false;
 		}
 
 		if (count == cap) {
@@ -643,7 +692,14 @@ config_from_dir(void *c, const char *instance, char *dirname, int level,
 		e->path = safe_malloc(len);
 		snprintf(e->path, len, "%s/%s", dirname, entry->d_name);
 		e->name = e->path + dir_len + 1;
-		e->err = lstat(e->path, &e->st) != 0 ? errno : 0;
+		e->err = 0;
+
+		// A link is followed here, before the sort, so a link to a directory
+		// sorts as a directory does, as in aql.
+		if (lstat(e->path, &e->st) != 0 ||
+				(S_ISLNK(e->st.st_mode) && stat(e->path, &e->st) != 0)) {
+			e->err = errno;
+		}
 	}
 
 	int read_err = errno;
@@ -670,20 +726,12 @@ config_from_dir(void *c, const char *instance, char *dirname, int level,
 			continue;
 		}
 
-		// As in asadm, a link to a file is followed, but not a link to a
-		// directory, so a loop of links isn't walked. A Kubernetes ConfigMap
-		// mounts its files as links.
-		bool link = S_ISLNK(st.st_mode);
-
-		if (link && stat(path, &st) != 0) {
-			dir_skip(c, path, strerror(errno));
-			continue;
-		}
-
+		// A link was followed when the directory was read, to a file or to a
+		// directory, as in aql. A Kubernetes ConfigMap mounts its files as
+		// links, and its "..data" as a link to a dated directory.
 		if (S_ISDIR(st.st_mode)) {
-			if (! link &&
-					! config_from_dir(c, instance, (char *)path, level,
-							loaded_ids)) {
+			if (! config_from_dir(c, instance, (char *)path, level,
+					loaded_ids)) {
 				if (stop_run) {
 					dir_entries_free(entries, count);
 					return false;
@@ -696,7 +744,8 @@ config_from_dir(void *c, const char *instance, char *dirname, int level,
 		}
 		else if (S_ISREG(st.st_mode)) {
 			if (! loaded_before(loaded_ids, &st) &&
-					! load_file(c, instance, path, level, CONF_IN_DIR)) {
+					(too_many(loaded_ids) ||
+					! load_file(c, instance, path, level, CONF_IN_DIR))) {
 				stop_run = true;
 				dir_entries_free(entries, count);
 				return false;

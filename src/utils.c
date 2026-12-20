@@ -437,6 +437,31 @@ safe_unlock(void)
 ///
 /// @result        `true`, if successful.
 ///
+int
+err_name_len(const char *s)
+{
+	size_t len = strnlen(s, ERR_NAME_MAX + 1);
+
+	if (len <= ERR_NAME_MAX) {
+		return (int)len;
+	}
+
+	len = ERR_NAME_MAX;
+
+	// Back up over the continuation bytes of a character the cut would split.
+	while (len > 0 && ((uint8_t)s[len] & 0xc0) == 0x80) {
+		len--;
+	}
+
+	return (int)len;
+}
+
+const char *
+err_name_more(const char *s)
+{
+	return strnlen(s, ERR_NAME_MAX + 1) > ERR_NAME_MAX ? "..." : "";
+}
+
 bool
 better_atoi(const char *string, uint64_t *val)
 {
@@ -894,7 +919,9 @@ parse_rack_ids(const char *str, as_config *as_conf)
 		uint64_t id;
 
 		if (! better_atoi(id_str, &id) || id > INT32_MAX) {
-			err("Invalid rack ID %s in prefer-racks %s", id_str, str);
+			err("Invalid rack ID %.*s%s in prefer-racks %.*s%s",
+					err_name_len(id_str), id_str, err_name_more(id_str),
+					err_name_len(str), str, err_name_more(str));
 			ok = false;
 			break;
 		}
@@ -936,13 +963,15 @@ parse_set_list(const char *str, as_vector *sets)
 		size_t len = strlen(name);
 
 		if (len == 0) {
-			err("Empty set name in set list '%s'", str);
+			err("Empty set name in set list '%.*s%s'", err_name_len(str), str,
+					err_name_more(str));
 			ok = false;
 			break;
 		}
 
 		if (len >= AS_SET_MAX_SIZE) {
-			err("Set name %s is longer than %d characters", name,
+			err("Set name %.*s%s is longer than %d characters",
+					err_name_len(name), name, err_name_more(name),
 					AS_SET_MAX_SIZE - 1);
 			ok = false;
 			break;

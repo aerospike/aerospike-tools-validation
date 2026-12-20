@@ -385,6 +385,21 @@ check_recheck() {
 	echo "$1 --recheck -L 500 --parallel 3: exit $rc in ${secs}s"
 	[ "$rc" = 0 ] || fail "--recheck -L 500: exit code $rc"
 	[ "$secs" -ge 2 ] || fail "--recheck -L 500: took ${secs}s, so it read more than 500 records a second"
+
+	# An empty report, as from a pipeline that failed before it wrote
+	# anything, reads no records, with a warning, and exits 0: a validation
+	# report with no findings is empty too.
+	rc=0
+	run bin/asvalidation -h "$host" -n test --recheck - -o "$work/recheck.ndjson" \
+		-r </dev/null 2>"$work/log" || rc=$?
+	# --lenient: the warning is an error log line, which scripts skip.
+	got=$(python3 test/e2e/summary.py "$work/log" --lenient records_requested \
+		records_scanned)
+	echo "$1 --recheck of an empty report: exit $rc, $got (requested:scanned)"
+	[ "$rc" = 0 ] || { tail -5 "$work/log"; fail "--recheck of an empty report: exit code $rc"; }
+	[ "$got" = "0:0" ] || fail "--recheck of an empty report: $got, expected 0:0"
+	grep -q 'Warning: standard input names no records' "$work/log" ||
+		fail "--recheck of an empty report: no warning"
 }
 
 # check version: the full check and the depth-only mode.

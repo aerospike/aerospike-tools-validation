@@ -220,9 +220,10 @@ on every node. Leave it out to put the load of 2.x on each node. With `-l`,
 `--parallel` still sets the nodes scanned at once, 10 by default.
 `--records-per-second` is divided among the scans that run at once, so no
 server returns more than it, as in 2.x. The client runs each scan's node
-commands on a pool of 32 threads per `--parallel` scan, so up to 32 nodes
-serve all `--parallel` scans; on a larger cluster asvalidation runs fewer at
-once and says so.
+commands on a pool of 32 threads per `--parallel` scan, up to 256, and each
+scan takes a thread per node, so at most 256 divided by the number of nodes
+run at once: every scan up to 8 on 32 nodes. Past that, asvalidation runs
+fewer at once and says so.
 
 ## Config files
 
@@ -235,8 +236,8 @@ lists the keys. Two aren't named like their option: `bin_list`, for
 A file named with `--config-file` or `[include]`'s `file` that can't be read
 also stops the run; 2.4 went on without it. So a file that the shared
 `/etc/aerospike/astools.conf` includes must be readable by everyone who runs
-asvalidation: otherwise their runs stop. A link to a file in an `[include]`
-directory is now followed; 2.4 passed over it.
+asvalidation: otherwise their runs stop. A link to a file or a directory in an
+`[include]` directory is now followed; 2.4 passed over it.
 
 A file in an `[include]` directory with an error now stops the run too, as in
 aql 9.4.0; 2.4 skipped it, and kept the keys it read before the error. Files
