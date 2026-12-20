@@ -183,9 +183,14 @@ test_lines(void)
 	check_bad("unknown key type", line_of(buf, sizeof(buf), "",
 			",\"user_key\":{\"type\":\"double\",\"value\":1}", D1),
 			"bad user_key");
-	check_bad("integer key past 64 bits", line_of(buf, sizeof(buf), "",
+	// An integer key that can't be read, past 64 bits or printed as a double
+	// by jq before 1.7, is dropped: the digest picks the record.
+	check_ok("integer key past 64 bits", line_of(buf, sizeof(buf), "",
 			",\"user_key\":{\"type\":\"integer\","
-			"\"value\":9223372036854775808}", D1), "bad user_key");
+			"\"value\":9223372036854775808}", D1), "", RECHECK_KEY_NONE);
+	check_ok("integer key as a double", line_of(buf, sizeof(buf), "",
+			",\"user_key\":{\"type\":\"integer\","
+			"\"value\":9.223372036854776e18}", D1), "", RECHECK_KEY_NONE);
 
 	// A string key too long for the short buffer gets its own.
 	char long_key[300 + 1];
@@ -297,15 +302,48 @@ test_key(void)
 	char why[RECHECK_WHY_SZ];
 	as_key key;
 
+	// The key the digest was made from is kept.
+	as_key real;
+	char hex[2 * AS_DIGEST_VALUE_SIZE + 1];
+
+	as_key_init_int64(&real, "test", "users", 42);
+
+	const uint8_t *d = as_key_digest(&real)->value;
+
+	for (int i = 0; i < AS_DIGEST_VALUE_SIZE; i++) {
+		snprintf(hex + 2 * i, 3, "%02x", d[i]);
+	}
+
 	line_of(buf, sizeof(buf), ",\"set\":\"users\"",
-			",\"user_key\":{\"type\":\"integer\",\"value\":42}", D1);
+			",\"user_key\":{\"type\":\"integer\",\"value\":42}", hex);
 	recheck_parse_line(buf, strlen(buf), "test", &r, why, sizeof(why));
 	recheck_key(&r, "test", &key);
 	expect(strcmp(key.ns, "test") == 0 && strcmp(key.set, "users") == 0 &&
-			key.digest.init && key.digest.value[0] == 0x8d && key.valuep != NULL &&
+			key.digest.init && memcmp(key.digest.value, d,
+			AS_DIGEST_VALUE_SIZE) == 0 && key.valuep != NULL &&
 			as_integer_get(&key.value.integer) == 42, "key", "integer key");
 	as_key_destroy(&key);
 	free(r.key_buf);
+
+	// Another key, as on an edited line, is dropped: a fix's write would send
+	// it with send_key, and the report would repeat it. The digest is kept.
+	line_of(buf, sizeof(buf), ",\"set\":\"users\"",
+			",\"user_key\":{\"type\":\"integer\",\"value\":43}", hex);
+	recheck_parse_line(buf, strlen(buf), "test", &r, why, sizeof(why));
+	recheck_key(&r, "test", &key);
+	expect(key.valuep == NULL && memcmp(key.digest.value, d,
+			AS_DIGEST_VALUE_SIZE) == 0, "key", "another integer key kept");
+	as_key_destroy(&key);
+	free(r.key_buf);
+
+	line_of(buf, sizeof(buf), "",
+			",\"user_key\":{\"type\":\"string\",\"value\":\"injected\"}", D1);
+	recheck_parse_line(buf, strlen(buf), "test", &r, why, sizeof(why));
+	recheck_key(&r, "test", &key);
+	expect(key.valuep == NULL, "key", "another string key kept");
+	as_key_destroy(&key);
+	free(r.key_buf);
+	as_key_destroy(&real);
 }
 
 // recheck_load() of 'text', with standard error kept in 'log'.
@@ -502,6 +540,18 @@ test_round_trip(void)
 					"digest");
 			expect(r.has_gen && r.gen == 7, name, "generation");
 			expect(r.key_type == types[ki], name, "user key type");
+
+			// The key's own digest, so recheck_key() keeps it. The key
+			// copies the value and owns nothing, so it isn't destroyed: that
+			// would release the value it shares with keys[].
+			if (keys[ki] != NULL) {
+				as_key real;
+
+				as_key_init_value(&real, "test", sets[si].set,
+						(as_key_value *)keys[ki]);
+				memcpy(r.digest, as_key_digest(&real)->value,
+						AS_DIGEST_VALUE_SIZE);
+			}
 
 			as_key key;
 

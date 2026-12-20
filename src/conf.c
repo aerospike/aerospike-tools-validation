@@ -592,7 +592,8 @@ dir_skip(void *c, const char *path, const char *reason)
 // fetched without the agent settings it may hold, and --fail-on-skipped can stop
 // the run. A file reached twice in the walk
 // is loaded once: a Kubernetes ConfigMap or Secret volume holds each file in a
-// dated directory and as a link to it.
+// dated directory and as a link to it. A link to a directory is followed too,
+// as in aql, and each directory is read once, so a loop of links ends.
 static bool
 config_from_dir(void *c, const char *instance, char *dirname, int level,
 		as_vector *loaded_ids)
@@ -604,6 +605,20 @@ config_from_dir(void *c, const char *instance, char *dirname, int level,
 		say("Failed to open directory %s: %s\n", dirname,
 				strerror(errno));
 		return false;
+	}
+
+	struct stat dir_st;
+
+	if (fstat(dirfd(dp), &dir_st) != 0) {
+		say("Failed to read directory %s: %s\n", dirname, strerror(errno));
+		closedir(dp);
+		return false;
+	}
+
+	// Read already in this walk, through another link to it.
+	if (loaded_before(loaded_ids, &dir_st)) {
+		closedir(dp);
+		return true;
 	}
 
 	dir_entry *entries = NULL;
@@ -670,9 +685,9 @@ config_from_dir(void *c, const char *instance, char *dirname, int level,
 			continue;
 		}
 
-		// As in asadm, a link to a file is followed, but not a link to a
-		// directory, so a loop of links isn't walked. A Kubernetes ConfigMap
-		// mounts its files as links.
+		// A link is followed, to a file or to a directory, as in aql. A
+		// Kubernetes ConfigMap mounts its files as links, and its "..data" as
+		// a link to a dated directory.
 		bool link = S_ISLNK(st.st_mode);
 
 		if (link && stat(path, &st) != 0) {
@@ -681,9 +696,8 @@ config_from_dir(void *c, const char *instance, char *dirname, int level,
 		}
 
 		if (S_ISDIR(st.st_mode)) {
-			if (! link &&
-					! config_from_dir(c, instance, (char *)path, level,
-							loaded_ids)) {
+			if (! config_from_dir(c, instance, (char *)path, level,
+					loaded_ids)) {
 				if (stop_run) {
 					dir_entries_free(entries, count);
 					return false;

@@ -235,8 +235,8 @@ lists the keys. Two aren't named like their option: `bin_list`, for
 A file named with `--config-file` or `[include]`'s `file` that can't be read
 also stops the run; 2.4 went on without it. So a file that the shared
 `/etc/aerospike/astools.conf` includes must be readable by everyone who runs
-asvalidation: otherwise their runs stop. A link to a file in an `[include]`
-directory is now followed; 2.4 passed over it.
+asvalidation: otherwise their runs stop. A link to a file or a directory in an
+`[include]` directory is now followed; 2.4 passed over it.
 
 A file in an `[include]` directory with an error now stops the run too, as in
 aql 9.4.0; 2.4 skipped it, and kept the keys it read before the error. Files

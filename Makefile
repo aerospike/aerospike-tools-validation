@@ -96,8 +96,9 @@ endif
 INCLUDES := -I$(DIR_INC)
 INCLUDES += -I$(DIR_TOML)
 INCLUDES += -I$(DIR_SA)/include
-INCLUDES += -I$(CLIENTREPO)/src/include
-INCLUDES += -I$(CLIENTREPO)/modules/common/src/include
+# The client's headers aren't held to this code's warnings.
+INCLUDES += -isystem $(CLIENTREPO)/src/include
+INCLUDES += -isystem $(CLIENTREPO)/modules/common/src/include
 INCLUDES += -I/usr/local/opt/openssl/include
 
 LIBRARIES := $(CLIENTREPO)/target/$(PLATFORM)/lib/libaerospike.a
@@ -223,6 +224,7 @@ $(DIR_OBJ)/%.o: $(DIR_SRC)/%.c | $(DIR_OBJ)
 
 # The submodules' code isn't held to this code's warnings.
 MODULE_CFLAGS = $(filter-out -Wextra -Wconversion -Wsign-conversion -Wmissing-declarations, $(CFLAGS)) \
+		-Wno-format-truncation $(if $(filter Linux,$(OS)),-Wno-stringop-truncation) \
 		-DHAVE_CONFIG_H -I$(DIR_SRC)/jansson -I$(DIR_JANSSON)/android \
 		-I$(DIR_JANSSON)/src -I$(DIR_SA)/include -I/usr/local/opt/openssl/include
 

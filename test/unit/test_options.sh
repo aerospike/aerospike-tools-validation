@@ -730,15 +730,19 @@ if [ "$(id -u)" != 0 ]; then
 	rm -f "$work/include/a.conf"
 fi
 
-# A link to a file is followed, as a Kubernetes ConfigMap mounts its files, but
-# not a link to a directory.
+# A link is followed, to a file, as a Kubernetes ConfigMap mounts its files, or
+# to a directory, as aql does. The directory sorts after a.conf, so its port
+# wins. A loop of links is read once, and counts as no skip.
 mkdir -p "$work/linked/sub"
 printf '[secret-agent]\nsa-port = 2\n' >"$work/linked/a.conf"
-printf '[secret-agent]\nsa-port = 0\n' >"$work/linked/sub/bad.conf"
+printf '[secret-agent]\nsa-port = 3\n' >"$work/linked/sub/b.conf"
 ln -s "$work/linked/a.conf" "$work/include/a.conf"
 ln -s "$work/linked/sub" "$work/include/sub"
-expect 1 "$agent 127.0.0.1 port 2$" "${sa[@]}"
-rm -r "$work/include/a.conf" "$work/include/sub" "$work/linked"
+ln -s .. "$work/linked/sub/up"
+ln -s . "$work/include/loop"
+expect 1 "$agent 127.0.0.1 port 3$" "${sa[@]}" --fail-on-skipped
+rm -r "$work/include/a.conf" "$work/include/sub" "$work/include/loop" \
+	"$work/linked"
 
 # A Kubernetes ConfigMap or Secret volume holds each file in a dated directory
 # and as a link to it: the file is loaded once. Its include directory holds a
@@ -817,6 +821,31 @@ if grep -q 'null' "$work/stderr"; then
 	failures=$((failures + 1))
 fi
 
+# A name or a list too long for a log line is cut in the error, which names
+# the limit; the run doesn't stop at the log line.
+huge=$(printf '%*s' 20000 '' | tr ' ' s)
+expect 1 "Set name s\{200\}\.\.\. is longer than 63 characters" "${cli[@]}" -s "$huge"
+not_started
+expect 1 "Invalid rack ID x\{200\}\.\.\. in prefer-racks x\{200\}\.\.\." "${cli[@]}" \
+	--prefer-racks "$(printf '%*s' 12000 '' | tr ' ' x)"
+not_started
+checks=$((checks + 1))
+
+if grep -q 'Buffer overflow' "$work/stderr"; then
+	echo "  FAIL: a long rack list overflowed the log line"
+	failures=$((failures + 1))
+fi
+
+# The password limits --usage gives.
+expect 1 'longer than 63 bytes' "${cli[@]}" -U u \
+	-P "b64:$(printf '%*s' 64 '' | tr ' ' p | base64 | tr -d '\n')"
+expect 1 'longer than 1024 bytes' "${cli[@]}" --tls-keyfile "$work/none.pem" \
+	--tls-keyfile-password "b64:$(printf '%*s' 1025 '' | tr ' ' p | base64 | tr -d '\n')"
+
+# An empty report reads no records, with a warning: a pipeline that failed
+# before it wrote anything gives one.
+expect 1 'Warning: standard input names no records' "${cli[@]}" --recheck -
+
 # --usage lists each option under the config file section that reads its key:
 # the Secret Agent's under [secret-agent], since [cluster] refuses them.
 "$bin" --usage >/dev/null 2>"$work/usage" </dev/null || true
@@ -847,6 +876,10 @@ done
 
 for pattern in 'sections are read: (cluster asvalidation secret-agent include)' \
 		'secret-agent_a in place of asvalidation and' \
+		'Exits with code 1 when the node it connects to has no' \
+		"be given as 'b64:'. At most 63 bytes." \
+		"be given as 'b64:'. At most 1024 bytes." \
+		"'file:<PATH>', its contents without the line" \
 		'or a directory in one that' "can't be opened"; do
 	checks=$((checks + 1))
 

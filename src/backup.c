@@ -1494,6 +1494,8 @@ usage(const char *name)
 	fprintf(stderr, "                      cluster's nodes publish IP addresses through access-address \n");
 	fprintf(stderr, "                      which are not accessible over WAN and alternate IP addresses \n");
 	fprintf(stderr, "                      accessible over WAN through alternate-access-address. Default: false.\n");
+	fprintf(stderr, "                      Exits with code 1 when the node it connects to has no\n");
+	fprintf(stderr, "                      alternate-access-address.\n");
 	fprintf(stderr, " -p PORT, --port=PORT Server default port. Default: 3000\n");
 	fprintf(stderr, " -U USER, --user=USER User name used to authenticate with cluster. Default: none\n");
 	fprintf(stderr, " -P, --password\n");
@@ -1503,11 +1505,12 @@ usage(const char *name)
                     "                      2) The same, base64-encoded: 'env-b64:<VAR>'\n"
                     "                      3) Base64-encoded value: 'b64:<BASE64>', which other users\n"
                     "                         can see and decode\n"
-                    "                      4) File: 'file:<PATH>'\n"
+                    "                      4) File: 'file:<PATH>', its contents without the line\n"
+                    "                         end at its end\n"
                     "                      5) Aerospike Secret Agent: 'secrets:[<RESOURCE>:]<KEY>'\n"
                     "                      6) String: 'PASSWORD', which other users can see\n"
                     "                      A password that starts with one of these prefixes must\n"
-                    "                      be given as 'b64:'.\n");
+                    "                      be given as 'b64:'. At most 63 bytes.\n");
 	fprintf(stderr, "                      User will be prompted on command line if -P specified and no\n");
 	fprintf(stderr, "                      password is given.\n");
 	fprintf(stderr, " -A, --auth\n");
@@ -1546,7 +1549,7 @@ usage(const char *name)
                     "                      5) Aerospike Secret Agent: 'secrets:[<RESOURCE>:]<KEY>'\n"
                     "                      6) String: 'PASSWORD', which other users can see\n"
                     "                      A password that starts with one of these prefixes must\n"
-                    "                      be given as 'b64:'.\n"
+                    "                      be given as 'b64:'. At most 1024 bytes.\n"
                     "                      Default: none\n"
                     "                      User will be prompted on command line if --tls-keyfile-password\n"
                     "                      specified and no password is given.\n");
@@ -2353,6 +2356,13 @@ main(int32_t argc, char **argv)
 		if (! loaded) {
 			goto cleanup1;
 		}
+
+		// A report from a run with no findings is empty, but so is the input
+		// of a pipeline that failed before it wrote anything.
+		if (conf.recheck_v.size == 0) {
+			inf("Warning: %s names no records, so none are read",
+					from_stdin ? "standard input" : conf.recheck_file);
+		}
 	}
 
 	// --parallel counts the nodes scanned at once with -l, and the partition
@@ -2434,10 +2444,18 @@ main(int32_t argc, char **argv)
 	// for --parallel scans on up to 32 nodes; larger clusters lower the
 	// scans run at once below. --recheck's batch reads use it too. -l scans
 	// each node from its own thread, without the pool, so it's left as it is.
+	// The client starts every thread at connect, so the pool is capped: past
+	// it, the scans wait for a thread.
 	if (conf.node_list == NULL &&
 			(uint32_t)conf.parallel * 32 > as_conf.thread_pool_size) {
 		as_conf.thread_pool_size = (uint32_t)conf.parallel * 32;
+
+		if (as_conf.thread_pool_size > THREAD_POOL_MAX) {
+			as_conf.thread_pool_size = THREAD_POOL_MAX;
+		}
 	}
+
+	uint32_t thread_pool_size = as_conf.thread_pool_size;
 
 	if (! as_config_add_hosts(&as_conf, conf.host, (uint16_t)conf.port)) {
 		err("Invalid conf.host(s) string %s", conf.host);
@@ -2530,6 +2548,14 @@ main(int32_t argc, char **argv)
 	if (aerospike_connect(&as, &ae) != AEROSPIKE_OK) {
 		err("Error while connecting to %s:%d - code %d: %s at %s:%d", conf.host, conf.port, ae.code,
 				ae.message, ae.file, ae.line);
+
+		// A pool the host can't start fails the connect.
+		if (strstr(ae.message, "thread pool") != NULL) {
+			err("The client's thread pool has %u threads, for --parallel %d; "
+					"a lower --parallel needs fewer", thread_pool_size,
+					conf.parallel);
+		}
+
 		goto cleanup4;
 	}
 

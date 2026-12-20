@@ -894,7 +894,10 @@ parse_rack_ids(const char *str, as_config *as_conf)
 		uint64_t id;
 
 		if (! better_atoi(id_str, &id) || id > INT32_MAX) {
-			err("Invalid rack ID %s in prefer-racks %s", id_str, str);
+			// The log line holds 10000 bytes: name a bounded part.
+			err("Invalid rack ID %.200s%s in prefer-racks %.200s%s", id_str,
+					strlen(id_str) > 200 ? "..." : "", str,
+					strlen(str) > 200 ? "..." : "");
 			ok = false;
 			break;
 		}
@@ -936,14 +939,16 @@ parse_set_list(const char *str, as_vector *sets)
 		size_t len = strlen(name);
 
 		if (len == 0) {
-			err("Empty set name in set list '%s'", str);
+			err("Empty set name in set list '%.200s%s'", str,
+					strlen(str) > 200 ? "..." : "");
 			ok = false;
 			break;
 		}
 
 		if (len >= AS_SET_MAX_SIZE) {
-			err("Set name %s is longer than %d characters", name,
-					AS_SET_MAX_SIZE - 1);
+			// The log line holds 10000 bytes: name a bounded part.
+			err("Set name %.200s%s is longer than %d characters", name,
+					strlen(name) > 200 ? "..." : "", AS_SET_MAX_SIZE - 1);
 			ok = false;
 			break;
 		}

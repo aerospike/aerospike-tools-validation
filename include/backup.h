@@ -38,6 +38,7 @@
                                                     ///  at once by default. Each reads from every
                                                     ///  node at once.
 #define MAX_PARALLEL 100                            ///< Allow up to this many scans at once.
+#define THREAD_POOL_MAX 256                         ///< The most client threads a partition scan asks for.
 
 
 #define DEFAULT_CDT_MAX_DEPTH 64                    ///< Server 8.2 rejects lists/maps nested

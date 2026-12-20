@@ -260,6 +260,9 @@ Other users of the host can see what's on the command line, so there, use
 `env:`, `env-b64:`, `file:` or `secrets:`. A password that itself starts with one
 of these prefixes must be given as `b64:`, or typed at the prompt.
 
+`--password` takes at most 63 bytes, and `--tls-keyfile-password` at most 1024.
+A longer one stops the run with exit code 1.
+
 What's found is used as it is: a secret whose value is `env:VAR` is that text. If
 a password can't be found, `asvalidation` exits with code 1 and names where it
 looked, never the password.
@@ -316,8 +319,9 @@ skipped. That includes a file in a directory the user can't search, as with
 
 Files in an `[include]` `directory`, and in the directories in it, are read in
 the order of their paths, sorted byte by byte as asadm and aql read them: where
-two set the same key, the one whose path sorts last wins. A link to a file is
-followed, but not a link to a directory. A file there with an error stops the
+two set the same key, the one whose path sorts last wins. A link is followed,
+to a file or to a directory, as in aql, and each file and directory is read
+once, so a loop of links ends. A file there with an error stops the
 run, as aql 9.4.0 does. A file there that can't be read, a FIFO, socket or
 device, and a directory in it that can't be opened are skipped; a link to
 `/dev/null` is passed over. Files an editor or a package manager leaves there
@@ -550,7 +554,14 @@ means every fix held. To pick which records to recheck, filter the report with
 * A report of more than 17,895,697 lines stops the run with exit code 1. Split
   it, for example with `split -l 10000000`, and recheck each part.
 * The report repeats each record's set and user key from the line it was named
-  on, since a batch read doesn't return the user key.
+  on, since a batch read doesn't return the user key. A user key that isn't the
+  one the record's digest was made from, as on an edited line, is dropped, and
+  so is an integer key that can't be read: `jq` before 1.7 prints an integer
+  key past 2^53 as a double, such as `9.223372036854776e18`. The digest picks
+  the record either way. Use `jq` 1.7 or later to keep integer keys exact.
+* A report with no lines, such as the input of a pipeline that failed before it
+  wrote anything, reads no records: the run logs a warning and exits with
+  code 0.
 * The summary adds `records_requested`, the report's records, each digest
   once; `records_not_found`, those deleted or expired since; and
   `records_changed`, those read at a generation other than the report's, such
