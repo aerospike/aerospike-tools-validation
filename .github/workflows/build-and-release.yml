@@ -645,7 +645,7 @@ jobs:
           path: ./deploy-artifacts
 
       - name: Set up Docker Buildx
-        uses: step-security/setup-buildx-action@f931205d68723ad9589fd2a7e2ece238bf9de341 # v4.0.0
+        uses: step-security/setup-buildx-action@e50058a0fcd8d1a7d626c905502d010a468bf238 # v4.4.1
 
       - name: Install Snyk CLI
         run: npm install -g snyk@1.1304.3
