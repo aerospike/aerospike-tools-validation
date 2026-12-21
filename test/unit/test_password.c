@@ -28,6 +28,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -689,6 +691,127 @@ test_wipe_client(void)
 			"wipe client", "the password is left without the others");
 }
 
+// password_set_config() for user "u" with password SECRET and a TLS key file,
+// run in a child with no terminal and an empty standard input, so a prompt gets
+// an empty answer, and with an alarm, so a read that never ends fails.
+//
+// Wants 'ok' back, 'log' in standard error, and the user's password in the
+// config if it's ok, and nowhere in it if not.
+static void
+check_set_config(const char *name, const char *key_path, const char *key_pw,
+		bool ok, const char *log)
+{
+	char path[64];
+
+	snprintf(path, sizeof(path), "%s/log", g_dir);
+
+	int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+
+	fflush(stdout);
+	fflush(stderr);
+
+	pid_t pid = fork();
+
+	if (pid == 0) {
+		int null = open("/dev/null", O_RDONLY);
+
+		setsid();
+		alarm(20);
+		dup2(null, STDIN_FILENO);
+		dup2(fd, STDERR_FILENO);
+
+		static as_config config;
+		as_config_tls tls = { .keyfile = (char *)key_path,
+				.keyfile_pw = strdup(key_pw) };
+		sa_config sa;
+
+		as_config_init(&config);
+		sa_config_init(&sa);
+
+		bool set = password_set_config(&config, "u", SECRET, &tls, &sa);
+		char zeros[AS_PASSWORD_SIZE] = { 0 };
+		bool left = strcmp(config.password, SECRET) == 0;
+		bool wiped = memcmp(config.password, zeros, sizeof(zeros)) == 0;
+
+		fflush(stderr);
+		_exit(set != ok ? 1 : ok && ! left ? 2 : ! ok && ! wiped ? 3 :
+				ok && tls.keyfile_pw != NULL ? 4 : 0);
+	}
+
+	int status = 0;
+
+	waitpid(pid, &status, 0);
+
+	ssize_t n = pread(fd, g_log, sizeof(g_log) - 1, 0);
+
+	g_log[n < 0 ? 0 : n] = 0;
+	close(fd);
+
+	expect(WIFEXITED(status), name, "it never ended, or crashed");
+
+	int rc = WIFEXITED(status) ? WEXITSTATUS(status) : 0;
+
+	expect(rc != 1, name, ok ? "refused" : "accepted");
+	expect(rc != 2, name, "the user's password isn't in the config");
+	expect(rc != 3, name, "the user's password is left in the config");
+	expect(rc != 4, name, "the TLS key password isn't NULL");
+	expect(strstr(g_log, log) != NULL, name, log);
+}
+
+static void
+test_set_config(void)
+{
+	char plain[64], enc[64], fifo[64], none[64], want[160];
+
+	snprintf(plain, sizeof(plain), "%s/plain.pem", g_dir);
+	snprintf(enc, sizeof(enc), "%s/enc.pem", g_dir);
+	snprintf(fifo, sizeof(fifo), "%s/fifo.pem", g_dir);
+	snprintf(none, sizeof(none), "%s/none.pem", g_dir);
+
+	FILE *f = fopen(plain, "w");
+
+	fputs("-----BEGIN PRIVATE KEY-----\nAAAA\n", f);
+	fclose(f);
+	f = fopen(enc, "w");
+	fputs("-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n", f);
+	fclose(f);
+	mkfifo(fifo, 0600);
+
+	// The control: the user's password does get into the config.
+	check_set_config("plain key, no password", plain, DEFAULTPASSWORD, true, "");
+
+	// Each way the TLS key password can fail, after that.
+	unsetenv("ASVAL_NO_SUCH");
+	check_set_config("TLS key password not found", plain, "env:ASVAL_NO_SUCH",
+			false, "missing TLS key password environment variable");
+	check_set_config("encrypted key, no password", enc, DEFAULTPASSWORD, false,
+			"No TLS key password was typed");
+	snprintf(want, sizeof(want), "Can't open the TLS key file %s: No such file",
+			none);
+	check_set_config("missing key, no password", none, DEFAULTPASSWORD, false,
+			want);
+
+	// Neither an endless device nor a FIFO with no writer is read.
+	check_set_config("/dev/zero key, no password", "/dev/zero", DEFAULTPASSWORD,
+			false, "the TLS key file /dev/zero isn't a regular file");
+	check_set_config("FIFO key, no password", fifo, DEFAULTPASSWORD, false,
+			"isn't a regular file");
+	check_set_config("directory key, no password", g_dir, DEFAULTPASSWORD, false,
+			"isn't a regular file");
+
+	if (geteuid() != 0) {
+		chmod(plain, 0);
+		snprintf(want, sizeof(want), "Can't open the TLS key file %s: "
+				"Permission denied", plain);
+		check_set_config("unreadable key, no password", plain, DEFAULTPASSWORD,
+				false, want);
+	}
+
+	unlink(plain);
+	unlink(enc);
+	unlink(fifo);
+}
+
 
 //==========================================================
 // Main.
@@ -708,6 +831,7 @@ main(void)
 	test_agent();
 	test_settings();
 	test_wipe_client();
+	test_set_config();
 
 	char path[64];
 

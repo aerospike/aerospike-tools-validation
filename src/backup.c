@@ -1688,29 +1688,6 @@ usage(const char *name)
 	fprintf(stderr, ".rpmsave, .rpmnew, .rpmorig, .dpkg-old, .dpkg-new or .dpkg-dist.\n");
 }
 
-// Whether the PEM key file is encrypted: "ENCRYPTED PRIVATE KEY", or an
-// "ENCRYPTED" Proc-Type header. One that can't be read counts as encrypted, so
-// an empty password is refused, as for a key that needs one.
-static bool
-key_encrypted(const char *path)
-{
-	FILE *fp = fopen(path, "r");
-
-	if (fp == NULL) {
-		return true;
-	}
-
-	char line[256];
-	bool encrypted = false;
-
-	while (! encrypted && fgets(line, sizeof(line), fp) != NULL) {
-		encrypted = strstr(line, "ENCRYPTED") != NULL;
-	}
-
-	fclose(fp);
-	return encrypted;
-}
-
 ///
 /// It all starts here.
 ///
@@ -2504,65 +2481,9 @@ main(int32_t argc, char **argv)
 		goto cleanup2;
 	}
 
-	if (conf.user) {
-		bool ask = strcmp(conf.password, DEFAULTPASSWORD) == 0;
-		char *password = ask ? password_ask("Enter Password: ", "password") :
-				password_find(conf.password, "password", AS_PASSWORD_SIZE - 1,
-						false, &conf.sa);
-
-		if (password == NULL) {
-			goto cleanup2;
-		}
-
-		// With no terminal, getpass() can read standard input, and return
-		// nothing at its end.
-		if (ask && password[0] == '\0') {
-			err("No password was typed, or there is no terminal to type it on");
-			password_free(password);
-			goto cleanup2;
-		}
-
-		bool set = as_config_set_user(&as_conf, conf.user, password);
-
-		password_free(password);
-
-		if (! set) {
-			err("Invalid password for user name `%s`", conf.user);
-			goto cleanup2;
-		}
-	}
-
-	if (conf.tls.keyfile && conf.tls.keyfile_pw) {
-		bool ask = strcmp(conf.tls.keyfile_pw, DEFAULTPASSWORD) == 0;
-		char *password = ask ?
-				password_ask("Enter TLS-Keyfile Password: ", "TLS key password") :
-				password_find(conf.tls.keyfile_pw, "TLS key password",
-						TLS_KEY_PASSWORD_MAX, true, &conf.sa);
-
-		if (password == NULL) {
-			// The user's password is in as_conf by now.
-			password_wipe(as_conf.password, sizeof(as_conf.password));
-			goto cleanup2;
-		}
-
-		// An empty answer is no terminal, or standard input already read to
-		// its end, as with --recheck -. A key that isn't encrypted needs no
-		// password, as in 2.4: the key is loaded without one.
-		if (ask && password[0] == '\0') {
-			password_free(password);
-			password = NULL;
-
-			if (key_encrypted(conf.tls.keyfile)) {
-				err("No TLS key password was typed, or there is no terminal to "
-						"type it on");
-				password_wipe(as_conf.password, sizeof(as_conf.password));
-				goto cleanup2;
-			}
-		}
-
-		// The value it replaces can be the password itself.
-		password_free(conf.tls.keyfile_pw);
-		conf.tls.keyfile_pw = password;
+	if (! password_set_config(&as_conf, conf.user, conf.password, &conf.tls,
+			&conf.sa)) {
+		goto cleanup2;
 	}
 
 	memcpy(&as_conf.tls, &conf.tls, sizeof(as_config_tls));

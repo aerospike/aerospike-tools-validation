@@ -655,6 +655,7 @@ typed_tls() {
 }
 typed_tls "$work/enc.pem" 'No TLS key password was typed'
 typed_tls "$work/plain.pem" 'Error while connecting'
+typed_tls "$work/none.pem" "Can't open the TLS key file $work/none.pem: No such file"
 
 # With no terminal at all, as when --recheck - has read standard input.
 # getpass() opens /dev/tty first, so the run has no controlling terminal:
@@ -682,6 +683,7 @@ no_tty_tls() {
 }
 no_tty_tls "$work/enc.pem" 'No TLS key password was typed'
 no_tty_tls "$work/plain.pem" 'Error while connecting'
+no_tty_tls "$work/none.pem" "Can't open the TLS key file $work/none.pem: No such file"
 expect 1 "missing TLS key password environment variable ASVAL_NO_SUCH" \
 	"${cli[@]}" --tls-enable --tls-keyfile "$work/pw" \
 	--tls-keyfile-password=env:ASVAL_NO_SUCH

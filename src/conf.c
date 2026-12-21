@@ -57,8 +57,6 @@
 //=========================================================
 // Globals.
 //
-char *DEFAULTPASSWORD = "SomeDefaultRandomPassword";
-
 // A file in an include directory had an error, which stops the run, as a named
 // file's does. Only a file there that can't be read, or isn't a regular file,
 // and a directory in it that can't be opened, are skipped.
