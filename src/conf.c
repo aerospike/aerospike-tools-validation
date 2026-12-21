@@ -483,12 +483,18 @@ typedef struct file_id_s {
 static as_vector g_walked;
 static bool g_walk_init = false;
 
+// How many of them are files, and how many directories.
+static uint32_t g_walked_files = 0;
+static uint32_t g_walked_dirs = 0;
+
 static void
 walk_done(void)
 {
 	if (g_walk_init) {
 		as_vector_destroy(&g_walked);
 		g_walk_init = false;
+		g_walked_files = 0;
+		g_walked_dirs = 0;
 	}
 }
 
@@ -551,22 +557,22 @@ config_leftover(const char *name)
 	return false;
 }
 
-// The most files and directories an [include] directory's walk reads, and the
-// most entries one directory there may hold, as in aql. A link to "/" would
-// walk the whole file system.
+// The most files the include directories' walks read in a run, the most
+// directories, and the most entries one directory there may hold. A link to "/"
+// would walk the whole file system.
 #define CONF_FILES_MAX 1000
 
-// Past CONF_FILES_MAX files and directories in the walk: the error is logged,
-// and the walk stops.
+// Counts one more file or directory in the walk. Past CONF_FILES_MAX of them,
+// logs the error and stops the walk.
 static bool
-too_many(const as_vector *loaded_ids)
+too_many(uint32_t *count, const char *what)
 {
-	if (loaded_ids->size <= CONF_FILES_MAX) {
+	if (++*count <= CONF_FILES_MAX) {
 		return false;
 	}
 
-	say("Error: more than %d config files and directories, through an "
-			"include directory\n", CONF_FILES_MAX);
+	say("Error: more than %d config %s, through an include directory\n",
+			CONF_FILES_MAX, what);
 	stop_run = true;
 	return true;
 }
@@ -669,7 +675,7 @@ config_from_dir(void *c, const char *instance, char *dirname, int level,
 		return true;
 	}
 
-	if (too_many(loaded_ids)) {
+	if (too_many(&g_walked_dirs, "directories")) {
 		closedir(dp);
 		return false;
 	}
@@ -772,7 +778,7 @@ config_from_dir(void *c, const char *instance, char *dirname, int level,
 		}
 		else if (S_ISREG(st.st_mode)) {
 			if (! loaded_before(loaded_ids, &st) &&
-					(too_many(loaded_ids) ||
+					(too_many(&g_walked_files, "files") ||
 					! load_file(c, instance, path, level, CONF_IN_DIR))) {
 				stop_run = true;
 				dir_entries_free(entries, count);

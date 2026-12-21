@@ -322,11 +322,11 @@ the order of their paths, sorted byte by byte as asadm and aql read them: where
 two set the same key, the one whose path sorts last wins. A link is followed,
 to a file or to a directory, as in aql, and each file and directory is read
 once, so a loop of links ends. A link to a directory sorts as the directory
-does. As in aql, a walk reads at most 1,000 files and directories, and a
-directory there may hold at most 1,000 entries: past either, the run stops. A file there with an error stops the
-run, as aql 9.4.0 does. A file there that can't be read, a FIFO, socket or
-device, and a directory in it that can't be opened are skipped; a link to
-`/dev/null` is passed over. Files an editor or a package manager leaves there
+does. A run reads at most 1,000 files and 1,000 directories this way, and a
+directory there may hold at most 1,000 entries: past any of these, it stops. A
+file there with an error stops the run, as aql 9.4.0 does. A file there that
+can't be read, a FIFO, socket or device, and a directory in it that can't be
+opened are skipped; a link to `/dev/null` is passed over. Files an editor or a package manager leaves there
 aren't read: vim's swap files (`.NAME.swp`), emacs' `.#NAME` and `#NAME#`, and
 names that end with `~`, `.rpmsave`, `.rpmnew`, `.rpmorig`, `.dpkg-old`,
 `.dpkg-new` or `.dpkg-dist`.
