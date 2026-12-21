@@ -81,8 +81,11 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # The C client asvalidation links. Keep in step with .build.yml.
-  C_CLIENT_VERSION: "7.6.2"
+  # The C client asvalidation links. Keep in step with the other workflows and
+  # the README's build steps.
+  C_CLIENT_VERSION: "8.0.0"
+  # The commit of that tag. It is what's built, since a tag can move.
+  C_CLIENT_SHA: "dd87f5dc0c0708befc00b0417055243c4f41ddf2"
 
 jobs:
   validate-inputs:
@@ -253,16 +256,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          submodules: true
           fetch-depth: 0
           fetch-tags: true
 
       # After the main checkout, which cleans the workspace. client/ is in
-      # .gitignore, the same place .build.yml puts it.
+      # .gitignore.
       - name: Checkout C client
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: aerospike/aerospike-client-c
-          ref: ${{ env.C_CLIENT_VERSION }}
+          ref: ${{ env.C_CLIENT_SHA }}
           submodules: recursive
           path: client
 
@@ -330,125 +334,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  build-mac-artifacts:
-    needs: get-version
-    strategy:
-      fail-fast: false
-      matrix:
-        # One publisher per arch (the oldest runner): every leg of an arch
-        # builds the same file name, so a second uploader would collide. The
-        # unmarked legs still build and test, which is the point of the matrix.
-        include:
-          - { os: macos-15-intel, publish: true }
-          - { os: macos-26-intel }
-          - { os: macos-15, publish: true }
-          - { os: macos-26 }
-    runs-on: ${{ matrix.os }}
-    env:
-      # Keep in step with MACOS_MIN_VERSION in pkg/Makefile. Job level, not
-      # step level: the C client is compiled by its own step and must carry
-      # the same floor.
-      MACOSX_DEPLOYMENT_TARGET: "14.0"
-    steps:
-      - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
-        with:
-          egress-policy: audit
-
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          fetch-tags: true
-
-      - name: Checkout C client
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: aerospike/aerospike-client-c
-          ref: ${{ env.C_CLIENT_VERSION }}
-          submodules: recursive
-          path: client
-
-      # libyaml.a and Homebrew's static OpenSSL are linked in, so the binary
-      # needs nothing from Homebrew at run time. CPATH is the OpenSSL include
-      # path for both compiles: neither Makefile knows the arm64 prefix.
-      - name: Install build dependencies (Homebrew)
-        run: |
-          set -euo pipefail
-          brew install libyaml openssl@3
-          echo "OPENSSL_PREFIX=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
-          echo "CPATH=$(brew --prefix openssl@3)/include" >> "$GITHUB_ENV"
-
-      - name: Build C client
-        run: make -C client -j"$(sysctl -n hw.ncpu)"
-
-      - name: Build mac asvalidation
-        env:
-          # BUILD_VERSION, matching the linux leg and the .pkg below, so one
-          # release cannot report two versions depending on the building OS.
-          VERSION: ${{ needs.get-version.outputs.BUILD_VERSION }}
-        run: |
-          set -euo pipefail
-          make CLIENTREPO="${GITHUB_WORKSPACE}/client" OPENSSL_STATIC_PATH="${OPENSSL_PREFIX}/lib" VERSION="${VERSION}"
-          otool -L bin/asvalidation
-
-      # Assert the embedded version rather than trusting it: a re-link that
-      # loses VERSION falls back to build/version and packages a binary that
-      # disagrees with the artifact it ships in.
-      - name: Sanity test asvalidation
-        env:
-          EXPECTED_VERSION: ${{ needs.get-version.outputs.BUILD_VERSION }}
-        run: |
-          set -euo pipefail
-          bin/asvalidation --usage >/dev/null
-          out=$(bin/asvalidation --version 2>&1)
-          printf '%s\n' "$out"
-          . .github/bin/test/version_lib.sh
-          expected=$(expected_version VERSION)
-          assert_version_output "$out" "$expected"
-
-      - name: Create .pkg
-        env:
-          VERSION: ${{ needs.get-version.outputs.BUILD_VERSION }}
-        run: |
-          set -euo pipefail
-          make -C pkg osx-pkg VERSION="${VERSION}"
-          # pkg/Makefile emits the shipping name directly (MAC_PKG there).
-          # Move whatever the build produced, asserting there is exactly one
-          # so a stale target/ never ships silently.
-          pkgs=$(find target/packages -maxdepth 1 -type f -name '*.pkg')
-          if [[ -n "${pkgs}" ]]; then
-            n=$(printf '%s\n' "${pkgs}" | wc -l | tr -d ' ')
-          else
-            n=0
-          fi
-          [[ "${n}" -eq 1 ]] || {
-            echo "ERROR: expected exactly 1 .pkg under target/packages, found ${n}" >&2
-            printf '%s\n' "${pkgs}" >&2
-            exit 1; }
-          mv "${pkgs}" .
-          echo "PKG_NAME=$(basename "${pkgs}")" >> "$GITHUB_ENV"
-          echo "==> built $(basename "${pkgs}")"
-          # Only the two publisher legs upload and they differ by arch, so the
-          # arch alone is unique. Assigned on its own line: a failing command
-          # substitution inside an argument does not trip `set -e`.
-          arch=$(uname -m)
-          [[ -n "${arch}" ]] || { echo "::error::uname -m returned nothing" >&2; exit 1; }
-          echo "PKG_PLATFORM=${arch}" >> "$GITHUB_ENV"
-
-      - name: Upload build artifacts
-        if: matrix.publish
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          # Consumers match on the "unsigned-artifacts-<VERSION>" prefix and
-          # merge-multiple, so this suffix only has to stay unique per leg.
-          name: unsigned-artifacts-${{ needs.get-version.outputs.VERSION }}-${{ env.PKG_PLATFORM }}
-          path: ${{ env.PKG_NAME }}
-          if-no-files-found: error
-          retention-days: 1
-
   organize-built-artifacts:
-    needs: [build-artifacts, build-mac-artifacts, get-version]
+    needs: [build-artifacts, get-version]
     runs-on: ubuntu-24.04
     steps:
       - name: Harden the runner (Audit all outbound calls)
@@ -471,43 +358,18 @@ jobs:
           overwrite: true
           retention-days: 1
 
-  notarize-mac-artifacts:
-    needs:
-      - get-version
-      - organize-built-artifacts
-    uses: aerospike/shared-workflows/.github/workflows/reusable_sign-mac-artifacts.yaml@v3.7.0
-    permissions:
-      contents: read
-      id-token: write
-    with:
-      gh-unsigned-artifacts: unsigned-artifacts-${{ needs.get-version.outputs.VERSION }}
-      # As observed in shared-workflows v3.7.0: matches_glob() is a bash `case`
-      # match, not a real globstar matcher, so "**/*.pkg" requires a literal "/"
-      # and never matches our flat artifact tree -- every pkg gets skipped and
-      # the job still exits 0. Do not "fix" this back to "**/*.pkg" unless the
-      # pinned signer above implements real globstar matching.
-      artifact-glob: "*.pkg"
-      signing-identity: "Developer ID Application: Aerospike, Inc. (22224RFU67)"
-      installer-identity: "Developer ID Installer: Aerospike, Inc. (22224RFU67)"
-      gh-workflows-ref: "v3.7.0"
-      gh-retention-days: 1
-      runs-on: macos-15
-    secrets:
-      apple-application-cert: ${{ secrets.APPLE_APPLICATION_CERT }}
-      apple-id: ${{ secrets.APPLE_ID }}
-      apple-installer-cert: ${{ secrets.APPLE_INSTALLER_CERT }}
-      apple-notarization-password: ${{ secrets.APPLE_NOTARIZATION_PASSWORD }}
-      apple-team-id: ${{ secrets.APPLE_TEAM_ID }}
-
   sign-artifacts:
     needs:
       - get-version
-      - notarize-mac-artifacts
-    uses: aerospike/shared-workflows/.github/workflows/reusable_sign-artifacts.yaml@v3.7.0
+      - organize-built-artifacts
+    # From v5.0.0 the workflow checks out its own commit, so it takes no
+    # gh-workflows-ref. It also passes the packages on unsigned, rather than
+    # failing, when the GPG key is missing: organize-signed-artifacts verifies
+    # every signature before anything is published.
+    uses: aerospike/shared-workflows/.github/workflows/reusable_sign-artifacts.yaml@2d5c25e61a55016516634c1c75e465d79ec699b4 # v5.2.0
     with:
       gh-artifact-name: signed-artifacts-${{ needs.get-version.outputs.VERSION }}
       gh-unsigned-artifacts: unsigned-artifacts-${{ needs.get-version.outputs.VERSION }}
-      gh-workflows-ref: "v3.7.0"
     secrets:
       gpg-private-key: ${{ secrets.GPG_SECRET_KEY }}
       gpg-public-key: ${{ secrets.GPG_PUBLIC_KEY }}
@@ -598,9 +460,11 @@ jobs:
       - name: Install bats
         env:
           BATS_VERSION: "1.11.0"
+          BATS_SHA256: "aeff09fdc8b0c88b3087c99de00cf549356d7a2f6a69e3fcec5e0e861d2f9063"
         run: |
           set -euo pipefail
           curl -fsSL --retry 3 "https://github.com/bats-core/bats-core/archive/refs/tags/v${BATS_VERSION}.tar.gz" -o /tmp/bats.tgz
+          echo "${BATS_SHA256}  /tmp/bats.tgz" | sha256sum -c -
           tar -xzf /tmp/bats.tgz -C /tmp
           "/tmp/bats-core-${BATS_VERSION}/install.sh" /usr/local
           bats --version
@@ -610,189 +474,9 @@ jobs:
           EXPECTED_VERSION: ${{ needs.get-version.outputs.BUILD_VERSION }}
         run: bats .github/bin/test/test_execute.bats
 
-  test-install-mac-and-execute:
-    name: Test install & execute (${{ matrix.os }})
-    needs: [get-version, sign-artifacts]
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15-intel, macos-26-intel, macos-15, macos-26]
-    runs-on: ${{ matrix.os }}
-    permissions:
-      contents: read
-    steps:
-      - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
-        with:
-          egress-policy: audit
-
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 1
-
-      - name: Download signed artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: signed-artifacts-${{ needs.get-version.outputs.VERSION }}
-          path: ./packages
-
-      - name: Verify .pkg is signed and notarized
-        env:
-          # Must match `installer-identity` on the notarize-mac-artifacts job.
-          # A reusable-workflow `with:` cannot read `env`, so this is the one
-          # place the literal is repeated -- keep the two in sync.
-          INSTALLER_IDENTITY: "Developer ID Installer: Aerospike, Inc. (22224RFU67)"
-        run: |
-          set -euo pipefail
-          # Resolve the pkg ONCE and export it, so the install step below
-          # cannot install a different file than the one verified here. One
-          # pkg per arch serves every macOS generation, so all four legs
-          # install the same two files.
-          arch=$(uname -m)
-          [[ -n "${arch}" ]] || { echo "ERROR: uname -m returned nothing" >&2; exit 1; }
-          pat="*-macos-${arch}.pkg"
-          # (mapfile would be the idiomatic reader, but the macOS runners ship
-          # bash 3.2, which has no mapfile builtin.)
-          matches=$(find ./packages -type f -name "${pat}")
-          if [[ -n "${matches}" ]]; then
-            n=$(printf '%s\n' "${matches}" | wc -l | tr -d ' ')
-          else
-            n=0
-          fi
-          [[ "${n}" -eq 1 ]] || {
-            echo "ERROR: expected exactly 1 .pkg matching ${pat}, found ${n}" >&2
-            printf '%s\n' "${matches}" >&2
-            exit 1; }
-          pkg="${matches}"
-          echo "VERIFIED_PKG=${pkg}" >> "$GITHUB_ENV"
-
-          # An unsigned pkg exits non-zero here; a pkg signed by the WRONG
-          # identity exits 0 and is caught by the assertion below.
-          sig=$(pkgutil --check-signature "${pkg}") || {
-            echo "ERROR: ${pkg} is not signed -- check the notarize-mac-artifacts job" >&2
-            printf '%s\n' "${sig}" >&2
-            exit 1; }
-          printf '%s\n' "${sig}"
-
-          # Assert the FULL configured identity, Team ID included, at the leaf
-          # ("1. ") position. -F so "(", ")" and "." are literal, not regex.
-          printf '%s\n' "${sig}" | grep -qF "1. ${INSTALLER_IDENTITY}" || {
-            echo "ERROR: ${pkg} leaf signer is not ${INSTALLER_IDENTITY}" >&2
-            printf '%s\n' "${sig}" >&2
-            exit 1; }
-
-          # spctl runs the assessment a customer's Mac actually applies.
-          spctl --assess --type install -vv "${pkg}" || {
-            echo "ERROR: ${pkg} is rejected by Gatekeeper -- check the notarize-mac-artifacts job" >&2
-            exit 1; }
-          # `stapler validate` returns the SAME exit 68 for "no ticket" and
-          # "the network timed out". Retry, then distinguish the two: an
-          # Apple-side network blip must not fail a release whose signature,
-          # identity and Gatekeeper assessment have all passed, while a
-          # genuinely missing ticket still must.
-          staple_ok=0
-          staple_out=""
-          for attempt in 1 2 3 4 5; do
-            if staple_out=$(xcrun stapler validate "${pkg}" 2>&1); then
-              printf '%s\n' "${staple_out}"
-              staple_ok=1
-              break
-            fi
-            echo "stapler validate attempt ${attempt}/5 failed, retrying in $((attempt * 5))s" >&2
-            sleep "$((attempt * 5))"
-          done
-          if [[ "${staple_ok}" -ne 1 ]]; then
-            printf '%s\n' "${staple_out}" >&2
-            if printf '%s\n' "${staple_out}" | grep -qE 'NSURLError|timed out|CloudKit|kCFErrorDomainCFNetwork'; then
-              echo "WARNING: stapler validate could not reach Apple after 5 attempts (network). Signature, identity and Gatekeeper assessment passed -- not failing the release on this." >&2
-            else
-              echo "ERROR: ${pkg} has no stapled notarization ticket -- check the notarize-mac-artifacts job" >&2
-              exit 1
-            fi
-          fi
-
-      - name: Install .pkg locally
-        run: |
-          set -euo pipefail
-          sudo installer -pkg "${VERIFIED_PKG}" -target /
-
-      - name: Verify installed files are root-owned and entrypoints execute
-        run: |
-          set -euo pipefail
-          for rel in asvalidation; do
-            [[ -e "/usr/local/aerospike/bin/${rel}" ]] || {
-              echo "ERROR: /usr/local/aerospike/bin/${rel} missing after install -- did the pkg install location change?" >&2
-              exit 1; }
-          done
-
-          scanned=$(find /usr/local/aerospike -type f | wc -l | tr -d ' ')
-          [[ "${scanned}" -ge 1 ]] || {
-            echo "ERROR: ownership scan examined 0 files under /usr/local/aerospike" >&2
-            exit 1; }
-          echo "==> scanning ${scanned} installed file(s)"
-
-          # The signer rebuilds the pkg Payload with the build runner's uid
-          # (see pkg/mac-scripts/postinstall). The pkg installs TWO roots
-          # (/usr/local/aerospike and the /usr/local/bin symlinks), so both
-          # are scanned; /usr/local/bin is filtered by -lname because Homebrew
-          # owns unrelated entries there.
-          bad=$(
-            { find /usr/local/aerospike \( ! -user root -o -perm -0002 -o -perm -0020 \) -print
-              find /usr/local/bin -maxdepth 1 -lname '*aerospike/bin/*' ! -user root -print
-            }
-          ) || {
-            echo "ERROR: ownership scan failed -- see stderr above" >&2
-            exit 1; }
-          if [[ -n "${bad}" ]]; then
-            echo "ERROR: $(printf '%s\n' "${bad}" | wc -l | tr -d ' ') installed path(s) not root-owned or group/world-writable" >&2
-            printf '%s\n' "${bad}" | head -20 | while IFS= read -r p; do ls -ldn "${p}" >&2; done
-            exit 1
-          fi
-          echo "==> installed files are root-owned and not group/world-writable"
-
-          # The shared signer applies hardened runtime with NO entitlements.
-          # asvalidation needs none: its only dynamic dependencies are Apple's
-          # libSystem and libz. A bundled third-party dylib would fail at exec,
-          # so catch it here with a message that names signing.
-          for rel in asvalidation; do
-            b="/usr/local/aerospike/bin/${rel}"
-            [[ -x "${b}" ]] || continue
-            "${b}" --version >/dev/null 2>&1 || {
-              echo "ERROR: ${b} installed but will not execute -- likely hardened runtime without entitlements (see notarize-mac-artifacts)" >&2
-              codesign -d --entitlements - "${b}" >&2 || true
-              exit 1; }
-          done
-          echo "==> all entrypoints execute under hardened runtime"
-
-          # Every embedded Mach-O must carry a signature. `-perm +111` is the
-          # BSD find spelling of any-exec-bit; GNU's `/mode` is an error here.
-          execs=$(find /usr/local/aerospike -type f -perm +111)
-          [[ -n "${execs}" ]] || {
-            echo "ERROR: found 0 executable files under /usr/local/aerospike -- the Mach-O signature scan would pass vacuously" >&2
-            exit 1; }
-          unsigned=$(while IFS= read -r b; do
-              file "${b}" | grep -q "Mach-O" || continue
-              codesign -dv "${b}" >/dev/null 2>&1 || echo "${b}"
-            done <<< "${execs}")
-          if [[ -n "${unsigned}" ]]; then
-            echo "ERROR: unsigned Mach-O binary(ies) in the installed tree -- check the notarize-mac-artifacts job" >&2
-            printf '%s\n' "${unsigned}" | head -20 >&2
-            exit 1
-          fi
-          echo "==> every embedded Mach-O is signed"
-
-      - name: Install bats
-        run: brew install bats-core
-
-      - name: Verify installation
-        env:
-          EXPECTED_VERSION: ${{ needs.get-version.outputs.BUILD_VERSION }}
-        run: bats .github/bin/test/test_execute.bats
-
   organize-signed-artifacts:
     name: Organize signed artifacts for deploy
-    needs: [get-version, test-install-linux-and-execute, test-install-mac-and-execute]
+    needs: [get-version, test-install-linux-and-execute]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -812,9 +496,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p deploy-artifacts
-          # The macOS .pkg is built, notarized and install-tested, but not
-          # released, so only the Linux packages and their signatures ship.
-          # aql's filter deploys its .pkg; don't sync this one from it.
+          # Only the Linux packages and their signatures ship. The macOS
+          # .pkg is for local development and isn't built here.
           find signed-artifacts/ -type f \( \
             -name '*.deb' -o -name '*.deb.*' -o -name '*.rpm' -o -name '*.rpm.*' \
           \) -exec cp -t deploy-artifacts/ {} +
@@ -822,6 +505,40 @@ jobs:
           echo "Deploy artifacts: ${count} file(s)"
           ls -la deploy-artifacts/
           [[ ${count} -gt 0 ]] || { echo "ERROR: no deploy artifacts found" >&2; exit 1; }
+
+      # sign-artifacts passes packages on unsigned when the GPG key is
+      # missing, so check here, before anything is attested or published:
+      # every .deb and .rpm needs a detached .asc that verifies with our key.
+      - name: Verify package signatures
+        env:
+          GPG_PUBLIC_KEY: ${{ secrets.GPG_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          GNUPGHOME=$(mktemp -d)
+          export GNUPGHOME
+          [[ -n ${GPG_PUBLIC_KEY} ]] || { echo "::error::GPG_PUBLIC_KEY is empty" >&2; exit 1; }
+          # setup-gpg accepts the key ASCII-armored or base64-encoded.
+          if grep -q 'BEGIN PGP PUBLIC KEY BLOCK' <<< "${GPG_PUBLIC_KEY}"; then
+            gpg --batch --quiet --import <<< "${GPG_PUBLIC_KEY}"
+          else
+            base64 -d <<< "${GPG_PUBLIC_KEY}" | gpg --batch --quiet --import
+          fi
+          shopt -s nullglob
+          n=0
+          bad=0
+          for f in deploy-artifacts/*.deb deploy-artifacts/*.rpm; do
+            n=$((n + 1))
+            if [[ ! -f "${f}.asc" ]]; then
+              echo "::error::$(basename "${f}") has no .asc signature"
+              bad=$((bad + 1))
+            elif ! gpg --batch --verify "${f}.asc" "${f}" 2>/dev/null; then
+              echo "::error::$(basename "${f}").asc doesn't verify with GPG_PUBLIC_KEY"
+              bad=$((bad + 1))
+            fi
+          done
+          [[ ${n} -gt 0 ]] || { echo "::error::no .deb or .rpm to verify" >&2; exit 1; }
+          [[ ${bad} -eq 0 ]] || { echo "::error::${bad} of ${n} package(s) not signed" >&2; exit 1; }
+          echo "Verified the signatures of ${n} package(s)"
 
       - name: Upload deploy artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -863,8 +580,7 @@ jobs:
           # being build outputs of their own, so they get no provenance.
           mkdir -p attest
           find deploy-artifacts/ -maxdepth 1 -type f \( \
-            -name '*.deb' -o -name '*.rpm' -o -name '*.tgz' -o \
-            -name '*.tar' -o -name '*.pkg' -o -name '*.exe' \
+            -name '*.deb' -o -name '*.rpm' \
           \) -exec cp -t attest/ {} +
           count=$(find attest/ -maxdepth 1 -type f | wc -l)
           echo "Attesting ${count} package(s)"
@@ -880,7 +596,7 @@ jobs:
     needs:
       - get-version
       - organize-signed-artifacts
-    uses: aerospike/shared-workflows/.github/workflows/reusable_deploy-artifacts.yaml@v3.7.0
+    uses: aerospike/shared-workflows/.github/workflows/reusable_deploy-artifacts.yaml@bd168dedaa4fc0b17a560541779d815540eded2d # v3.7.0
     with:
       jf-project: database
       jf-build-name: "aerospike-asvalidation"
@@ -1001,6 +717,10 @@ jobs:
           [[ "${rc}" -eq 3 ]] \
             || { echo "ERROR: passthrough of \"sh -c 'exit 3'\" exited ${rc}, expected 3" >&2; exit 1; }
 
+          uid=$(docker run --rm "${IMAGE}" id -u)
+          [[ "${uid}" == 65532 ]] \
+            || { echo "ERROR: the image runs as uid ${uid}, expected 65532" >&2; exit 1; }
+
           if [[ -n "${SNYK_TOKEN:-}" ]]; then
             snyk container test "${IMAGE}" \
               --platform=linux/${{ matrix.arch }} \
@@ -1009,9 +729,10 @@ jobs:
 
   # Image build/publish/attest is delegated to shared-workflows: it builds each
   # platform on a native runner, pushes by digest, stitches one manifest list,
-  # publishes the docker build-info and attests the index. v4.1.0 because
-  # gh-context-artifacts-json -- which puts the signed .deb inside the build
-  # context -- only exists from v4.1.0.
+  # publishes the docker build-info and attests the index. At least v4.1.0,
+  # for gh-context-artifacts-json, which puts the signed .deb inside the build
+  # context. Not v5.x yet: it pulls moby/buildkit from database-docker-virtual
+  # in JFrog, which this repo's OIDC grant can't read (manifest unknown).
   docker-build:
     name: Docker build & publish
     needs: [get-version, organize-signed-artifacts, docker-verify]
@@ -1020,7 +741,7 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-    uses: aerospike/shared-workflows/.github/workflows/reusable_docker-build-deploy.yaml@v4.1.0
+    uses: aerospike/shared-workflows/.github/workflows/reusable_docker-build-deploy.yaml@0d843cff870d70ac527048ab0d006c7c301fbb2f # v4.1.0
     with:
       # RELEASE, not BUILD_VERSION: rcN belongs in the package iteration,
       # never in an image tag.
@@ -1120,7 +841,7 @@ jobs:
       - upload-artifacts-to-jfrog
       - docker-build
       - docker-test
-    uses: aerospike/shared-workflows/.github/workflows/reusable_create-release-bundle.yaml@v3.7.0
+    uses: aerospike/shared-workflows/.github/workflows/reusable_create-release-bundle.yaml@bd168dedaa4fc0b17a560541779d815540eded2d # v3.7.0
     with:
       jf-project: "database"
       # The package build-info is published under VERSION by

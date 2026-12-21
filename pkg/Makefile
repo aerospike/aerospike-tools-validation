@@ -1,9 +1,11 @@
 # Builds the asvalidation packages from bin/asvalidation:
 #   make -C pkg deb      dpkg-deb, for Debian and Ubuntu
 #   make -C pkg rpm      rpmbuild, for EL and Amazon Linux
-#   make -C pkg osx-pkg  pkgbuild, for macOS
-# dpkg-deb and rpmbuild rather than fpm: the internal build images that
-# .build.yml uses have them and have no fpm.
+#   make -C pkg osx-pkg  pkgbuild, for macOS: unsigned, for local development
+#                        only, and never released
+# dpkg-deb and rpmbuild rather than fpm: rpmbuild adds the libraries the
+# binary loads, OpenSSL's among them, to the rpm's Requires, which fpm doesn't
+# by default.
 
 # Variables required for this Makefile
 PKG_DIR = $(shell dirname $(realpath $(firstword $(MAKEFILE_LIST))))
@@ -47,17 +49,9 @@ RPM_TOP = $(BUILD_DIR)/rpm
 MAC_VERSION := $(subst _,.,$(subst -,.,$(RELEASE)))
 MAC_ROOT = $(BUILD_DIR)/mac-root
 PKG_ID = com.aerospike.asvalidation
-# macOS artifact file name, lower case and '-' separated so a Homebrew cask can
-# interpolate it (<arch> is `uname -m`, the token a cask's `arch` stanza emits):
-#
-#     aerospike-asvalidation-<version>-<iteration>-macos-<arch>.pkg
-#
-# One pkg per architecture, not per macOS generation: macOS is forward
-# compatible, so the oldest-runner build serves every supported release.
+# The macOS package, aerospike-asvalidation-<version>-<iteration>-macos-<arch>.pkg,
+# runs on the macOS it was built on and later.
 MAC_PKG = $(TARGET_DIR)/$(NAME)-$(RELEASE)-macos-$(ARCH).pkg
-# Support floor, asserted by check_min_os.sh and passed to the compiles as
-# MACOSX_DEPLOYMENT_TARGET. Unpinned, clang would stamp the runner's own SDK.
-MACOS_MIN_VERSION = 14.0
 
 
 .PHONY: deb
@@ -102,6 +96,16 @@ prep: check-version
 	install -pm 755 $(BIN) $(STAGE_DIR)/opt/aerospike/bin
 	install -d $(STAGE_DIR)/usr/bin
 	ln -sf /opt/aerospike/bin/asvalidation $(STAGE_DIR)/usr/bin/asvalidation
+	# The licenses of asvalidation and of the code built into it, in the file
+	# Debian names copyright, which images that drop other docs keep.
+	install -d $(STAGE_DIR)/usr/share/doc/$(NAME)
+	{ printf 'asvalidation is licensed under the Apache License 2.0. It includes\n'; \
+	  printf 'tomlc99 and jansson, each licensed under the MIT License.\n\n'; \
+	  cat $(PKG_DIR)/../LICENSE-APACHE; \
+	  printf '\n\ntomlc99, in src/toml:\n\n'; cat $(PKG_DIR)/../LICENSE-TOML; \
+	  printf '\n\njansson, in modules/jansson:\n\n'; cat $(PKG_DIR)/../LICENSE-JANSSON; } \
+		>$(STAGE_DIR)/usr/share/doc/$(NAME)/copyright
+	chmod 644 $(STAGE_DIR)/usr/share/doc/$(NAME)/copyright
 
 # Staging for macOS installer: install to /usr/local/aerospike/bin with symlink at /usr/local/bin.
 .PHONY: prep-mac
@@ -117,7 +121,6 @@ prep-mac: check-version
 
 .PHONY: osx-pkg
 osx-pkg: prep-mac
-	$(PKG_DIR)/../.github/bin/check_min_os.sh $(MACOS_MIN_VERSION) $(MAC_ROOT)
 	pkgbuild \
 		--root $(MAC_ROOT) \
 		--identifier $(PKG_ID) \
@@ -125,6 +128,8 @@ osx-pkg: prep-mac
 		--install-location / \
 		--scripts $(PKG_DIR)/mac-scripts \
 		$(MAC_PKG)
+	@echo "Built $(abspath $(MAC_PKG))"
+	@echo "Install it with: sudo installer -pkg $(abspath $(MAC_PKG)) -target /"
 
 .PHONY: clean
 clean:

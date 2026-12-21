@@ -74,7 +74,7 @@ typedef struct {
 // Forward declarations.
 //
 
-static inline msgpack_type bytes_internal_to_type(uint8_t type, uint32_t len);
+static inline msgpack_type bytes_internal_to_type(const uint8_t *data, uint32_t len);
 
 static inline const uint8_t *msgpack_sz_table(const uint8_t *buf, const uint8_t * const end, uint32_t *count, bool *has_nonstorage);
 static inline const uint8_t *msgpack_sz_internal(const uint8_t *buf, const uint8_t * const end, uint32_t count, bool *has_nonstorage);
@@ -317,12 +317,12 @@ msgpack_get_bin_vec(msgpack_in_vec *mv, uint32_t *sz_r)
 		return NULL;
 	}
 
-	buf = mv->vecs[mv->idx].buf + mv->vecs[mv->idx].offset;
-	mv->vecs[mv->idx].offset += *sz_r;
-
-	if (mv->vecs[mv->idx].offset > mv->vecs[mv->idx].buf_sz) {
+	if (*sz_r > mv->vecs[mv->idx].buf_sz - mv->vecs[mv->idx].offset) {
 		return NULL;
 	}
+
+	buf = mv->vecs[mv->idx].buf + mv->vecs[mv->idx].offset;
+	mv->vecs[mv->idx].offset += *sz_r;
 
 	if (mv->vecs[mv->idx].offset == mv->vecs[mv->idx].buf_sz) {
 		mv->idx++;
@@ -532,7 +532,39 @@ msgpack_cmp_peek(const msgpack_in *mp0, const msgpack_in *mp1)
 	return msgpack_cmp_internal(&meta0, &meta1);
 }
 
-// Does not check buf_sz.
+msgpack_cmp_type
+msgpack_cmp_read(const msgpack_in *mp0, const msgpack_in *mp1, uint32_t *read0,
+		uint32_t *read1)
+{
+	parse_meta meta0 = {
+			.buf = mp0->buf + mp0->offset,
+			.end = mp0->buf + mp0->buf_sz,
+			.remain = 1
+	};
+
+	parse_meta meta1 = {
+			.buf = mp1->buf + mp1->offset,
+			.end = mp1->buf + mp1->buf_sz,
+			.remain = 1
+	};
+
+	msgpack_cmp_type ret = msgpack_cmp_internal(&meta0, &meta1);
+
+	// After an error, meta.buf can be NULL.
+	if (ret == MSGPACK_CMP_ERROR || meta0.buf == NULL || meta1.buf == NULL) {
+		*read0 = 0;
+		*read1 = 0;
+		return ret;
+	}
+
+	*read0 = (uint32_t)(meta0.buf - (mp0->buf + mp0->offset));
+	*read1 = (uint32_t)(meta1.buf - (mp1->buf + mp1->offset));
+
+	return ret;
+}
+
+// The value at the offset must be complete: this doesn't check buf_sz. Use
+// msgpack_buf_peek_list_map() on bytes nothing has sized yet.
 msgpack_type
 msgpack_peek_type(const msgpack_in *mp)
 {
@@ -564,14 +596,14 @@ msgpack_peek_type(const msgpack_in *mp)
 
 	case 0xc4:
 	case 0xd9: // string/raw bytes with 8 bit header
-		return bytes_internal_to_type(*(buf + 1), *buf);
+		return bytes_internal_to_type(buf + 1, *buf);
 	case 0xc5:
 	case 0xda: // string/raw bytes with 16 bit header
-		return bytes_internal_to_type(*(buf + 2),
+		return bytes_internal_to_type(buf + 2,
 				cf_swap_from_be16(*(uint16_t *)buf));
 	case 0xc6:
 	case 0xdb: // string/raw bytes with 32 bit header
-		return bytes_internal_to_type(*(buf + 4),
+		return bytes_internal_to_type(buf + 4,
 				cf_swap_from_be32(*(uint32_t *)buf));
 	case 0xdc: // list with 16 bit header
 	case 0xdd: // list with 32 bit header
@@ -627,7 +659,7 @@ msgpack_peek_type(const msgpack_in *mp)
 	}
 
 	if ((b & 0xe0) == 0xa0) { // raw bytes with 8 bit combined header
-		return bytes_internal_to_type(*buf, (b & 0x1f));
+		return bytes_internal_to_type(buf, (b & 0x1f));
 	}
 
 	if ((b & 0xf0) == 0x80) { // map with 8 bit combined header
@@ -875,12 +907,13 @@ msgpack_get_bin(msgpack_in *mp, uint32_t *sz_r)
 		return NULL;
 	}
 
-	buf = mp->buf + mp->offset;
-	mp->offset += *sz_r;
-
-	if (mp->offset > mp->buf_sz) {
+	// Checked before it's added, so a length near 4 GiB can't wrap the offset.
+	if (*sz_r > mp->buf_sz - mp->offset) {
 		return NULL;
 	}
+
+	buf = mp->buf + mp->offset;
+	mp->offset += *sz_r;
 
 	return buf;
 }
@@ -940,11 +973,12 @@ msgpack_get_ext(msgpack_in *mp, msgpack_ext *ext)
 	ext->type_offset = mp->offset;
 	ext->type = mp->buf[mp->offset++];
 	ext->data = mp->buf + mp->offset;
-	mp->offset += ext->size;
 
-	if (mp->offset > mp->buf_sz) {
+	if (ext->size > mp->buf_sz - mp->offset) {
 		return false;
 	}
+
+	mp->offset += ext->size;
 
 	return true;
 }
@@ -1091,12 +1125,16 @@ msgpack_compactify(uint8_t *buf, uint32_t buf_sz, bool *was_modified)
 // Local helpers.
 //
 
+// Reads the type byte only when len isn't 0: an empty string or blob has no
+// type byte and can end the buffer.
 static inline msgpack_type
-bytes_internal_to_type(uint8_t type, uint32_t len)
+bytes_internal_to_type(const uint8_t *data, uint32_t len)
 {
 	if (len == 0) {
 		return MSGPACK_TYPE_BYTES;
 	}
+
+	uint8_t type = *data;
 
 	if (type == AS_BYTES_STRING) {
 		return MSGPACK_TYPE_STRING;
@@ -1163,17 +1201,40 @@ msgpack_sz_table(const uint8_t *buf, const uint8_t * const end, uint32_t *count,
 		return buf + 2;
 	case 0xdd: { // list with 32 bit header
 		SZ_PARSE_BUF_CHECK(buf, end, 4);
-		*count += cf_swap_from_be32(*(uint32_t *)buf);
-		return buf + 4;
+
+		uint32_t n = cf_swap_from_be32(*(uint32_t *)buf);
+
+		buf += 4;
+
+		// Each element takes at least a byte. A larger count is corrupt, and
+		// adding it could wrap count.
+		if (n > (uint32_t)(end - buf)) {
+			return NULL;
+		}
+
+		*count += n;
+		return buf;
 	}
 	case 0xde: // map with 16 bit header
 		SZ_PARSE_BUF_CHECK(buf, end, 2);
 		*count += 2 * cf_swap_from_be16(*(uint16_t *)buf);
 		return buf + 2;
-	case 0xdf: // map with 32 bit header
+	case 0xdf: { // map with 32 bit header
 		SZ_PARSE_BUF_CHECK(buf, end, 4);
-		*count += 2 * cf_swap_from_be32(*(uint32_t *)buf);
-		return buf + 4;
+
+		uint32_t n = cf_swap_from_be32(*(uint32_t *)buf);
+
+		buf += 4;
+
+		// Each pair takes at least 2 bytes. A larger count is corrupt, and
+		// doubling a count of 2^31 or more would wrap.
+		if (n > (uint32_t)(end - buf) / 2) {
+			return NULL;
+		}
+
+		*count += 2 * n;
+		return buf;
+	}
 
 	case 0xd4: // fixext 1
 		SZ_PARSE_BUF_CHECK(buf, end, 1);
@@ -1257,9 +1318,18 @@ msgpack_sz_internal(const uint8_t *buf, const uint8_t * const end,
 		uint32_t count, bool *has_nonstorage)
 {
 	for (uint32_t i = 0; i < count; i++) {
+		// Each element still to come takes at least a byte. Checking that
+		// before each element bounds the caller's count too, and keeps nested
+		// containers from adding up past 2^32. A failed compare can pass a
+		// NULL start.
+		if (buf == NULL || buf > end || count - i > (uint32_t)(end - buf)) {
+			cf_warning(AS_PARTICLE, "msgpack_sz_internal: invalid at i %u count %u", i, count);
+			return NULL;
+		}
+
 		buf = msgpack_sz_table(buf, end, &count, has_nonstorage);
 
-		if (buf > end || buf == NULL) {
+		if (buf == NULL || buf > end) {
 			cf_warning(AS_PARTICLE, "msgpack_sz_internal: invalid at i %u count %u", i, count);
 			return NULL;
 		}
@@ -1342,16 +1412,18 @@ cmp_parse_container(parse_meta *meta, uint32_t count)
 	CMP_PARSE_BUF_CHECK(meta, 1);
 
 	switch (*buf++) {
+	// The checks count from meta->buf, the header byte, so each covers the
+	// type byte it reads.
 	case 0xc7: // ext 8
-		CMP_PARSE_BUF_CHECK(meta, 2);
+		CMP_PARSE_BUF_CHECK(meta, 3);
 		type = *(buf + 1);
 		break;
 	case 0xc8: // ext 16
-		CMP_PARSE_BUF_CHECK(meta, 3);
+		CMP_PARSE_BUF_CHECK(meta, 4);
 		type = *(buf + 2);
 		break;
 	case 0xc9: // ext 32
-		CMP_PARSE_BUF_CHECK(meta, 5);
+		CMP_PARSE_BUF_CHECK(meta, 6);
 		type = *(buf + 4);
 		break;
 	case 0xd4: // fixext 1
@@ -1359,7 +1431,7 @@ cmp_parse_container(parse_meta *meta, uint32_t count)
 	case 0xd6: // fixext 4
 	case 0xd7: // fixext 8
 	case 0xd8: // fixext 16
-		CMP_PARSE_BUF_CHECK(meta, 1);
+		CMP_PARSE_BUF_CHECK(meta, 2);
 		type = *buf;
 		break;
 	default:
@@ -1472,7 +1544,7 @@ msgpack_cmp_parse(parse_meta *meta)
 		meta->len = *meta->buf;
 		meta->buf += 1 + meta->len;
 		CMP_PARSE_BUF_CHECK(meta, 0);
-		meta->type = bytes_internal_to_type(*meta->data, meta->len);
+		meta->type = bytes_internal_to_type(meta->data, meta->len);
 		return;
 
 	case 0xc5:
@@ -1482,7 +1554,7 @@ msgpack_cmp_parse(parse_meta *meta)
 		meta->len = cf_swap_from_be16(*(uint16_t *)meta->buf);
 		meta->buf += 2 + meta->len;
 		CMP_PARSE_BUF_CHECK(meta, 0);
-		meta->type = bytes_internal_to_type(*meta->data, meta->len);
+		meta->type = bytes_internal_to_type(meta->data, meta->len);
 		return;
 
 	case 0xc6:
@@ -1490,9 +1562,10 @@ msgpack_cmp_parse(parse_meta *meta)
 		CMP_PARSE_BUF_CHECK(meta, 4);
 		meta->data = meta->buf + 4;
 		meta->len = cf_swap_from_be32(*(uint32_t *)meta->buf);
-		meta->buf += 4 + meta->len;
+		// 64-bit, so a length near 4 GiB can't wrap 4 + len.
+		meta->buf += 4 + (uint64_t)meta->len;
 		CMP_PARSE_BUF_CHECK(meta, 0);
-		meta->type = bytes_internal_to_type(*meta->data, meta->len);
+		meta->type = bytes_internal_to_type(meta->data, meta->len);
 		return;
 
 	case 0xdc: { // list with 16 bit header
@@ -1507,6 +1580,13 @@ msgpack_cmp_parse(parse_meta *meta)
 		CMP_PARSE_BUF_CHECK(meta, 4);
 		meta->len = cf_swap_from_be32(*(uint32_t *)meta->buf);
 		meta->buf += 4;
+
+		// The sizer's bounds: each element takes at least a byte.
+		if (meta->len > (uint32_t)(meta->end - meta->buf)) {
+			meta->buf = NULL;
+			return;
+		}
+
 		meta->type = MSGPACK_TYPE_LIST;
 		cmp_parse_container(meta, 1);
 		return;
@@ -1518,16 +1598,29 @@ msgpack_cmp_parse(parse_meta *meta)
 		meta->type = MSGPACK_TYPE_MAP;
 		cmp_parse_container(meta, 2);
 		return;
-	case 0xdf: // map with 32 bit header
+	case 0xdf: { // map with 32 bit header
 		CMP_PARSE_BUF_CHECK(meta, 4);
-		meta->len = 2 * cf_swap_from_be32(*(uint32_t *)meta->buf);
+
+		uint32_t n = cf_swap_from_be32(*(uint32_t *)meta->buf);
+
 		meta->buf += 4;
+
+		// Each pair takes at least 2 bytes. A larger count is corrupt, and
+		// doubling a count of 2^31 or more would wrap.
+		if (n > (uint32_t)(meta->end - meta->buf) / 2) {
+			meta->buf = NULL;
+			return;
+		}
+
+		meta->len = 2 * n;
 		meta->type = MSGPACK_TYPE_MAP;
 		cmp_parse_container(meta, 2);
 		return;
+	}
 
 	case 0xd4: // fixext 1
 		meta->len = 1;
+		CMP_PARSE_BUF_CHECK(meta, 1 + meta->len); // ext-type byte + data
 
 		if (*meta->buf++ == CMP_EXT_TYPE) {
 			meta->has_nonstorage = true;
@@ -1551,6 +1644,7 @@ msgpack_cmp_parse(parse_meta *meta)
 		return;
 	case 0xd5: // fixext 2
 		meta->len = 2;
+		CMP_PARSE_BUF_CHECK(meta, 1 + meta->len); // ext-type byte + data
 
 		if (*meta->buf++ == CMP_EXT_TYPE) {
 			meta->has_nonstorage = true;
@@ -1562,24 +1656,29 @@ msgpack_cmp_parse(parse_meta *meta)
 		return;
 	case 0xd6: // fixext 4
 		meta->len = 4;
+		CMP_PARSE_BUF_CHECK(meta, 1 + meta->len); // ext-type byte + data
 		meta->data = ++meta->buf;
 		meta->buf += 4;
 		meta->type = MSGPACK_TYPE_EXT;
 		return;
 	case 0xd7: // fixext 8
 		meta->len = 8;
+		CMP_PARSE_BUF_CHECK(meta, 1 + meta->len); // ext-type byte + data
 		meta->data = ++meta->buf;
 		meta->buf += 8;
 		meta->type = MSGPACK_TYPE_EXT;
 		return;
 	case 0xd8: // fixext 16
 		meta->len = 16;
+		CMP_PARSE_BUF_CHECK(meta, 1 + meta->len); // ext-type byte + data
 		meta->data = ++meta->buf;
 		meta->buf += 16;
 		meta->type = MSGPACK_TYPE_EXT;
 		return;
 	case 0xc7: // ext 8
+		CMP_PARSE_BUF_CHECK(meta, 1); // length byte
 		meta->len = *meta->buf++;
+		CMP_PARSE_BUF_CHECK(meta, 1 + meta->len); // ext-type byte + data
 
 		if (*meta->buf++ == CMP_EXT_TYPE && meta->len < 4 && meta->len != 0) {
 			meta->has_nonstorage = true;
@@ -1604,25 +1703,32 @@ msgpack_cmp_parse(parse_meta *meta)
 		meta->type = MSGPACK_TYPE_EXT;
 		return;
 	case 0xc8: { // ext 16
+		CMP_PARSE_BUF_CHECK(meta, 2); // 16-bit length
 		meta->len = cf_swap_from_be16(*(uint16_t *)meta->buf);
 		meta->buf += 2;
+		CMP_PARSE_BUF_CHECK(meta, 1 + meta->len); // ext-type byte + data
 
 		if (*meta->buf++ == CMP_EXT_TYPE && meta->len < 4 && meta->len != 0) {
 			meta->has_nonstorage = true;
 		}
 
+		meta->data = meta->buf;
 		meta->buf += meta->len;
 		meta->type = MSGPACK_TYPE_EXT;
 		return;
 	}
 	case 0xc9: { // ext 32
+		CMP_PARSE_BUF_CHECK(meta, 4); // 32-bit length
 		meta->len = cf_swap_from_be32(*(uint32_t *)meta->buf);
 		meta->buf += 4;
+		// 64-bit, so a length near 4 GiB can't wrap 1 + len to 0.
+		CMP_PARSE_BUF_CHECK(meta, (uint64_t)meta->len + 1); // ext-type byte + data
 
 		if (*meta->buf++ == CMP_EXT_TYPE && meta->len < 4 && meta->len != 0) {
 			meta->has_nonstorage = true;
 		}
 
+		meta->data = meta->buf;
 		meta->buf += meta->len;
 		meta->type = MSGPACK_TYPE_EXT;
 		return;
@@ -1648,7 +1754,7 @@ msgpack_cmp_parse(parse_meta *meta)
 		meta->len = b & 0x1f;
 		meta->buf += meta->len;
 		CMP_PARSE_BUF_CHECK(meta, 0);
-		meta->type = bytes_internal_to_type(*meta->data, meta->len);
+		meta->type = bytes_internal_to_type(meta->data, meta->len);
 		return;
 	}
 
@@ -1891,7 +1997,7 @@ msgpack_parse(const uint8_t *buf, const uint8_t * const end, uint32_t *count,
 		type = &dummy;
 	}
 
-	uint32_t ret;
+	uint64_t ret; // 64-bit, so a length near 4 GiB can't wrap it
 
 	switch (b) {
 	case 0xc0: // nil
@@ -1995,7 +2101,7 @@ msgpack_parse(const uint8_t *buf, const uint8_t * const end, uint32_t *count,
 
 		*not_compact = len <= 0xffff;
 		*type = MSGPACK_TYPE_BYTES;
-		ret = 4 + len;
+		ret = 4 + (uint64_t)len;
 
 		break;
 	}
@@ -2116,7 +2222,7 @@ msgpack_parse(const uint8_t *buf, const uint8_t * const end, uint32_t *count,
 
 		*not_compact = len <= 0xffff;
 		*type = MSGPACK_TYPE_EXT;
-		ret = 4 + 1 + len;
+		ret = 4 + 1 + (uint64_t)len;
 		break;
 	}
 	default:

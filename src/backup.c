@@ -20,11 +20,18 @@
 //
 
 #include <stdbool.h>
+#include <sys/ioctl.h>
+
+#include <aerospike/aerospike_batch.h>
+#include <aerospike/as_exp.h>
 
 #include <backup.h>
 #include <conf.h>
-#include <enc_text.h>
+#include <report.h>
+#include <scan_plan.h>
+#include <recheck.h>
 #include <record_check.h>
+#include <summary.h>
 #include <utils.h>
 #include <vector_check.h>
 
@@ -39,54 +46,22 @@ extern char *aerospike_client_version;  ///< The C client's version string.
 
 static volatile bool stop = false;  ///< Makes background threads exit.
 
-static pthread_cond_t bandwidth_cond = PTHREAD_COND_INITIALIZER;    ///< Used by the counter thread
-                                                                    ///  to signal newly available
-                                                                    ///  bandwidth to the backup
-                                                                    ///  threads.
-
 
 //==========================================================
 // Forward Declarations.
 //
 
 static void config_default(backup_config* conf);
+static bool check_record(per_node_context *pnc, as_record *rec);
 
 static bool parse_partition_range(char* str, as_partition_filter* range);
 static bool parse_digest(const char* str, as_partition_filter* filter);
-static bool parse_partition_list(char* partition_str, as_vector* filters_v);
+static bool parse_partition_list(const char* partition_str, as_vector* filters_v);
 
 ///
-/// Ensures that there is enough disk space available. Outputs a warning, if there isn't.
+/// Closes the output file and frees the associated I/O buffer.
 ///
-/// @param dir         A file or directory path on the disk to be checked.
-/// @param disk_space  The number of bytes required on the disk.
-///
-static void
-disk_space_check(const char *dir, uint64_t disk_space)
-{
-	struct statvfs buf;
-
-	if (verbose) {
-		ver("Checking disk space on %s for %" PRIu64 " byte(s)", dir, disk_space);
-	}
-
-	if (statvfs(dir, &buf) < 0) {
-		err_code("Error while getting file system info for %s", dir);
-		return;
-	}
-
-	size_t available = buf.f_bavail * buf.f_bsize;
-
-	if (available < disk_space) {
-		err("Running out of disk space, less than %" PRIu64 " bytes available (%zu)", disk_space,
-				available);
-	}
-}
-
-///
-/// Closes a backup file and frees the associated I/O buffer.
-///
-/// @param fd      The file descriptor of the backup file to be closed.
+/// @param fd      The file descriptor of the output file.
 /// @param fd_buf  The I/O buffer that was allocated for the file descriptor.
 ///
 static bool
@@ -141,26 +116,34 @@ close_file(FILE **fd, void **fd_buf)
 	return true;
 }
 
+// Whether the output file is missing or a regular file, which may be removed.
+// remove() would delete a device, such as /dev/null when run as root, an empty
+// directory, or a link, such as /dev/stdout.
+static bool
+output_path_ok(const char *file_path)
+{
+	struct stat st;
+
+	if (lstat(file_path, &st) == 0 && ! S_ISREG(st.st_mode)) {
+		err("Output file %s isn't a regular file. Give a file, or - for "
+				"standard output.", file_path);
+		return false;
+	}
+
+	return true;
+}
+
 ///
-/// Initializes a backup file.
+/// Creates the output file, which holds the report, and allocates an I/O buffer for it.
 ///
-///   - Creates the backup file.
-///   - Allocates an I/O buffer for it.
-///   - Writes the version header and meta data (e.g., the namespace) to the backup file.
-///
-/// @param bytes       The number of bytes written to the new backup file (version header, meta
-///                    data).
-/// @param file_path   The path of the backup file to be created.
-/// @param ns          The namespace that is being backed up.
-/// @param disk_space  An estimate of the required disk space for the backup file.
-/// @param fd          The file descriptor of the created backup file.
+/// @param file_path   The path of the output file to be created, or "-" for stdout.
+/// @param fd          The file descriptor of the created output file.
 /// @param fd_buf      The I/O buffer allocated for the file descriptor.
 ///
 /// @result            `true`, if successful.
 ///
 static bool
-open_file(uint64_t *bytes, const char *file_path, const char *ns,
-		uint64_t disk_space, FILE **fd, void **fd_buf)
+open_file(const char *file_path, FILE **fd, void **fd_buf)
 {
 	if (verbose) {
 		ver("Opening output file %s", file_path);
@@ -177,6 +160,10 @@ open_file(uint64_t *bytes, const char *file_path, const char *ns,
 			ver("Creating output file");
 		}
 
+		if (! output_path_ok(file_path)) {
+			return false;
+		}
+
 		int32_t res = remove(file_path);
 
 		if (res < 0) {
@@ -186,125 +173,35 @@ open_file(uint64_t *bytes, const char *file_path, const char *ns,
 			}
 		}
 
-		char *tmp_path = safe_strdup(file_path);
-		char *dir_path = dirname(tmp_path);
-		disk_space_check(dir_path, disk_space);
-		cf_free(tmp_path);
+		// The report can hold user keys and bin data, so only its owner can
+		// read it. O_EXCL doesn't follow a link put there since the remove.
+		int fno = open(file_path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+				S_IRUSR | S_IWUSR);
 
-		if ((*fd = fopen(file_path, "w")) == NULL) {
+		if (fno < 0 || (*fd = fdopen(fno, "w")) == NULL) {
 			err_code("Error while creating output file %s", file_path);
+
+			if (fno >= 0) {
+				close(fno);
+			}
+
 			return false;
 		}
 
-		inf("Created new output file %s", file_path);
-	}
-
-	if (verbose) {
-		ver("Initializing output file");
+		if (verbose) {
+			ver("Created new output file %s", file_path);
+		}
 	}
 
 	*fd_buf = safe_malloc(IO_BUF_SIZE);
 	setbuffer(*fd, *fd_buf, IO_BUF_SIZE);
 
-	if (fprintf_bytes(bytes, *fd, "Validation Version " VERSION_1_1 "\n") < 0) {
-		err_code("Error while writing header to output file %s", file_path);
-		close_file(fd, fd_buf);
-		return false;
-	}
-
-	if (fprintf_bytes(bytes, *fd, META_PREFIX META_NAMESPACE " %s\n", escape(ns)) < 0) {
-		err_code("Error while writing meta data to output file %s", file_path);
-		close_file(fd, fd_buf);
-		return false;
-	}
-
 	return true;
 }
 
 ///
-/// Wrapper around close_file(). Used when backing up to a directory.
-///
-/// @param pnc  The per-node context of the backup thread that's closing the backup file.
-///
-/// @result     `true`, if successful.
-///
-static bool
-close_dir_file(per_node_context *pnc)
-{
-	if (!close_file(&pnc->fd, &pnc->fd_buf)) {
-		return false;
-	}
-
-	if (verbose) {
-		ver("File size is %" PRIu64, pnc->byte_count_file);
-	}
-
-	return true;
-}
-
-///
-/// Wrapper around open_file(). Used when backing up to a directory.
-///
-///   - Generates a backup file name.
-///   - Estimates the disk space required for all remaining backup files based on the average
-///     record size seen so far.
-///   - Invokes open_file().
-///
-/// @param pnc  The per-node context of the backup thread that's creating the backup file.
-///
-/// @result     `true`, if successful.
-///
-static bool
-open_dir_file(per_node_context *pnc)
-{
-	char file_path[PATH_MAX];
-
-	if ((size_t)snprintf(file_path, sizeof file_path, "%s/%s_%05d.asb", pnc->conf->directory,
-			pnc->node_name, pnc->file_count) >= sizeof file_path) {
-		err("Output file path too long");
-		return false;
-	}
-
-	uint64_t rec_count_estimate = pnc->conf->rec_count_estimate;
-	uint64_t rec_count_total = atomic_load(&pnc->conf->rec_count_total);
-	uint64_t byte_count_total = atomic_load(&pnc->conf->byte_count_total);
-	uint64_t rec_remain = rec_count_total > rec_count_estimate ? 0 :
-			rec_count_estimate - rec_count_total;
-	uint64_t rec_size = rec_count_total == 0 ? 0 : byte_count_total / rec_count_total;
-
-	if (verbose) {
-		ver("%" PRIu64 " remaining record(s), %" PRIu64 " B/rec average size", rec_remain,
-				rec_size);
-	}
-
-	uint64_t bytes = 0;
-
-	if (!open_file(&bytes, file_path, pnc->conf->scan->ns,
-			rec_remain * rec_size, &pnc->fd, &pnc->fd_buf)) {
-		return false;
-	}
-
-	pnc->rec_count_file = 0;
-	++pnc->file_count;
-
-	pnc->byte_count_file = bytes;
-	pnc->byte_count_node += bytes;
-	atomic_add(&pnc->conf->byte_count_total, (int64_t)bytes);
-	return true;
-}
-
-static void
-atomic_max(uint32_t *target, uint32_t value)
-{
-	uint32_t cur = atomic_load(target);
-
-	while (value > cur && ! __atomic_compare_exchange_n(target, &cur, value,
-			false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
-	}
-}
-
-///
-/// Checks one scanned record and writes it to the output file if it's flagged.
+/// Checks one scanned record, and writes its report line to the output file if it has a
+/// finding.
 ///
 /// @param pnc  The per-node context.
 /// @param val  The record.
@@ -335,66 +232,66 @@ scan_record(per_node_context *pnc, const as_val *val)
 		return false;
 	}
 
-	atomic_incr(&pnc->conf->rec_count_checked);
+	return check_record(pnc, rec);
+}
 
-	if (! record_check(pnc->conf->as, rec, pnc->conf, &pnc->cdt_deepest)) {
+///
+/// Checks one record, scanned or read by --recheck, and writes its report line
+/// to the output file if it has a finding.
+///
+/// @result      `false` to stop the run.
+///
+static bool
+check_record(per_node_context *pnc, as_record *rec)
+{
+	uint64_t max = pnc->conf->max_records;
+
+	// Each job's scan stops at its share of --max-records, so this only holds
+	// the run to the cap if a scan returns more than its share.
+	uint64_t checked = atomic_incr(&pnc->conf->rec_count_checked);
+
+	// Counted on every record, capped or not, so the check of max comes second.
+	if (max != 0 && checked > max) {
+		__atomic_sub_fetch(&pnc->conf->rec_count_checked, 1, __ATOMIC_RELAXED);
 		return true;
 	}
 
-	// backing up to a directory: switch backup files when reaching the file size limit
-	if (pnc->conf->directory != NULL &&
-			pnc->byte_count_file >= pnc->conf->file_limit) {
-		if (verbose) {
-			ver("Crossed %" PRIu64 " bytes, switching output file", pnc->conf->file_limit);
-		}
+	record_report rr = { 0 };
 
-		if (!close_dir_file(pnc)) {
-			err("Error while closing old output file");
-			return false;
-		}
-
-		if (!open_dir_file(pnc)) {
-			err("Error while opening new output file");
-			return false;
-		}
+	if (! record_check(pnc->conf->as, rec, pnc->conf, &pnc->cdt_deepest, &rr)) {
+		report_destroy(&rr);
+		return true;
 	}
 
-	// backing up to a single backup file: allow one thread at a time to write
-	if (pnc->conf->output_file != NULL) {
-		safe_lock();
-	}
+	char detected_at[REPORT_TIME_SZ];
+	report_line line = { 0 };
 
-	uint64_t bytes = 0;
-	bool ok = pnc->conf->encoder->put_record(&bytes, pnc->fd,
-			pnc->conf->compact, rec);
+	report_time(detected_at);
+	report_format(&line, rec, &rr, detected_at, pnc->conf->include_bin_data);
+	report_destroy(&rr);
 
-	if (pnc->conf->output_file != NULL) {
-		safe_unlock();
-	}
+	// The threads share the output file, so they write one at a time.
+	safe_lock();
 
-	if (!ok) {
-		err("Error while storing record in output file");
+	bool ok = fwrite(line.buf, 1, line.len, pnc->fd) == line.len;
+
+	safe_unlock();
+
+	uint64_t bytes = line.len;
+
+	report_line_free(&line);
+
+	if (! ok) {
+		err_code("Error while writing to the output file");
 		return false;
 	}
 
-	++pnc->rec_count_file;
-	++pnc->rec_count_node;
-	atomic_incr(&pnc->conf->rec_count_total);
+	// With a concurrent partition scan, the client's node threads share pnc.
+	atomic_incr(&pnc->rec_count_node);
+	atomic_incr(&pnc->conf->rec_count_reported);
 
-	pnc->byte_count_file += bytes;
-	pnc->byte_count_node += bytes;
-	atomic_add(&pnc->conf->byte_count_total, (int64_t)bytes);
-
-	if (pnc->conf->bandwidth > 0) {
-		safe_lock();
-
-		while (atomic_load(&pnc->conf->byte_count_total) >=
-				pnc->conf->byte_count_limit && ! stop) {
-			safe_wait(&bandwidth_cond);
-		}
-
-		safe_unlock();
-	}
+	atomic_add(&pnc->byte_count_node, bytes);
+	atomic_add(&pnc->conf->report_bytes, bytes);
 
 	return true;
 }
@@ -423,23 +320,104 @@ scan_callback(const as_val *val, void *cont)
 	// The client reports a scan its callback stopped as complete, so the
 	// stop is recorded here.
 	if (! scan_record(pnc, val)) {
-		pnc->failed = true;
+		atomic_store(&pnc->failed, true);
 		return false;
 	}
 
 	return true;
 }
 
+// What --recheck's batch reads and checks need.
+typedef struct recheck_ctx_s {
+	per_node_context *pnc;
+	as_policy_batch policy;
+} recheck_ctx;
+
+static as_status
+recheck_read(void *udata, as_error *ae, as_batch_records *batch)
+{
+	recheck_ctx *c = udata;
+
+	return aerospike_batch_read(c->pnc->conf->as, ae, &c->policy, batch);
+}
+
+static bool
+recheck_check(void *udata, as_record *rec)
+{
+	recheck_ctx *c = udata;
+
+	return check_record(c->pnc, rec);
+}
+
+///
+/// Reads one --recheck job's records by digest, in batches of at most
+/// RECHECK_BATCH, and checks each as a scanned record is checked. With
+/// --records-per-second, the reads of this job are paced to its share.
+///
+/// @result  An error if a record couldn't be read, after the job's other
+///          records were checked; otherwise AEROSPIKE_OK.
+///
+static as_status
+recheck_batch(per_node_context *pnc, const backup_thread_args *args,
+		as_error *ae)
+{
+	backup_config *conf = pnc->conf;
+	recheck_ctx c = { .pnc = pnc };
+
+	as_policy_batch_init(&c.policy);
+	// The list and map bins come as their stored bytes, as a scan's do.
+	c.policy.deserialize = false;
+	c.policy.concurrent = true;
+	c.policy.base.socket_timeout = conf->policy->base.socket_timeout;
+	c.policy.base.total_timeout = 0;
+
+	recheck_job job = {
+		.recs = (const recheck_rec *)conf->recheck_v.list + args->batch_start,
+		.n = args->batch_count,
+		.ns = conf->scan->ns,
+		.records_per_second = args->records_per_second,
+		.read = recheck_read,
+		.check = recheck_check,
+		.udata = &c,
+		.stop = &stop
+	};
+	recheck_job_result res;
+
+	recheck_run_job(&job, &res);
+	atomic_add(&conf->recheck_not_found, res.not_found);
+	atomic_add(&conf->recheck_changed, res.changed);
+
+	// An error or an interrupt ends the run, as when a scan's callback stops
+	// it.
+	if (res.stopped) {
+		atomic_store(&pnc->failed, true);
+		return AEROSPIKE_OK;
+	}
+
+	if (res.not_read != 0) {
+		char hex[2 * sizeof(as_digest_value) + 1];
+
+		for (uint32_t i = 0; i < sizeof(as_digest_value); i++) {
+			snprintf(hex + 2 * i, 3, "%02x", res.first_digest[i]);
+		}
+
+		return as_error_update(ae, res.first_status, "%u of %u records not "
+				"read; the first, digest %s: %s", res.not_read, args->batch_count,
+				hex, as_error_string(res.first_status));
+	}
+
+	return AEROSPIKE_OK;
+}
+
 ///
 /// Main backup worker thread function.
 ///
-///   - Pops the backup_thread_args for a cluster node off the job queue.
-///   - Initializes a per_node_context for that cluster node.
-///   - If backing up to a single file: uses the provided shared file descriptor,
+///   - Pops a job off the job queue: a partition range, filter or node.
+///   - Initializes a per_node_context for it, with the shared output file,
 ///     backup_thread_args.shared_fd.
-///   - If backing up to a directory: creates a new backup file by invoking open_dir_file().
-///   - Initiates a node scan with scan_callback() as the callback and the initialized
-///     per_node_context as user-specified context.
+///   - Scans it with scan_callback() as the callback and the initialized per_node_context as
+///     user-specified context, with the job's share of --max-records and
+///     --records-per-second.
 ///
 /// @param cont  The job queue.
 ///
@@ -455,7 +433,7 @@ backup_thread_func(void *cont)
 	cf_queue *job_queue = cont;
 	void *res = (void *)EXIT_FAILURE;
 	bool finished = false; // every job was taken
-	bool scan_failed = false; // a node's scan failed; the other nodes still run
+	bool scan_failed = false; // a job's scan failed; the other jobs still run
 
 	while (true) {
 		if (stop) {
@@ -487,41 +465,33 @@ backup_thread_func(void *cont)
 		per_node_context pnc;
 		memcpy(pnc.node_name, args.node_name, AS_NODE_NAME_SIZE);
 		pnc.conf = args.conf;
-		pnc.shared_fd = args.shared_fd;
-		pnc.fd = NULL;
-		pnc.fd_buf = NULL;
-		pnc.rec_count_file = pnc.byte_count_file = 0;
-		pnc.file_count = 0;
+		pnc.fd = args.shared_fd;
 		pnc.rec_count_node = pnc.byte_count_node = 0;
 		pnc.cdt_deepest = 0;
 		pnc.failed = false;
 
-		inf("Starting validation for node %s", pnc.node_name);
-
-		// backing up to a single backup file: use the provided shared file descriptor for
-		// the current job
-		if (pnc.conf->output_file != NULL) {
-			if (verbose) {
-				ver("Using shared file descriptor");
-			}
-
-			pnc.fd = pnc.shared_fd;
-		// backing up to a directory: create the first backup file for the current job
-		} else if (pnc.conf->directory != NULL && !open_dir_file(&pnc)) {
-			err("Error while opening first output file");
-			break;
+		if (verbose) {
+			ver("Starting validation of %s", args.label);
 		}
+
+		as_policy_scan policy = *pnc.conf->policy;
+
+		policy.max_records = args.max_records;
+		policy.records_per_second = args.records_per_second;
 
 		as_error ae;
 		as_status status;
 
-		if (args.use_partition_filter) {
-			status = aerospike_scan_partitions(pnc.conf->as, &ae,
-					pnc.conf->policy, pnc.conf->scan, &args.filter,
-					scan_callback, &pnc);
+		if (args.recheck) {
+			as_error_reset(&ae);
+			status = recheck_batch(&pnc, &args, &ae);
+		}
+		else if (args.use_partition_filter) {
+			status = aerospike_scan_partitions(pnc.conf->as, &ae, &policy,
+					pnc.conf->scan, &args.filter, scan_callback, &pnc);
 		}
 		else {
-			status = aerospike_scan_node(pnc.conf->as, &ae, pnc.conf->policy,
+			status = aerospike_scan_node(pnc.conf->as, &ae, &policy,
 					pnc.conf->scan, pnc.node_name, scan_callback, &pnc);
 		}
 
@@ -529,49 +499,30 @@ backup_thread_func(void *cont)
 
 		if (status != AEROSPIKE_OK) {
 			if (ae.code == AEROSPIKE_OK) {
-				err("Node scan for %s aborted", pnc.node_name);
+				err("Scan of %s aborted", args.label);
 			} else {
-				err("Error while running node scan for %s - code %d: %s at %s:%d", pnc.node_name,
-						ae.code, ae.message, ae.file, ae.line);
+				err("Error while %s %s - code %d: %s at %s:%d", args.recheck ?
+						"reading" : "running the scan of", args.label, ae.code,
+						ae.message, ae.file, ae.line);
 			}
-
-			goto close_file;
-		}
-
-		// The callback logged why it stopped the scan.
-		if (pnc.failed) {
-			goto close_file;
-		}
-
-		inf("Completed validation for node %s, records: %" PRIu64 ", size: %" PRIu64 " "
-				"(~%" PRIu64 " B/rec)", pnc.node_name, pnc.rec_count_node,
-				pnc.byte_count_node,
-				pnc.rec_count_node == 0 ? 0 : pnc.byte_count_node / pnc.rec_count_node);
-
-	close_file:
-		// backing up to a single backup file: do nothing
-		if (pnc.conf->output_file != NULL) {
-			if (verbose) {
-				ver("Not closing shared file descriptor");
-			}
-
-			pnc.fd = NULL;
-		// backing up to a directory: close the last backup file for the current job
-		} else if (pnc.conf->directory != NULL && !close_dir_file(&pnc)) {
-			err("Error while closing output file");
-			break;
 		}
 
 		// The callback stopped the scan on an error or an interrupt, which
-		// ends the run.
+		// ends the run. It logged why.
 		if (pnc.failed) {
 			break;
 		}
 
-		// Not every record of this node was checked, so the run fails, but
-		// the other nodes are still checked.
+		// Not every record of this job was checked, so the run fails, but
+		// the other jobs still run.
 		if (status != AEROSPIKE_OK) {
 			scan_failed = true;
+			continue;
+		}
+
+		if (verbose) {
+			ver("Completed validation of %s, report lines: %" PRIu64 ", size: %"
+					PRIu64, args.label, pnc.rec_count_node, pnc.byte_count_node);
 		}
 	}
 
@@ -591,10 +542,49 @@ backup_thread_func(void *cont)
 }
 
 ///
-/// Main counter thread function.
+/// Shows the scan's progress: the bar on a terminal, a status line otherwise.
 ///
-///   - Outputs human-readable and machine-readable progress information.
-///   - If throttling is active: increases the I/O quota every second.
+static void
+show_progress(const progress *p)
+{
+	char line[PROGRESS_LINE_SZ];
+
+	if (log_tty) {
+		struct winsize ws;
+		// The terminal can be resized while the scan runs.
+		uint32_t cols = ioctl(STDERR_FILENO, TIOCGWINSZ, &ws) == 0 ?
+				ws.ws_col : 0;
+
+		progress_bar(line, sizeof(line), p, cols);
+		log_bar(line);
+		return;
+	}
+
+	char ts[REPORT_TIME_SZ];
+
+	report_time(ts);
+	progress_status(line, sizeof(line), p, ts);
+	log_raw(line);
+}
+
+///
+/// The scan's progress so far, at the rate given.
+///
+static progress
+current_progress(const backup_config *conf, uint64_t rate)
+{
+	return (progress){
+		.scanned = atomic_load(&conf->rec_count_checked),
+		.total = conf->rec_count_estimate,
+		.rate = rate,
+		.with_findings = atomic_load(&conf->rec_count_reported),
+		.output_bytes = atomic_load(&conf->report_bytes)
+	};
+}
+
+///
+/// Main counter thread function. Shows the progress about once a second, at
+/// the rate of the last second, until the scan stops.
 ///
 /// @param cont  The arguments for the thread, passed as a counter_thread_args.
 ///
@@ -609,170 +599,34 @@ counter_thread_func(void *cont)
 
 	counter_thread_args *args = (counter_thread_args *)cont;
 	backup_config *conf = args->conf;
-	uint32_t iter = 0;
 	cf_clock prev_ms = cf_getms();
 	uint64_t prev_recs = atomic_load(&conf->rec_count_checked);
 
-	while (true) {
-		sleep(1);
+	if (log_tty) {
+		progress p = current_progress(conf, 0);
 
-		cf_clock now_ms = cf_getms();
-		uint32_t ms = (uint32_t)(now_ms - prev_ms);
-		prev_ms = now_ms;
+		show_progress(&p);
+	}
 
-		if (conf->rec_count_estimate > 0) {
-			uint64_t now_recs = atomic_load(&conf->rec_count_checked);
-
-			int32_t percent = (int32_t)(now_recs * 100 / conf->rec_count_estimate);
-			uint64_t recs = now_recs - prev_recs;
-
-			int32_t eta = recs == 0 ? -1 :
-					(int32_t)(((uint64_t)conf->rec_count_estimate - now_recs) * ms / recs / 1000);
-			char eta_buff[ETA_BUF_SIZE];
-			format_eta(eta, eta_buff, sizeof eta_buff);
-
-			prev_recs = now_recs;
-
-			// rec_count_estimate may be a little off, make sure that we only print up to 99%
-			if (percent < 100) {
-				if (iter++ % 10 == 0) {
-					inf("%d%% complete (~%" PRIu64 " rec/s)", percent, ms == 0 ? 0 : recs * 1000 / ms);
-
-					if (eta >= 0) {
-						inf("~%s remaining", eta_buff);
-					}
-				}
-
-				if (args->mach_fd != NULL) {
-					if ((fprintf(args->mach_fd, "PROGRESS:%d\n", percent) < 0 ||
-							fflush(args->mach_fd) == EOF)) {
-						err_code("Error while writing machine-readable progress");
-					}
-
-					if (eta >= 0 && (fprintf(args->mach_fd, "REMAINING:%s\n", eta_buff) < 0 ||
-							fflush(args->mach_fd) == EOF)) {
-						err_code("Error while writing machine-readable remaining time");
-					}
-				}
-			}
+	while (! stop) {
+		// Wake often, so the run ends soon after the scan.
+		for (uint32_t i = 0; i < 10 && ! stop; i++) {
+			usleep(100 * 1000);
 		}
 
-		safe_lock();
-
-		if (conf->bandwidth > 0) {
-			if (ms > 0) {
-				conf->byte_count_limit += conf->bandwidth * 1000 / ms;
-			}
-
-			safe_signal(&bandwidth_cond);
-		}
-
-		bool tmp_stop = stop;
-		safe_unlock();
-
-		if (tmp_stop) {
+		if (stop) {
 			break;
 		}
-	}
 
-	uint64_t records = atomic_load(&conf->rec_count_total);
-	uint64_t bytes = atomic_load(&conf->byte_count_total);
-	const vector_stats *vs = &conf->vector;
-	uint64_t vector_malformed = vector_stats_malformed(vs);
-	inf("Found %" PRIu64 " invalid record(s) from %u node(s), "
-			"%" PRIu64 " byte(s) in total (~%" PRIu64 " B/rec)", records,
-			args->n_node_names, bytes, records == 0 ? 0 : bytes / records);
+		cf_clock now_ms = cf_getms();
+		uint64_t now_recs = atomic_load(&conf->rec_count_checked);
+		uint64_t ms = now_ms - prev_ms;
+		progress p = current_progress(conf,
+				ms == 0 ? 0 : (now_recs - prev_recs) * 1000 / ms);
 
-	if (args->mach_fd != NULL && (fprintf(args->mach_fd,
-			"SUMMARY:%" PRIu64 ":%" PRIu64 ":%" PRIu64 "\n", records,
-			bytes, records == 0 ? 0 : bytes / records) < 0 ||
-			fflush(args->mach_fd) == EOF)) {
-		err_code("Error while writing machine-readable summary");
-	}
-
-	if (args->mach_fd != NULL && (fprintf(args->mach_fd,
-			"CDT_DEPTH:%u:%u:%" PRIu64 ":%" PRIu64 "\n", conf->cdt_max_depth,
-			conf->cdt_deepest,
-			conf->cdt_depth_over, conf->cdt_depth_over_strict) < 0 ||
-			fflush(args->mach_fd) == EOF)) {
-		err_code("Error while writing machine-readable depth summary");
-	}
-
-	if (args->mach_fd != NULL && (fprintf(args->mach_fd,
-			"VECTOR:%" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%" PRIu64
-			":%" PRIu64 "\n", vs->bins, vs->results[VECTOR_OK],
-			vector_malformed, vs->cdt_bins, vs->fixed + vs->cdt_fixed,
-			vs->fix_failed + vs->cdt_fix_failed) < 0 ||
-			fflush(args->mach_fd) == EOF)) {
-		err_code("Error while writing machine-readable vector summary");
-	}
-
-	inf("CDT Mode: %s", conf->cdt_fix ? "fix" : "validate");
-	if (conf->check_map_keys) {
-		inf("check-map-keys = True");
-	}
-	inf("%10" PRIu64 " Lists", conf->cdt_list.count);
-	inf("%10" PRIu64 "   Unfixable", conf->cdt_list.cannot_fix);
-	inf("%10" PRIu64 "     Has non-storage", conf->cdt_list.cf_nonstorage);
-	inf("%10" PRIu64 "     Corrupted", conf->cdt_list.cf_corrupt);
-	if (conf->check_map_keys) {
-		inf("%10" PRIu64 "     Invalid Keys", conf->cdt_list.cf_invalidkey);
-	}
-	inf("%10" PRIu64 "   Need Fix", conf->cdt_list.need_fix);
-	inf("%10" PRIu64 "     Fixed", conf->cdt_list.fixed);
-	inf("%10" PRIu64 "     Fix failed", conf->cdt_list.nf_failed);
-	inf("%10" PRIu64 "     Order", conf->cdt_list.nf_order);
-	inf("%10" PRIu64 "     Padding", conf->cdt_list.nf_padding);
-
-	inf("%10" PRIu64 " Maps", conf->cdt_map.count);
-	inf("%10" PRIu64 "   Unfixable", conf->cdt_map.cannot_fix);
-	inf("%10" PRIu64 "     Has duplicate keys", conf->cdt_map.cf_dupkey);
-	inf("%10" PRIu64 "     Has non-storage", conf->cdt_map.cf_nonstorage);
-	inf("%10" PRIu64 "     Corrupted", conf->cdt_map.cf_corrupt);
-	if (conf->check_map_keys) {
-		inf("%10" PRIu64 "     Invalid Keys", conf->cdt_map.cf_invalidkey);
-	}
-	inf("%10" PRIu64 "   Need Fix", conf->cdt_map.need_fix);
-	inf("%10" PRIu64 "     Fixed", conf->cdt_map.fixed);
-	inf("%10" PRIu64 "     Fix failed", conf->cdt_map.nf_failed);
-	inf("%10" PRIu64 "     Order", conf->cdt_map.nf_order);
-	inf("%10" PRIu64 "     Padding", conf->cdt_map.nf_padding);
-
-	inf("%10" PRIu64 " Nested deeper than %u levels", conf->cdt_depth_over +
-			conf->cdt_depth_over_strict, conf->cdt_max_depth);
-	inf("%10" PRIu64 "   Rejected by server 8.2+", conf->cdt_depth_over);
-	inf("%10" PRIu64 "   Only via empty lists/maps "
-			"(rejected by server 8.2.1+, client 7.6+ and UDFs)",
-			conf->cdt_depth_over_strict);
-	if (conf->cdt_fix) {
-		inf("%10" PRIu64 "   Fix skipped", conf->cdt_fix_skipped_depth);
-	}
-
-	if (conf->cdt_deepest > conf->cdt_max_depth) {
-		inf("Deepest list/map nesting: more than %u levels", conf->cdt_max_depth);
-	}
-	else {
-		inf("Deepest list/map nesting: %u levels", conf->cdt_deepest);
-	}
-
-	inf("Vector Mode: %s", conf->vector_fix ? "fix" : "validate");
-	inf("%10" PRIu64 " Vector bins", vs->bins);
-	inf("%10" PRIu64 "   Valid", vs->results[VECTOR_OK]);
-	inf("%10" PRIu64 "   Malformed", vector_malformed);
-
-	for (int r = VECTOR_OK + 1; r < VECTOR_N_RESULTS; r++) {
-		inf("%10" PRIu64 "     %s", vs->results[r],
-				vector_result_str((vector_result)r));
-	}
-
-	inf("%10" PRIu64 "     Fixed", vs->fixed);
-	inf("%10" PRIu64 "     Fix failed", vs->fix_failed);
-	inf("%10" PRIu64 " List/Map bins with vector bytes", vs->cdt_bins);
-	inf("%10" PRIu64 "   Fixed", vs->cdt_fixed);
-	inf("%10" PRIu64 "   Fix failed", vs->cdt_fix_failed);
-	if (conf->cdt_fix) {
-		inf("%10" PRIu64 " List fixes skipped for vector findings",
-				conf->cdt_fix_skipped_vector);
+		prev_ms = now_ms;
+		prev_recs = now_recs;
+		show_progress(&p);
 	}
 
 	if (verbose) {
@@ -783,9 +637,71 @@ counter_thread_func(void *cont)
 }
 
 ///
-/// Tests whether the given backup file exists.
+/// Ends the progress and shows the summary: the final bar and the tables on a
+/// terminal, and the summary line otherwise. Call it after the worker threads
+/// and the counter thread finished.
 ///
-/// @param file_path  The path of the backup file.
+/// @param conf         The run's configuration and counts.
+/// @param node_count   The nodes scanned.
+/// @param completed    The scan checked every record in scope.
+/// @param ms           The scan's duration.
+/// @param exit_reason  Why a --fail-on option sets the exit code, or "".
+///
+static void
+print_summary(const backup_config *conf, uint32_t node_count, bool completed,
+		uint64_t ms, const char *exit_reason)
+{
+	run_summary sum;
+
+	summary_init(&sum, conf, node_count);
+
+	if (! log_tty) {
+		char ts[REPORT_TIME_SZ];
+
+		report_time(ts);
+
+		char *line = summary_json(&sum, ts);
+
+		log_raw(line);
+		free(line);
+
+		if (verbose && exit_reason[0] != 0) {
+			ver("%s", exit_reason);
+		}
+
+		return;
+	}
+
+	progress p = current_progress(conf,
+			ms == 0 ? 0 : sum.records_scanned * 1000 / ms);
+
+	p.done = completed;
+	show_progress(&p);
+	log_bar_end();
+
+	char *text = summary_text(&sum);
+	size_t len = strlen(text);
+
+	// log_raw() adds the last line feed, and the blank line sets the tables
+	// apart from the bar.
+	if (len != 0 && text[len - 1] == '\n') {
+		text[len - 1] = 0;
+	}
+
+	log_raw("");
+	log_raw(text);
+	free(text);
+
+	if (exit_reason[0] != 0) {
+		log_raw("");
+		log_raw(exit_reason);
+	}
+}
+
+///
+/// Tests whether the given output file exists.
+///
+/// @param file_path  The path of the output file.
 /// @param clear      What to do, if the file already exists. `true` to remove it, `false` to report
 ///                   back an error.
 ///
@@ -800,6 +716,10 @@ clean_output_file(const char *file_path, bool clear)
 
 	if (strcmp(file_path, "-") == 0) {
 		return true;
+	}
+
+	if (! output_path_ok(file_path)) {
+		return false;
 	}
 
 	struct stat buf;
@@ -823,85 +743,6 @@ clean_output_file(const char *file_path, bool clear)
 		return false;
 	}
 
-	return true;
-}
-
-///
-/// Prepares the given directory for a backup.
-///
-///   - Creates the directory, if it doesn't exist.
-///   - If the directory already contains backup files, removes them or reports an error.
-///
-/// @param dir_path  The path of the directory.
-/// @param clear     What to do, if the directory already contains backup files. `true` to remove
-///                  them, `false` to report back an error.
-///
-/// @result          'true', if successful.
-///
-static bool
-clean_directory(const char *dir_path, bool clear)
-{
-	if (verbose) {
-		ver("Preparing output directory %s", dir_path);
-	}
-
-	DIR *dir = opendir(dir_path);
-
-	if (dir == NULL) {
-		if (errno != ENOENT) {
-			err_code("Error while opening directory %s", dir_path);
-			return false;
-		}
-
-		inf("Directory %s does not exist, creating", dir_path);
-
-		if (mkdir(dir_path, S_IRWXU | S_IRWXG | S_IROTH | S_IXOTH) < 0) {
-			err_code("Error while creating directory %s", dir_path);
-			return false;
-		}
-
-		dir = opendir(dir_path);
-
-		if (dir == NULL) {
-			err_code("Error while opening directory %s", dir_path);
-			return false;
-		}
-	}
-
-	struct dirent *entry;
-
-	while ((entry = readdir(dir)) != NULL) {
-		if (strcmp(entry->d_name + strlen(entry->d_name) - 4, ".asb") == 0) {
-			if (!clear) {
-				err("Directory %s seems to contain an existing output; "
-						"use -r to clear directory", dir_path);
-				closedir(dir);
-				return false;
-			}
-
-			char file_path[PATH_MAX];
-
-			if ((size_t)snprintf(file_path, sizeof file_path, "%s/%s", dir_path,
-					entry->d_name) >= sizeof file_path) {
-				err("File path too long (%s, %s)", dir_path, entry->d_name);
-				closedir(dir);
-				return false;
-			}
-
-			if (remove(file_path) < 0) {
-				err_code("Error while removing existing output file %s", file_path);
-				closedir(dir);
-				return false;
-			}
-		}
-	}
-
-	if (closedir(dir) < 0) {
-		err_code("Error while closing directory handle for %s", dir_path);
-		return false;
-	}
-
-	inf("Directory %s prepared for output", dir_path);
 	return true;
 }
 
@@ -961,9 +802,10 @@ parse_partition_range(char *str, as_partition_filter *range)
 		*p++ = 0;
 	}
 
-	if (better_atoi(str, &begin) && begin < MAX_PARTITIONS) {
+	if (better_atoi(str, &begin) && begin < N_PARTITIONS) {
 		if (p != NULL) {
-			rv = better_atoi(p, &count) && (begin + count) <= MAX_PARTITIONS;
+			rv = better_atoi(p, &count) && count >= 1 &&
+					count <= N_PARTITIONS - begin;
 		}
 		else {
 			rv = true;
@@ -1005,9 +847,9 @@ parse_digest(const char* str, as_partition_filter* filter)
 		return false;
 	}
 
-	partition_id = as_partition_getid(filter->digest.value, MAX_PARTITIONS);
-	// used only when sorting partition ranges to verify no overlap, the c
-	// client will not use this value
+	// Only for sorting the filters and checking them for overlap: the client
+	// computes the partition from the digest itself.
+	partition_id = as_partition_getid(bytes, N_PARTITIONS);
 	as_partition_filter_set_id(filter, partition_id);
 	memcpy(filter->digest.value, bytes, size);
 	filter->digest.init = true;
@@ -1030,17 +872,19 @@ parse_digest(const char* str, as_partition_filter* filter)
  * Example: 0-1000,1000-1000,2222,EjRWeJq83vEjRRI0VniavN7xI0U=
  */
 static bool
-parse_partition_list(char* partition_str, as_vector* filters_v)
+parse_partition_list(const char* partition_str, as_vector* filters_v)
 {
 	if (partition_str[0] == 0) {
 		err("Empty partition list");
 		return false;
 	}
 
+	// Split a copy, so the errors can quote the whole list.
+	char* clone = safe_strdup(partition_str);
 	as_vector f_strs_v;
 
 	as_vector_inita(&f_strs_v, sizeof(char*), 100);
-	split_string(partition_str, ',', true, &f_strs_v);
+	split_string(clone, ',', true, &f_strs_v);
 	as_vector_init(filters_v, sizeof(as_partition_filter), f_strs_v.size);
 
 	as_partition_filter filter;
@@ -1059,15 +903,19 @@ parse_partition_list(char* partition_str, as_vector* filters_v)
 			err("partition count: 1-4096 Default: 1");
 			err("digest: base64 encoded string");
 			as_vector_destroy(&f_strs_v);
+			cf_free(clone);
 
 			return false;
 		}
 	}
 
 	as_vector_destroy(&f_strs_v);
+	cf_free(clone);
 
 	if (! sort_partition_filters(filters_v)) {
-		err("Range overlap in partition list '%s'", partition_str);
+		err("Range overlap in partition list '%.*s%s'",
+				err_name_len(partition_str), partition_str,
+				err_name_more(partition_str));
 		return false;
 	}
 
@@ -1181,13 +1029,12 @@ parse_node_list(char *node_list, node_spec **node_specs, uint32_t *n_node_specs)
 		if (new_colon != NULL) {
 			node_str = node_str + length + 1;
 			length = (size_t)(new_colon - node_str);
-			char tls_name[length + 1];
-			memcpy(tls_name, node_str, length);
-			tls_name[length] = '\0';
 
-			(*node_specs)[i].tls_name_str =
-					safe_malloc(sizeof(char) * (length + 1));
-			memcpy((*node_specs)[i].tls_name_str, tls_name, length + 1);
+			// On the heap: a TLS name from a config file can be megabytes
+			// long.
+			(*node_specs)[i].tls_name_str = safe_malloc(length + 1);
+			memcpy((*node_specs)[i].tls_name_str, node_str, length);
+			(*node_specs)[i].tls_name_str[length] = '\0';
 
 			colon = new_colon;
 		}
@@ -1219,6 +1066,23 @@ cleanup1:
 	as_vector_destroy(&node_vec);
 	cf_free(clone);
 	return res;
+}
+
+///
+/// The host string for a node of --node-list, as --host takes it: the address, an IPv6 one in
+/// brackets, and its TLS name if it has one. The caller frees it with cf_free().
+///
+static char *
+node_spec_host(const node_spec *spec)
+{
+	bool v6 = spec->family == AF_INET6;
+	const char *tls_name = spec->tls_name_str != NULL ? spec->tls_name_str : "";
+	size_t size = strlen(spec->addr_string) + strlen(tls_name) + sizeof("[]:");
+	char *host = safe_malloc(size);
+
+	snprintf(host, size, "%s%s%s%s%s", v6 ? "[" : "", spec->addr_string,
+			v6 ? "]" : "", tls_name[0] != 0 ? ":" : "", tls_name);
+	return host;
 }
 
 ///
@@ -1348,7 +1212,7 @@ set_count_callback(void *context_, const char *key_, const char *value_)
 		}
 
 		if ((strcmp(key, "set_name") == 0 || strcmp(key, "set") == 0) &&
-				strcmp(value, context->set) != 0) {
+				! set_list_has(context->sets, value)) {
 			match = false;
 		}
 
@@ -1381,7 +1245,7 @@ cleanup0:
 ///
 /// @param as            The Aerospike client instance.
 /// @param namespace     The namespace that we are interested in.
-/// @param set           The set that we are interested in.
+/// @param sets          The sets that we are interested in, or none for all.
 /// @param node_names    The array of node IDs of the cluster nodes to be queried.
 /// @param n_node_names  The number of elements in the node ID array.
 /// @param obj_count     The number of objects.
@@ -1389,7 +1253,7 @@ cleanup0:
 /// @result              `true`, if successful.
 ///
 static bool
-get_object_count(aerospike *as, const char *namespace, const char *set,
+get_object_count(aerospike *as, const char *namespace, const as_vector *sets,
 		char (*node_names)[][AS_NODE_NAME_SIZE], uint32_t n_node_names,
 		uint64_t *obj_count)
 {
@@ -1402,7 +1266,10 @@ get_object_count(aerospike *as, const char *namespace, const char *set,
 	size_t value_size = sizeof "namespace/" - 1 + strlen(namespace) + 1;
 	char value[value_size];
 	snprintf(value, value_size, "namespace/%s", namespace);
-	inf("%-20s%-15s%-15s", "Node ID", "Objects", "Replication");
+	if (verbose) {
+		ver("%-20s%-15s%-15s", "Node ID", "Objects", "Replication");
+	}
+
 	ns_count_context ns_context = { 0, 0 };
 
 	for (uint32_t i = 0; i < n_node_names; ++i) {
@@ -1423,10 +1290,10 @@ get_object_count(aerospike *as, const char *namespace, const char *set,
 
 		uint64_t count;
 
-		if (set[0] == 0) {
+		if (sets->size == 0) {
 			count =  ns_context.count;
 		} else {
-			set_count_context set_context = { namespace, set, 0 };
+			set_count_context set_context = { namespace, sets, 0 };
 
 			if (! get_info(as, "sets", (*node_names)[i], &set_context,
 					set_count_callback, false)) {
@@ -1437,7 +1304,11 @@ get_object_count(aerospike *as, const char *namespace, const char *set,
 			count = set_context.count;
 		}
 
-		inf("%-20s%-15" PRIu64 "%-15d", (*node_names)[i], count, ns_context.factor);
+		if (verbose) {
+			ver("%-20s%-15" PRIu64 "%-15d", (*node_names)[i], count,
+					ns_context.factor);
+		}
+
 		*obj_count += count;
 	}
 
@@ -1454,8 +1325,14 @@ static void
 sig_hand(int32_t sig)
 {
 	(void)sig;
-	err("### Validation interrupted ###");
 	stop = true;
+
+	// err() takes the log lock, which this thread may hold in the middle of a
+	// blocked write to stderr. write() takes no lock.
+	static const char msg[] = "### Validation interrupted ###\n";
+	ssize_t rv = write(STDERR_FILENO, msg, sizeof(msg) - 1);
+
+	(void)rv;
 }
 
 ///
@@ -1537,22 +1414,25 @@ usage(const char *name)
 	fprintf(stderr, "------------------------------------------------------------------------------");
 	fprintf(stderr, "\n");
 	fprintf(stderr, " -V, --version        Print ASVALIDATION version information.\n");
-	fprintf(stderr, " -O, --options        Print command-line options message.\n");
 	fprintf(stderr, " -Z, --usage          Display this message.\n\n");
 	fprintf(stderr, " -v, --verbose        Enable verbose output. Default: disabled\n");
 	fprintf(stderr, " -r, --remove-files\n");
-	fprintf(stderr, "                      Remove existing output file (-o) or files (-d).\n");
+	fprintf(stderr, "                      Remove an existing output file.\n");
 	fprintf(stderr, "                      NOT allowed in configuration file\n");
 
 	fprintf(stderr, " --cdt-fix-ordered-list-unique\n");
+	fprintf(stderr, "                      Fix ordered lists stored out of order or with\n");
+	fprintf(stderr, "                      duplicates, and remove padding from lists.\n");
 	fprintf(stderr, " --no-cdt-check-map-keys\n");
-	fprintf(stderr, "                      Fix CDT ordered list records.\n");
+	fprintf(stderr, "                      Skip the check of map keys that Aerospike Database\n");
+	fprintf(stderr, "                      7.1 and later refuse.\n");
 	fprintf(stderr, " --cdt-check-depth-only\n");
 	fprintf(stderr, "                      Only check list/map nesting depth and map keys,\n");
 	fprintf(stderr, "                      plus the vector checks, skipping the order,\n");
 	fprintf(stderr, "                      duplicate key and padding checks. Records with\n");
-	fprintf(stderr, "                      vector findings go to the output file. Cannot be\n");
-	fprintf(stderr, "                      used with --cdt-fix-ordered-list-unique.\n");
+	fprintf(stderr, "                      vector findings go in the report. Cannot be\n");
+	fprintf(stderr, "                      used with --cdt-fix-ordered-list-unique or\n");
+	fprintf(stderr, "                      --language-blob-fix.\n");
 	fprintf(stderr, " --fail-on-cdt-depth\n");
 	fprintf(stderr, "                      Exit with code %d if any list/map is nested\n",
 			EXIT_CDT_DEPTH);
@@ -1566,11 +1446,20 @@ usage(const char *name)
 	fprintf(stderr, "                      Valid vector bins are left alone. Vector bytes in\n");
 	fprintf(stderr, "                      a map key or an ordered list are not changed and\n");
 	fprintf(stderr, "                      count as fix failed.\n");
+	fprintf(stderr, " --language-blob-fix\n");
+	fprintf(stderr, "                      Rewrite language-specific blobs, which old clients\n");
+	fprintf(stderr, "                      stored with particle types 7 (Java) to 12 (Erlang),\n");
+	fprintf(stderr, "                      as blobs with the same bytes, as bins and inside\n");
+	fprintf(stderr, "                      lists/maps, as --vector-fix does. Ones in a map key\n");
+	fprintf(stderr, "                      or an ordered list are not changed and count as fix\n");
+	fprintf(stderr, "                      failed. Cannot be used with --cdt-check-depth-only or\n");
+	fprintf(stderr, "                      --vector-check-only.\n");
 	fprintf(stderr, " --vector-check-only\n");
 	fprintf(stderr, "                      Only run the vector checks and the depth check\n");
 	fprintf(stderr, "                      that shares their walk. Cannot be used with\n");
-	fprintf(stderr, "                      --cdt-check-depth-only or\n");
-	fprintf(stderr, "                      --cdt-fix-ordered-list-unique.\n");
+	fprintf(stderr, "                      --cdt-check-depth-only,\n");
+	fprintf(stderr, "                      --cdt-fix-ordered-list-unique or\n");
+	fprintf(stderr, "                      --language-blob-fix.\n");
 	fprintf(stderr, " --fail-on-vector\n");
 	fprintf(stderr, "                      Exit with code %d if any bin is a malformed vector\n",
 			EXIT_VECTOR);
@@ -1578,6 +1467,14 @@ usage(const char *name)
 	fprintf(stderr, "                      --vector-fix, only those left unfixed count. Exit\n");
 	fprintf(stderr, "                      code %d from --fail-on-cdt-depth takes precedence.\n",
 			EXIT_CDT_DEPTH);
+	fprintf(stderr, " --fail-on-invalid-keys\n");
+	fprintf(stderr, "                      Exit with code %d if any map key is one Aerospike\n",
+			EXIT_INVALID_KEYS);
+	fprintf(stderr, "                      Database 7.1 and later refuse: anything but an\n");
+	fprintf(stderr, "                      integer, a string or a generic blob.\n");
+	fprintf(stderr, "                      Exit codes %d and %d take precedence. Cannot be used\n",
+			EXIT_CDT_DEPTH, EXIT_VECTOR);
+	fprintf(stderr, "                      with --no-cdt-check-map-keys or --vector-check-only.\n");
 
 	fprintf(stderr, "\n");
 	fprintf(stderr, "Configuration File Allowed Options\n");
@@ -1588,58 +1485,76 @@ usage(const char *name)
 	fprintf(stderr, "                      HOST is \"<host1>[:<tlsname1>][:<port1>],...\" \n");
 	fprintf(stderr, "                      Server seed hostnames or IP addresses. The tlsname is \n");
 	fprintf(stderr, "                      only used when connecting with a secure TLS enabled \n");
-	fprintf(stderr, "                      server. Default: localhost:3000\n");
+	fprintf(stderr, "                      server. Default: 127.0.0.1:3000\n");
 	fprintf(stderr, "                      Examples:\n");
 	fprintf(stderr, "                        host1\n");
 	fprintf(stderr, "                        host1:3000,host2:3000\n");
 	fprintf(stderr, "                        192.168.1.10:cert1:3000,192.168.1.20:cert2:3000\n");
-	fprintf(stderr, " --services-alternate\n");
+	fprintf(stderr, " -S, --services-alternate\n");
 	fprintf(stderr, "                      Use to connect to alternate access address when the \n");
 	fprintf(stderr, "                      cluster's nodes publish IP addresses through access-address \n");
 	fprintf(stderr, "                      which are not accessible over WAN and alternate IP addresses \n");
 	fprintf(stderr, "                      accessible over WAN through alternate-access-address. Default: false.\n");
+	fprintf(stderr, "                      Exits with code 1 when the node it connects to has no\n");
+	fprintf(stderr, "                      alternate-access-address.\n");
 	fprintf(stderr, " -p PORT, --port=PORT Server default port. Default: 3000\n");
 	fprintf(stderr, " -U USER, --user=USER User name used to authenticate with cluster. Default: none\n");
 	fprintf(stderr, " -P, --password\n");
 	fprintf(stderr, "                      Password used to authenticate with cluster. Default: none\n");
+	fprintf(stderr, "                      It can be one of the following:\n"
+                    "                      1) Environment variable: 'env:<VAR>'\n"
+                    "                      2) The same, base64-encoded: 'env-b64:<VAR>'\n"
+                    "                      3) Base64-encoded value: 'b64:<BASE64>', which other users\n"
+                    "                         can see and decode\n"
+                    "                      4) File: 'file:<PATH>', its contents without the line\n"
+                    "                         end at its end\n"
+                    "                      5) Aerospike Secret Agent: 'secrets:[<RESOURCE>:]<KEY>'\n"
+                    "                      6) String: 'PASSWORD', which other users can see\n"
+                    "                      A password that starts with one of these prefixes must\n"
+                    "                      be given as 'b64:'. At most 63 bytes.\n");
 	fprintf(stderr, "                      User will be prompted on command line if -P specified and no\n");
-	fprintf(stderr, "      	               password is given.\n");
-	fprintf(stdout, " --auth\n");
-	fprintf(stdout, "                      Set authentication mode when user/password is defined. Modes are\n");
-	fprintf(stdout, "                      (INTERNAL, EXTERNAL, EXTERNAL_INSECURE) and the default is INTERNAL.\n");
-	fprintf(stdout, "                      This mode must be set EXTERNAL when using LDAP\n");
+	fprintf(stderr, "                      password is given.\n");
+	fprintf(stderr, " -A, --auth\n");
+	fprintf(stderr, "                      Set authentication mode when user/password is defined. Modes are\n");
+	fprintf(stderr, "                      (INTERNAL, EXTERNAL, EXTERNAL_INSECURE, PKI) and the default is INTERNAL.\n");
+	fprintf(stderr, "                      This mode must be set EXTERNAL when using LDAP\n");
 	fprintf(stderr, " --tls-enable         Enable TLS on connections. By default TLS is disabled.\n");
 	// Deprecated
 	//fprintf(stderr, " --tls-encrypt-only   Disable TLS certificate verification.\n");
 	fprintf(stderr, " --tls-cafile=TLS_CAFILE\n");
 	fprintf(stderr, "                      Path to a trusted CA certificate file.\n");
-	fprintf(stderr, " --tls-capath=TLS_CAPATH.\n");
+	fprintf(stderr, " --tls-capath=TLS_CAPATH\n");
 	fprintf(stderr, "                      Path to a directory of trusted CA certificates.\n");
 	fprintf(stderr, " --tls-protocols=TLS_PROTOCOLS\n");
-	fprintf(stderr, "                      Set the TLS protocol selection criteria. This format\n"
-                    "                      is the same as Apache's SSLProtocol documented at http\n"
-                    "                      s://httpd.apache.org/docs/current/mod/mod_ssl.html#ssl\n"
-                    "                      protocol . If not specified the asvalidation will use '-all\n"
-                    "                      +TLSv1.2' if has support for TLSv1.2,otherwise it will\n"
-                    "                      be '-all +TLSv1'.\n");
+	fprintf(stderr, "                      The TLS versions to use: TLSv1, TLSv1.1, TLSv1.2, TLSv1.3\n"
+                    "                      or all, each with an optional + or -, separated by spaces\n"
+                    "                      or commas. TLSv1 and TLSv1.1 are deprecated.\n"
+                    "                      Default: '-all +TLSv1.2 +TLSv1.3'\n");
 	fprintf(stderr, " --tls-cipher-suite=TLS_CIPHER_SUITE\n");
-	fprintf(stderr, "                     Set the TLS cipher selection criteria. The format is\n"
-                	"                     the same as Open_sSL's Cipher List Format documented\n"
-                	"                     at https://www.openssl.org/docs/man1.0.2/apps/ciphers.\n"
-                	"                     html\n");
+	fprintf(stderr, "                      The ciphers to use, separated by colons: TLS 1.2 ciphers\n"
+                    "                      in OpenSSL's cipher list format, and TLS 1.3 suites by\n"
+                    "                      name, such as TLS_AES_256_GCM_SHA384. If it names no\n"
+                    "                      TLS 1.3 suite, TLS 1.3 connections use OpenSSL's default\n"
+                    "                      suites; --tls-protocols=TLSv1.2 turns TLS 1.3 off.\n");
 	fprintf(stderr, " --tls-keyfile=TLS_KEYFILE\n");
 	fprintf(stderr, "                      Path to the key for mutual authentication (if\n"
                     "                      Aerospike Cluster is supporting it).\n");
 	fprintf(stderr, " --tls-keyfile-password=TLS_KEYFILE_PASSWORD\n");
 	fprintf(stderr, "                      Password to load protected tls-keyfile.\n"
                     "                      It can be one of the following:\n"
-                    "                      1) Environment varaible: 'env:<VAR>'\n"
-                    "                      2) File: 'file:<PATH>'\n"
-                    "                      3) String: 'PASSWORD'\n"
+                    "                      1) Environment variable: 'env:<VAR>'\n"
+                    "                      2) The same, base64-encoded: 'env-b64:<VAR>'\n"
+                    "                      3) Base64-encoded value: 'b64:<BASE64>', which other users\n"
+                    "                         can see and decode\n"
+                    "                      4) File: 'file:<PATH>', its first line\n"
+                    "                      5) Aerospike Secret Agent: 'secrets:[<RESOURCE>:]<KEY>'\n"
+                    "                      6) String: 'PASSWORD', which other users can see\n"
+                    "                      A password that starts with one of these prefixes must\n"
+                    "                      be given as 'b64:'. At most 1024 bytes.\n"
                     "                      Default: none\n"
                     "                      User will be prompted on command line if --tls-keyfile-password\n"
                     "                      specified and no password is given.\n");
-	fprintf(stderr, " --tls-certfile=TLS_CERTFILE <path>\n");
+	fprintf(stderr, " --tls-certfile=TLS_CERTFILE\n");
 	fprintf(stderr, "                      Path to the chain file for mutual authentication (if\n"
                     "                      Aerospike Cluster is supporting it).\n");
 	fprintf(stderr, " --tls-cert-blacklist <path>\n");
@@ -1658,73 +1573,119 @@ usage(const char *name)
 	fprintf(stderr, " --tls-crl-checkall   Enable CRL checking for entire certificate chain. An\n"
                 	"                      error occurs if a valid CRL files cannot be found in\n"
                     "                      tls_capath.\n");
+	fprintf(stderr, " --tls-name=TLS_NAME\n");
+	fprintf(stderr, "                      The TLS name of each host that doesn't give one in\n"
+                    "                      --host.\n");
+	fprintf(stderr, " --tls-log-session-info\n");
+	fprintf(stderr, "                      Log TLS session information for each connection.\n");
 
+	fprintf(stderr, "\n[secret-agent]\n");
+	fprintf(stderr, " --sa-address=HOST[:PORT]\n");
+	fprintf(stderr, "                      The Aerospike Secret Agent to get 'secrets:' passwords\n"
+                    "                      from. An IPv6 address with a port goes in brackets.\n"
+                    "                      Default: %s:%s\n", SA_DEFAULT_HOST, SA_DEFAULT_PORT);
+	fprintf(stderr, " --sa-port=PORT       Its port, over one in --sa-address.\n");
+	fprintf(stderr, " --sa-timeout=MS      How long to wait for it, in milliseconds. Default: %d\n",
+			SA_DEFAULT_TIMEOUT_MS);
+	fprintf(stderr, " --sa-ca-file=PATH    The CA certificate file to check its certificate with.\n"
+                    "                      Connects to it with TLS. Default: no TLS\n");
 
-	fprintf(stderr, "[asvalidation]\n");
+	fprintf(stderr, "\n[asvalidation]\n");
 	fprintf(stderr, "  -n, --namespace <namespace>\n");
 	fprintf(stderr, "                      The namespace to be validated. Required.\n");
-	fprintf(stderr, "  -s, --set <set>\n");
-	fprintf(stderr, "                      The set to be validated. Default: all sets.\n");
-	fprintf(stderr, "  -d, --directory <directory>\n");
-	fprintf(stderr, "                      The directory that holds the output files. Required, \n");
-	fprintf(stderr, "                      unless -o.\n");
+	fprintf(stderr, "  -s, --set <set 1>[,<set 2>[,...]]\n");
+	fprintf(stderr, "                      The sets to be validated. Default: all sets.\n");
+	fprintf(stderr, "                      More than one set needs server 5.2 or later.\n");
 	fprintf(stderr, "  -o, --output-file <file>\n");
-	fprintf(stderr, "                      Write to a single output file. Use - for stdout.\n");
-	fprintf(stderr, "                      Required, unless -d.\n");
-	fprintf(stderr, "  -F, --file-limit\n");
-	fprintf(stderr, "                      Rotate output files, when their size crosses the given\n");
-	fprintf(stderr, "                      value (in MiB) Only used when backing up to a directory.\n");
-	fprintf(stderr, "                      Default: 250.\n");
+	fprintf(stderr, "                      The findings report: one JSON line for each record\n");
+	fprintf(stderr, "                      with a finding. Use - for stdout. Required.\n");
+	fprintf(stderr, "  --include-bin-data\n");
+	fprintf(stderr, "                      Add each reported bin's bytes, as read before any\n");
+	fprintf(stderr, "                      fix, to the report, base64-encoded.\n");
 	fprintf(stderr, "  -L, --records-per-second <rps>\n");
 	fprintf(stderr, "                      Limit returned records per second (rps) rate for each server.\n");
+	fprintf(stderr, "                      With --recheck, the records read from the whole cluster.\n");
 	fprintf(stderr, "                      Do not apply rps limit if records-per-second is zero.\n");
 	fprintf(stderr, "                      Default: 0.\n");
-	fprintf(stderr, "  -v, --verbose\n");
-	fprintf(stderr, "                      Enable more detailed logging.\n");
-	fprintf(stderr, "  -C, --compact\n");
-	fprintf(stderr, "                      Do not apply base-64 encoding to BLOBs; results in smaller\n");
-	fprintf(stderr, "                      output files.\n");
 	fprintf(stderr, "  -B, --bin-list <bin 1>[,<bin 2>[,...]]\n");
 	fprintf(stderr, "                      Only include the given bins in the validation.\n");
 	fprintf(stderr, "                      Default: include all bins.\n");
-	fprintf(stderr, "  -w, --parallel <# nodes>\n");
-	fprintf(stderr, "                      Maximal number of nodes validated in parallel. Default: 10.\n");
+	fprintf(stderr, "  -w, --parallel <n>\n");
+	fprintf(stderr, "                      How many scans run at once. With --node-list, the\n");
+	fprintf(stderr, "                      number of nodes. Default: 10. Otherwise, the\n");
+	fprintf(stderr, "                      partitions split into this many ranges, or the\n");
+	fprintf(stderr, "                      --partition-list filters, each scan reading from\n");
+	fprintf(stderr, "                      every node at once, so each node serves this many\n");
+	fprintf(stderr, "                      scans. Default: 1. --records-per-second is divided\n");
+	fprintf(stderr, "                      among them. At most 256 divided by the number of\n");
+	fprintf(stderr, "                      nodes run at once: all up to 8 on 32 nodes, and\n");
+	fprintf(stderr, "                      fewer past that, with a warning. With --recheck,\n");
+	fprintf(stderr, "                      the number of batches read at once.\n");
+	fprintf(stderr, "  --prefer-racks <rack id 1>[,<rack id 2>[,...]]\n");
+	fprintf(stderr, "                      Read each partition from a node on these racks,\n");
+	fprintf(stderr, "                      in this order of preference, when one holds it.\n");
+	fprintf(stderr, "                      Cannot be used with --node-list.\n");
+	fprintf(stderr, "  --recheck <file>\n");
+	fprintf(stderr, "                      Read the records a findings report names, by digest,\n");
+	fprintf(stderr, "                      instead of scanning, and check and fix them as a scan\n");
+	fprintf(stderr, "                      would. - reads the report from stdin. Cannot be used\n");
+	fprintf(stderr, "                      with -s, -X, -l, -B, --max-records or --prefer-racks.\n");
+	fprintf(stderr, "                      NOT allowed in configuration file\n");
+	fprintf(stderr, "  --max-records <n>\n");
+	fprintf(stderr, "                      Check at most about n records, divided among the\n");
+	fprintf(stderr, "                      scans, then among the nodes. Default: all records.\n");
 	fprintf(stderr, "  -l, --node-list     <IP addr 1>:<port 1>[,<IP addr 2>:<port 2>[,...]]\n");
 	fprintf(stderr, "                      <IP addr 1>:<TLS_NAME 1>:<port 1>[,<IP addr 2>:<TLS_NAME 2>:<port 2>[,...]]\n");
 	fprintf(stderr, "                      Validate the given cluster nodes only. Default: validate the \n");
 	fprintf(stderr, "                      whole cluster.\n");
 	fprintf(stderr, "  -X, --partition-list <filter[,<filter>[...]]>\n");
-	fprintf(stderr, "                      List of partitions to back up. Partition filters can be ranges, individual partitions, or \n");
+	fprintf(stderr, "                      List of partitions to validate. Partition filters can be ranges, individual partitions, or \n");
 	fprintf(stderr, "                      records after a specific digest within a single partition.\n");
-	fprintf(stderr, "                      Note: each partition filter is an individual task which cannot be parallelized, so you can only\n");
-	fprintf(stderr, "                      achieve as much parallelism as there are partition filters. You may increase parallelism by dividing up\n");
-	fprintf(stderr, "                      partition ranges manually.\n");
+	fprintf(stderr, "                      A single range is split into up to --parallel ranges, as the whole\n");
+	fprintf(stderr, "                      namespace is. A digest, or each of several filters, is one scan.\n");
 	fprintf(stderr, "                      Filter: <begin partition>[-<partition count>]|<digest>\n");
 	fprintf(stderr, "                      begin partition: 0-4095\n");
 	fprintf(stderr, "                      partition count: 1-4096 Default: 1\n");
 	fprintf(stderr, "                      digest: base64 encoded string\n");
 	fprintf(stderr, "                      Examples: 0-1000, 1000-1000, 2222, EjRWeJq83vEjRRI0VniavN7xI0U=\n");
 	fprintf(stderr, "                      Default: 0-4096 (all partitions)\n");
-	fprintf(stderr, "  -m, --machine <path>\n");
-	fprintf(stderr, "                      Output machine-readable status updates to the given path, \n");
-	fprintf(stderr,"                       typically a FIFO.\n");
-	fprintf(stderr, "  -N, --nice <bandwidth>\n");
-	fprintf(stderr, "                      The limit for write storage bandwidth in MiB/s.\n");
+	fprintf(stderr, "                      NOT allowed in configuration file\n");
 
 	fprintf(stderr, "\n\n");
 	fprintf(stderr, "Default configuration files are read from the following files in the given order:\n");
 	fprintf(stderr, "/etc/aerospike/astools.conf ~/.aerospike/astools.conf\n");
-	fprintf(stderr, "The following sections are read: (cluster asvalidation include)\n");
+	fprintf(stderr, "The following sections are read: (cluster asvalidation secret-agent include)\n");
 	fprintf(stderr, "The following options effect configuration file behavior\n");
 	fprintf(stderr, " --no-config-file \n");
 	fprintf(stderr, "                      Do not read any config file. Default: disabled\n");
 	fprintf(stderr, " --instance <name>\n");
-	fprintf(stderr, "                      Section with these instance is read. e.g in case instance `a` is specified\n");
-	fprintf(stderr, "                      sections cluster_a, asvalidation_a is read.\n");
+	fprintf(stderr, "                      Read the sections of this instance. With instance `a`,\n");
+	fprintf(stderr, "                      cluster_a is read in place of cluster, and asvalidation_a\n");
+	fprintf(stderr, "                      and secret-agent_a in place of asvalidation and\n");
+	fprintf(stderr, "                      secret-agent when the file has them.\n");
 	fprintf(stderr, " --config-file <path>\n");
 	fprintf(stderr, "                      Read this file after default configuration file.\n");
 	fprintf(stderr, " --only-config-file <path>\n");
 	fprintf(stderr, "                      Read only this configuration file.\n");
+	fprintf(stderr, " --fail-on-skipped\n");
+	fprintf(stderr, "                      Stop, before a password is read or asvalidation\n");
+	fprintf(stderr, "                      connects, when a config file was skipped: a default\n");
+	fprintf(stderr, "                      file, or one in an include directory, that couldn't be\n");
+	fprintf(stderr, "                      read, one in an include directory that isn't a regular\n");
+	fprintf(stderr, "                      file, or a directory in one that can't be opened. In a\n");
+	fprintf(stderr, "                      config file: fail-on-skipped = true, in [asvalidation].\n");
+	fprintf(stderr, "                      Default: false\n");
+	fprintf(stderr, "A file that --config-file, --only-config-file or [include] file names must be\n");
+	fprintf(stderr, "read, and a directory that [include] directory names must be opened, and\n");
+	fprintf(stderr, "[include]s nest at most three deep. Any file that is read must load whole:\n");
+	fprintf(stderr, "an error stops the run. A file in an include directory that can't be read or\n");
+	fprintf(stderr, "isn't a regular file, or a directory in one that can't be opened, is skipped,\n");
+	fprintf(stderr, "and then a secrets: password isn't fetched.\n");
+	fprintf(stderr, "An include directory's files are read in the order of their paths, sorted\n");
+	fprintf(stderr, "byte by byte, so where two set the same key, the one whose path sorts last\n");
+	fprintf(stderr, "wins. Files an editor or a package manager leaves there are passed over: vim's\n");
+	fprintf(stderr, "swap files (.NAME.swp), emacs' .#NAME and #NAME#, and names that end with '~',\n");
+	fprintf(stderr, ".rpmsave, .rpmnew, .rpmorig, .dpkg-old, .dpkg-new or .dpkg-dist.\n");
 }
 
 ///
@@ -1751,6 +1712,8 @@ main(int32_t argc, char **argv)
 		{ "vector-fix", no_argument, NULL, VECTOR_FIX_OPT },
 		{ "vector-check-only", no_argument, NULL, VECTOR_ONLY_OPT },
 		{ "fail-on-vector", no_argument, NULL, VECTOR_FAIL_OPT },
+		{ "fail-on-invalid-keys", no_argument, NULL, INVALID_KEYS_FAIL_OPT },
+		{ "language-blob-fix", no_argument, NULL, LANG_FIX_OPT },
 
 		// Config options
 		{ "host", required_argument, 0, 'h'},
@@ -1783,36 +1746,63 @@ main(int32_t argc, char **argv)
 		{ "tls-keyfile", required_argument, NULL, TLS_OPT_KEY_FILE },
 		{ "tls-keyfile-password", optional_argument, NULL, TLS_OPT_KEY_FILE_PASSWORD },
 		{ "tls-certfile", required_argument, NULL, TLS_OPT_CERT_FILE },
+		{ "tls-name", required_argument, NULL, TLS_OPT_NAME },
+		// The spellings the documentation uses, beside the ones above.
+		{ "tls-log-session-info", no_argument, NULL, TLS_OPT_LOG_SESSION_INFO },
+		{ "tls-crl-checkall", no_argument, NULL, TLS_OPT_CRL_CHECK_ALL },
+		{ "tls-cert-blacklist", required_argument, NULL, TLS_OPT_CERT_BLACK_LIST },
 
-		// asbackup section in config file
-		{ "compact", no_argument, NULL, 'C' },
+		// secret-agent section in config file
+		{ "sa-address", required_argument, NULL, SA_OPT_ADDRESS },
+		{ "sa-port", required_argument, NULL, SA_OPT_PORT },
+		{ "sa-timeout", required_argument, NULL, SA_OPT_TIMEOUT },
+		{ "sa-ca-file", required_argument, NULL, SA_OPT_CA_FILE },
+		{ "sa-cafile", required_argument, NULL, SA_OPT_CAFILE },
+
+		// asvalidation section in config file
 		{ "parallel", required_argument, NULL, 'w' },
 		{ "bin-list", required_argument, NULL, 'B' },
 		{ "services-alternate", no_argument, NULL, 'S' },
 		{ "namespace", required_argument, NULL, 'n' },
 		{ "set", required_argument, NULL, 's' },
-		{ "directory", required_argument, NULL, 'd' },
 		{ "output-file", required_argument, NULL, 'o' },
-		{ "file-limit", required_argument, NULL, 'F' },
+		{ "include-bin-data", no_argument, NULL, INCLUDE_BIN_DATA_OPT },
+		{ "prefer-racks", required_argument, NULL, PREFER_RACKS_OPT },
+		{ "max-records", required_argument, NULL, MAX_RECORDS_OPT },
+		{ "recheck", required_argument, NULL, RECHECK_OPT },
+		{ "fail-on-skipped", no_argument, NULL, FAIL_ON_SKIPPED_OPT },
 		{ "remove-files", no_argument, NULL, 'r' },
 		{ "partition-list", required_argument, NULL, 'X' },
 		{ "node-list", required_argument, NULL, 'l' },
 		{ "records-per-second", required_argument, NULL, 'L' },
-		{ "machine", required_argument, NULL, 'm' },
-		{ "nice", required_argument, NULL, 'N' },
+
+		// Removed in 3.0. Their handlers exit with an error that names the
+		// replacement, or for --compact, the reason. The arguments are
+		// optional, so that the error shows without one too.
+		{ "machine", optional_argument, NULL, 'm' },
+		{ "directory", optional_argument, NULL, 'd' },
+		{ "file-limit", optional_argument, NULL, 'F' },
+		{ "nice", optional_argument, NULL, 'N' },
+		{ "compact", no_argument, NULL, 'C' },
 		{ NULL, 0, NULL, 0 }
 	};
 
 
 	int32_t res = EXIT_FAILURE;
+	char *node_host = NULL;
+	const char *sa_address = NULL;
+	const char *sa_port = NULL;
+	// --sa-ca-file, and asbackup's spelling, --sa-cafile, which it beats.
+	const char *sa_ca_file = NULL;
+	const char *sa_cafile = NULL;
 
+	log_init();
 	enable_client_log();
 
 	backup_config conf;
 	memset(&conf, 0, sizeof(backup_config));
 	config_default(&conf);
 
-	conf.encoder = &(backup_encoder){text_put_record};
 
 	as_policy_scan policy;
 	as_policy_scan_init(&policy);
@@ -1826,7 +1816,7 @@ main(int32_t argc, char **argv)
 
 	int32_t opt;
 	uint64_t tmp;
-	const char *optstring = "-h:Sp:A:U:P::n:s:d:o:F:rvxCB:w:l:m:eN:RIVZL:X:";
+	const char *optstring = "-h:Sp:A:U:P::n:s:d::o:F::rvCB:w:l:m::N::VZL:X:";
 
 	// option string should start with '-' to avoid argv permutation
 	// we need same argv sequence in third check to support space separated optional argument value
@@ -1847,6 +1837,13 @@ main(int32_t argc, char **argv)
 	char *config_fname = NULL;
 	bool read_conf_files = true;
 	bool read_only_conf_file = false;
+	// Which of the options that choose what a scan reads, which --recheck
+	// refuses, were on the command line rather than from a config file.
+	bool cli_set = false;
+	bool cli_node_list = false;
+	bool cli_max_records = false;
+	bool cli_prefer_racks = false;
+	bool cli_bin_list = false;
 	char *instance = NULL;
 
 	// Reset to optind (internal variable)
@@ -1876,19 +1873,19 @@ main(int32_t argc, char **argv)
 	if (read_conf_files) {
 		if (read_only_conf_file) {
 			if (! config_from_file(&conf, instance, config_fname, 0)) {
-				return false;
+				goto cleanup1;
 			}
 		}
 		else {
 			if (! config_from_files(&conf, instance, config_fname)) {
-				return false;
+				goto cleanup1;
 			}
 		}
 	}
 	else {
 		if (read_only_conf_file) {
 			fprintf(stderr, "--no-config-file and only-config-file are mutually exclusive option. Please enable only one.\n");
-			return false;
+			goto cleanup1;
 		}
 	}
 
@@ -1942,24 +1939,20 @@ main(int32_t argc, char **argv)
 			break;
 
 		case 's':
-			as_strncpy(scan.set, optarg, AS_SET_MAX_SIZE);
+			cf_free(conf.set_list);
+			conf.set_list = safe_strdup(optarg);
+			cli_set = true;
 			break;
 
 		case 'd':
-			conf.directory = optarg;
-			break;
+		case 'F':
+			err("%s was removed in asvalidation 3.0. Write the output to one "
+					"file with -o, or to stdout with -o -.",
+					opt == 'd' ? "--directory (-d)" : "--file-limit (-F)");
+			goto cleanup1;
 
 		case 'o':
 			conf.output_file = optarg;
-			break;
-
-		case 'F':
-			if (! better_atoi(optarg, &tmp) || tmp < 1) {
-				err("Invalid file limit value %s", optarg);
-				goto cleanup1;
-			}
-
-			conf.file_limit = tmp * 1024 * 1024;
 			break;
 
 		case 'r':
@@ -1967,7 +1960,7 @@ main(int32_t argc, char **argv)
 			break;
 
 		case 'L':
-			if (! better_atoi(optarg, &tmp)) {
+			if (! better_atoi(optarg, &tmp) || tmp > UINT32_MAX) {
 				err("Invalid records-per-second value %s", optarg);
 				goto cleanup1;
 			}
@@ -1981,11 +1974,15 @@ main(int32_t argc, char **argv)
 			break;
 
 		case 'C':
-			conf.compact = true;
-			break;
+			err("--compact (-C) was removed in asvalidation 3.0. The report holds "
+					"bin values only with --include-bin-data, which base64-encodes "
+					"them.");
+			goto cleanup1;
 
 		case 'B':
+			cf_free(conf.bin_list);
 			conf.bin_list = safe_strdup(optarg);
+			cli_bin_list = true;
 			break;
 
 		case 'X':
@@ -2002,21 +1999,20 @@ main(int32_t argc, char **argv)
 			break;
 
 		case 'l':
+			cf_free(conf.node_list);
 			conf.node_list = safe_strdup(optarg);
+			cli_node_list = true;
 			break;
 
 		case 'm':
-			conf.machine = optarg;
-			break;
+			err("--machine (-m) was removed in asvalidation 3.0. Redirect "
+					"standard error to read the JSON status and summary lines.");
+			goto cleanup1;
 
 		case 'N':
-			if (! better_atoi(optarg, &tmp) || tmp < 1) {
-				err("Invalid bandwidth value %s", optarg);
-				goto cleanup1;
-			}
-
-			conf.bandwidth = tmp * 1024 * 1024;
-			break;
+			err("--nice (-N) was removed in asvalidation 3.0. Limit the scan "
+					"with --records-per-second (-L).");
+			goto cleanup1;
 
 		case 'S':
 			conf.use_services_alternate = true;
@@ -2054,6 +2050,16 @@ main(int32_t argc, char **argv)
 			conf.tls.cert_blacklist = safe_strdup(optarg);
 			break;
 
+		case TLS_OPT_NAME:
+			conf.tls_name = safe_strdup(optarg);
+			break;
+
+		case PREFER_RACKS_OPT:
+			cf_free(conf.prefer_racks);
+			conf.prefer_racks = safe_strdup(optarg);
+			cli_prefer_racks = true;
+			break;
+
 		case TLS_OPT_LOG_SESSION_INFO:
 			conf.tls.log_session_info = true;
 			break;
@@ -2089,6 +2095,31 @@ main(int32_t argc, char **argv)
 		case CONFIG_FILE_OPT_ONLY_CONFIG_FILE:
 			break;
 
+		case SA_OPT_ADDRESS:
+			sa_address = optarg;
+			break;
+
+		case SA_OPT_PORT:
+			sa_port = optarg;
+			break;
+
+		case SA_OPT_TIMEOUT:
+			if (! sa_config_set_timeout(&conf.sa, optarg)) {
+				err("Invalid --sa-timeout value %s; it must be %s", optarg,
+						sa_config_expected("sa-timeout"));
+				goto cleanup1;
+			}
+			break;
+
+		case SA_OPT_CAFILE:
+			err("Warning: --sa-cafile is deprecated. Use --sa-ca-file.");
+			sa_cafile = optarg;
+			break;
+
+		case SA_OPT_CA_FILE:
+			sa_ca_file = optarg;
+			break;
+
 		case CDT_FIX_OPT:
 			conf.cdt_fix = true;
 			break;
@@ -2109,12 +2140,43 @@ main(int32_t argc, char **argv)
 			conf.vector_fix = true;
 			break;
 
+		case LANG_FIX_OPT:
+			conf.lang_fix = true;
+			break;
+
 		case VECTOR_ONLY_OPT:
 			conf.vector_only = true;
 			break;
 
 		case VECTOR_FAIL_OPT:
 			conf.fail_on_vector = true;
+			break;
+
+		case INVALID_KEYS_FAIL_OPT:
+			conf.fail_on_invalid_keys = true;
+			break;
+
+		case INCLUDE_BIN_DATA_OPT:
+			conf.include_bin_data = true;
+			break;
+
+		case MAX_RECORDS_OPT:
+			if (! better_atoi(optarg, &tmp) || tmp < 1) {
+				err("Invalid max-records value %s; it must be at least 1", optarg);
+				goto cleanup1;
+			}
+
+			conf.max_records = tmp;
+			cli_max_records = true;
+			break;
+
+		case RECHECK_OPT:
+			cf_free(conf.recheck_file);
+			conf.recheck_file = safe_strdup(optarg);
+			break;
+
+		case FAIL_ON_SKIPPED_OPT:
+			conf.fail_on_skipped = true;
 			break;
 
 		default:
@@ -2125,6 +2187,63 @@ main(int32_t argc, char **argv)
 
 	if (optind < argc) {
 		err("Unexpected trailing argument %s", argv[optind]);
+		goto cleanup1;
+	}
+
+	// Before a password is read or asked for, a Secret Agent is asked, or the
+	// cluster is reached. A skipped file may have held the TLS settings. The
+	// error names the first one skipped; a "Skipped config file" or "cannot
+	// read config file" line names each.
+	if (conf.fail_on_skipped && conf.sa.skipped_file != NULL) {
+		err("Config file %s was skipped, and fail-on-skipped is set",
+				conf.sa.skipped_file);
+		goto cleanup1;
+	}
+
+	// --recheck reads the records a report names, so the options that choose
+	// what a scan reads don't apply, and are refused on the command line. A
+	// config file other runs share can set them too: its set, max-records and
+	// prefer-racks are passed over, but its node-list and bin_list are
+	// refused, since without them the run would connect elsewhere or check
+	// bins the report's run skipped.
+	if (conf.recheck_file != NULL) {
+		const char *other = cli_set ? "--set" :
+				conf.partition_str != NULL ? "--partition-list" :
+				cli_node_list ? "--node-list" :
+				cli_max_records ? "--max-records" :
+				cli_prefer_racks ? "--prefer-racks" :
+				cli_bin_list ? "--bin-list" :
+				conf.node_list != NULL ? "node-list from a config file" :
+				conf.bin_list != NULL ? "bin_list from a config file" : NULL;
+
+		if (other != NULL) {
+			err("--recheck reads the records a report names, so it can't be "
+					"used with %s", other);
+			goto cleanup1;
+		}
+
+		cf_free(conf.set_list);
+		conf.set_list = NULL;
+		cf_free(conf.prefer_racks);
+		conf.prefer_racks = NULL;
+		conf.max_records = 0;
+	}
+
+	const char *ca_opt = sa_ca_file != NULL ? "sa-ca-file" : "sa-cafile";
+	const char *ca_file = sa_ca_file != NULL ? sa_ca_file : sa_cafile;
+
+	if (ca_file != NULL && ! sa_config_set_ca_file(&conf.sa, ca_file)) {
+		err("Invalid --%s value; it must be %s", ca_opt,
+				sa_config_expected("sa-ca-file"));
+		goto cleanup1;
+	}
+
+	const char *bad_sa = sa_config_set_address(&conf.sa, sa_address, sa_port);
+
+	if (bad_sa != NULL) {
+		err("Invalid --%s value %s; it must be %s", bad_sa,
+				strcmp(bad_sa, "sa-port") == 0 ? sa_port : sa_address,
+				sa_config_expected(bad_sa));
 		goto cleanup1;
 	}
 
@@ -2146,17 +2265,35 @@ main(int32_t argc, char **argv)
 		goto cleanup1;
 	}
 
-	int32_t out_count = 0;
-	out_count += conf.directory != NULL ? 1 : 0;
-	out_count += conf.output_file != NULL ? 1 : 0;
-
-	if (out_count > 1) {
-		err("Invalid options: --directory and --output-file are mutually exclusive.");
+	if (conf.set_list != NULL && ! parse_set_list(conf.set_list, &conf.sets_v)) {
 		goto cleanup1;
 	}
 
-	if (out_count == 0) {
-		err("Please specify a directory (-d), an output file (-o).");
+	// One set is a set scan. More are a namespace scan, with a filter that
+	// passes only their records.
+	if (conf.sets_v.size == 1) {
+		as_strncpy(scan.set, as_vector_get(&conf.sets_v, 0), AS_SET_MAX_SIZE);
+	}
+	else if (conf.sets_v.size > 1) {
+		conf.set_filter = set_filter_exp(&conf.sets_v);
+		policy.base.filter_exp = conf.set_filter;
+	}
+
+	if (conf.output_file == NULL) {
+		err("Please specify an output file (-o), or - for stdout.");
+		goto cleanup1;
+	}
+
+	struct stat out_st;
+
+	if (strcmp(conf.output_file, "-") != 0 &&
+			stat(conf.output_file, &out_st) == 0 && S_ISDIR(out_st.st_mode)) {
+		err("%s is a directory. -o takes a file path, such as %s/report.ndjson.",
+				conf.output_file, conf.output_file);
+		goto cleanup1;
+	}
+
+	if (strcmp(conf.output_file, "-") != 0 && ! output_path_ok(conf.output_file)) {
 		goto cleanup1;
 	}
 
@@ -2178,9 +2315,60 @@ main(int32_t argc, char **argv)
 		conf.check_map_keys = false;
 	}
 
+	if (conf.lang_fix && (conf.cdt_depth_only || conf.vector_only)) {
+		err("Invalid options: --language-blob-fix needs the language blob check, "
+				"which --cdt-check-depth-only and --vector-check-only skip.");
+		goto cleanup1;
+	}
+
+	if (conf.fail_on_invalid_keys && ! conf.check_map_keys) {
+		err("Invalid options: --fail-on-invalid-keys needs the map key check, "
+				"which --no-cdt-check-map-keys and --vector-check-only skip.");
+		goto cleanup1;
+	}
+
 	if (conf.node_list != NULL && conf.partition_str != NULL) {
 		err("node-list is mutually exclusive with partition-list");
 		goto cleanup1;
+	}
+
+	// Racks apply to partition scans only, and -l scans the nodes it names.
+	if (conf.node_list != NULL && conf.prefer_racks != NULL) {
+		err("prefer-racks is mutually exclusive with node-list");
+		goto cleanup1;
+	}
+
+	if (conf.prefer_racks != NULL && ! parse_rack_ids(conf.prefer_racks, NULL)) {
+		goto cleanup1;
+	}
+
+	if (conf.recheck_file != NULL) {
+		bool from_stdin = strcmp(conf.recheck_file, "-") == 0;
+		FILE *in = from_stdin ? stdin : fopen(conf.recheck_file, "r");
+
+		if (in == NULL) {
+			err_code("Error while opening %s", conf.recheck_file);
+			goto cleanup1;
+		}
+
+		bool loaded = recheck_load(in, from_stdin ? "standard input" :
+				conf.recheck_file, scan.ns, &conf.recheck_v);
+
+		if (! from_stdin) {
+			fclose(in);
+		}
+
+		if (! loaded) {
+			goto cleanup1;
+		}
+
+	}
+
+	// --parallel counts the nodes scanned at once with -l, and the partition
+	// ranges otherwise, each of which reads from every node at once.
+	if (conf.parallel == 0) {
+		conf.parallel = conf.node_list != NULL ? DEFAULT_PARALLEL :
+				DEFAULT_PARALLEL_RANGES;
 	}
 
 	node_spec *node_specs = NULL;
@@ -2196,24 +2384,13 @@ main(int32_t argc, char **argv)
 			goto cleanup2;
 		}
 
-		conf.host = node_specs[0].addr_string;
+		node_host = node_spec_host(&node_specs[0]);
+		conf.host = node_host;
 		conf.port = ntohs(node_specs[0].port);
 
-		if (node_specs[0].family == AF_INET6) {
-			char *dup;
-			sprintf(conf.host, "%s%s%s", "[", (dup = strdup(conf.host)), "]");
-			free(dup);
-		}
-
-		if (node_specs[0].tls_name_str != NULL &&
-				strcmp(node_specs[0].tls_name_str, "")) {
-			strcat(conf.host, ":");
-			strcat(conf.host, node_specs[0].tls_name_str);
-
-			for (uint32_t i = 0; i < n_node_specs; i++) {
-				cf_free(node_specs[i].tls_name_str);
-				node_specs[i].tls_name_str = NULL;
-			}
+		for (uint32_t i = 0; i < n_node_specs; i++) {
+			cf_free(node_specs[i].tls_name_str);
+			node_specs[i].tls_name_str = NULL;
 		}
 	}
 	else if (conf.partition_str != NULL) {
@@ -2222,7 +2399,9 @@ main(int32_t argc, char **argv)
 		}
 
 		if (! parse_partition_list(conf.partition_str, &conf.filters_v)) {
-			err("Error while parsing partition-list '%s'", conf.partition_str);
+			err("Error while parsing partition-list '%.*s%s'",
+					err_name_len(conf.partition_str), conf.partition_str,
+					err_name_more(conf.partition_str));
 			goto cleanup1;
 		}
 	}
@@ -2230,23 +2409,35 @@ main(int32_t argc, char **argv)
 	signal(SIGINT, sig_hand);
 	signal(SIGTERM, sig_hand);
 
-	inf("Starting validation of %s (namespace: %s, set: %s, bins: %s) to %s",
-			conf.host, scan.ns, scan.set[0] == 0 ? "[all]" : scan.set,
+	// The banner, the one plain line before the status lines.
+	char banner[1024];
+	char sets_str[512];
+
+	if (conf.recheck_file != NULL) {
+		snprintf(sets_str, sizeof(sets_str), "[from %s]",
+				strcmp(conf.recheck_file, "-") == 0 ? "stdin" : conf.recheck_file);
+	}
+	else {
+		format_set_list(&conf.sets_v, sets_str, sizeof(sets_str));
+	}
+	snprintf(banner, sizeof(banner),
+			"validation of %s (namespace: %s, set: %s, bins: %s) to %s",
+			conf.host, scan.ns, sets_str,
 			conf.bin_list == NULL ? "[all]" : conf.bin_list,
-			conf.output_file != NULL ?
-					strcmp(conf.output_file, "-") == 0 ?
-							"[stdout]" : conf.output_file :
-							conf.directory != NULL ? conf.directory : "[none]");
+			strcmp(conf.output_file, "-") == 0 ? "[stdout]" : conf.output_file);
+	log_raw(banner);
+
+	// After the banner, which a script reads first. A report from a run with
+	// no findings is empty, but so is the input of a pipeline that failed
+	// before it wrote anything.
+	if (conf.recheck_file != NULL && conf.recheck_v.size == 0) {
+		err("Warning: %s names no records, so none are read",
+				strcmp(conf.recheck_file, "-") == 0 ? "standard input" :
+				conf.recheck_file);
+	}
 
 	if (conf.bin_list != NULL && !init_scan_bins(conf.bin_list, &scan)) {
 		err("Error while setting scan bin list");
-		goto cleanup2;
-	}
-
-	FILE *mach_fd = NULL;
-
-	if (conf.machine != NULL && (mach_fd = fopen(conf.machine, "a")) == NULL) {
-		err_code("Error while opening machine-readable file %s", conf.machine);
 		goto cleanup2;
 	}
 
@@ -2257,45 +2448,58 @@ main(int32_t argc, char **argv)
 	as_conf.policies.operate.base.error_detail_verbosity =
 			AS_ERROR_DETAIL_MESSAGE;
 	as_conf.use_services_alternate = conf.use_services_alternate;
+	// A partition scan runs its node commands on the client's thread pool, a
+	// thread per node, so the pool caps the scans that run at once on all
+	// nodes together. The client starts every thread at connect, so the pool
+	// gets 32 threads per --parallel scan, up to THREAD_POOL_MAX (256). At most
+	// the pool divided by the nodes then run at once, which the scan plan below
+	// sets, with a warning: every --parallel scan up to 8 on up to 32 nodes.
+	// --recheck's batch reads use the pool too. -l scans each node from its own
+	// thread, without the pool, so it's left as it is.
+	if (conf.node_list == NULL &&
+			(uint32_t)conf.parallel * 32 > as_conf.thread_pool_size) {
+		as_conf.thread_pool_size = (uint32_t)conf.parallel * 32;
+
+		if (as_conf.thread_pool_size > THREAD_POOL_MAX) {
+			as_conf.thread_pool_size = THREAD_POOL_MAX;
+		}
+	}
+
+	uint32_t thread_pool_size = as_conf.thread_pool_size;
 
 	if (! as_config_add_hosts(&as_conf, conf.host, (uint16_t)conf.port)) {
 		err("Invalid conf.host(s) string %s", conf.host);
 		goto cleanup3;
 	}
 
+	set_client_options(&as_conf, &policy, conf.tls_name, conf.prefer_racks);
+
 	if (conf.auth_mode && ! as_auth_mode_from_string(&as_conf.auth_mode,
 			conf.auth_mode)) {
-		err("Invalid authentication mode %s. Allowed values are INTERNAL / EXTERNAL / EXTERNAL_INSECURE\n",
+		err("Invalid authentication mode %s. Allowed values are INTERNAL / EXTERNAL / EXTERNAL_INSECURE / PKI",
 				conf.auth_mode);
 		goto cleanup2;
 	}
 
-	if (conf.user) {
-		if (strcmp(conf.password, DEFAULTPASSWORD) == 0) {
-			conf.password = getpass("Enter Password: ");
-		}
-
-		if (! as_config_set_user(&as_conf, conf.user, conf.password)) {
-			printf("Invalid password for user name `%s`\n", conf.user);
-			goto cleanup2;
-		}
-	}
-
-	if (conf.tls.keyfile && conf.tls.keyfile_pw) {
-		if (strcmp(conf.tls.keyfile_pw, DEFAULTPASSWORD) == 0) {
-			conf.tls.keyfile_pw = getpass("Enter TLS-Keyfile Password: ");
-		}
-
-		if (!tls_read_password(conf.tls.keyfile_pw, &conf.tls.keyfile_pw)) {
-			goto cleanup2;
-		}
+	if (! password_set_config(&as_conf, conf.user, conf.password, &conf.tls,
+			&conf.sa)) {
+		goto cleanup2;
 	}
 
 	memcpy(&as_conf.tls, &conf.tls, sizeof(as_config_tls));
 	memset(&conf.tls, 0, sizeof(conf.tls));
 
+	if (verbose) {
+		ver("TLS: %s, session info %s, CRL check %s", as_conf.tls.enable ?
+				"enabled" : "disabled", as_conf.tls.log_session_info ?
+				"logged" : "not logged", as_conf.tls.crl_check_all ? "all" :
+				as_conf.tls.crl_check ? "leaf" : "off");
+	}
+
 	aerospike as;
 	aerospike_init(&as, &as_conf);
+	// The client copied it.
+	password_wipe(as_conf.password, sizeof(as_conf.password));
 	conf.as = &as;
 	as_error ae;
 
@@ -2306,6 +2510,16 @@ main(int32_t argc, char **argv)
 	if (aerospike_connect(&as, &ae) != AEROSPIKE_OK) {
 		err("Error while connecting to %s:%d - code %d: %s at %s:%d", conf.host, conf.port, ae.code,
 				ae.message, ae.file, ae.line);
+
+		// A pool the host can't start fails the connect. Below the cap, a
+		// lower --parallel asks for fewer threads; -l doesn't size the pool.
+		if (strstr(ae.message, "thread pool") != NULL && conf.node_list == NULL &&
+				thread_pool_size / 32 > 1) {
+			err("The client's thread pool has %u threads, 32 for each --parallel "
+					"scan; a --parallel below %u asks for fewer",
+					thread_pool_size, thread_pool_size / 32);
+		}
+
 		goto cleanup4;
 	}
 
@@ -2320,39 +2534,76 @@ main(int32_t argc, char **argv)
 		goto cleanup5;
 	}
 
-	inf("Processing %u node(s)", n_node_names);
-	atomic_store(&conf.rec_count_total, 0);
-	atomic_store(&conf.byte_count_total, 0);
+	if (verbose) {
+		ver("Processing %u node(s)", n_node_names);
+	}
+
+	if (n_node_names == 0) {
+		err("No nodes left in the cluster");
+		goto cleanup5;
+	}
+
+	if (conf.sets_v.size > 1 &&
+			! check_set_list_servers(&as, node_names, n_node_names)) {
+		goto cleanup5;
+	}
+
+	atomic_store(&conf.rec_count_reported, 0);
+	atomic_store(&conf.report_bytes, 0);
 	atomic_store(&conf.rec_count_checked, 0);
-	conf.byte_count_limit = conf.bandwidth;
 	uint64_t rec_count_estimate;
 
-	if (!get_object_count(&as, scan.ns, scan.set, node_names, n_node_names,
+	if (conf.recheck_file != NULL) {
+		rec_count_estimate = conf.recheck_v.size;
+	}
+	else if (!get_object_count(&as, scan.ns, &conf.sets_v, node_names, n_node_names,
 			&rec_count_estimate)) {
 		err("Error while counting cluster objects");
 		goto cleanup5;
 	}
 
-	conf.rec_count_estimate = rec_count_estimate;
+	// -X scans part of the namespace: expect that share of its records.
+	if (conf.node_list == NULL && conf.filters_v.size > 0) {
+		uint64_t n_partitions = 0;
 
-	inf("Namespace contains %" PRIu64 " record(s)", conf.rec_count_estimate);
+		for (uint32_t i = 0; i < conf.filters_v.size; i++) {
+			n_partitions += ((as_partition_filter *)
+					as_vector_get(&conf.filters_v, i))->count;
+		}
 
-	if (conf.directory != NULL && !clean_directory(conf.directory,
-			conf.remove_files)) {
+		rec_count_estimate = rec_count_estimate * n_partitions / N_PARTITIONS;
+	}
+
+	conf.rec_count_estimate = conf.max_records != 0 &&
+			rec_count_estimate > conf.max_records ?
+			conf.max_records : rec_count_estimate;
+
+	if (verbose) {
+		ver("Expecting %" PRIu64 " record(s)", conf.rec_count_estimate);
+	}
+
+	if (! clean_output_file(conf.output_file, conf.remove_files)) {
 		goto cleanup5;
 	}
 
-	if (conf.output_file != NULL && !clean_output_file(conf.output_file,
-			conf.remove_files)) {
+	FILE *shared_fd = NULL;
+	void *fd_buf = NULL;
+
+	// The validation threads share the report. Open it before the counter
+	// thread starts, so a report that can't be created stops the run without
+	// a progress bar or a summary of a scan that never ran.
+	if (! open_file(conf.output_file, &shared_fd, &fd_buf)) {
+		err("Error while opening shared output file");
 		goto cleanup5;
 	}
 
 	pthread_t counter_thread;
 	counter_thread_args counter_args;
+	cf_clock scan_start_ms = cf_getms();
+	char exit_reason[160] = "";
 	counter_args.conf = &conf;
 	counter_args.node_names = node_names;
 	counter_args.n_node_names = n_node_names;
-	counter_args.mach_fd = mach_fd;
 
 	if (verbose) {
 		ver("Creating counter thread");
@@ -2361,72 +2612,178 @@ main(int32_t argc, char **argv)
 	if (pthread_create(&counter_thread, NULL, counter_thread_func,
 			&counter_args) != 0) {
 		err_code("Error while creating counter thread");
+		close_file(&shared_fd, &fd_buf);
 		goto cleanup5;
 	}
 
-	pthread_t backup_threads[MAX_PARALLEL];
-	uint32_t n_threads = (uint32_t)conf.parallel > n_node_names ? n_node_names :
+	// The jobs: with -l, a node scan of each listed node; otherwise a partition
+	// scan of each -X filter. The whole namespace, or a single -X range, is
+	// split into --parallel ranges. A partition scan reads from every node at
+	// once.
+	bool by_node = conf.node_list != NULL;
+	as_vector *filters = &conf.filters_v;
+	uint32_t first = 0;
+	uint32_t count = N_PARTITIONS;
+	bool recheck = conf.recheck_file != NULL;
+	bool split = ! by_node && ! recheck && filters->size == 0;
+
+	if (! by_node && filters->size == 1) {
+		as_partition_filter *f = as_vector_get(filters, 0);
+
+		split = ! f->digest.init;
+		first = f->begin;
+		count = f->count;
+
+		if (split) {
+			as_vector_destroy(filters);
+		}
+	}
+
+	if (split) {
+		uint32_t n = (uint32_t)conf.parallel < count ? (uint32_t)conf.parallel :
+				count;
+
+		as_vector_init(filters, sizeof(as_partition_filter), n);
+
+		for (uint32_t i = 0; i < n; i++) {
+			as_partition_filter f;
+			uint32_t part_begin;
+			uint32_t part_count;
+
+			scan_plan_range(first, count, n, i, &part_begin, &part_count);
+			as_partition_filter_set_range(&f, part_begin, part_count);
+			as_vector_append(filters, &f);
+		}
+	}
+
+	uint32_t n_jobs = recheck ?
+			(conf.recheck_v.size + RECHECK_JOB - 1) / RECHECK_JOB :
+			by_node ? n_node_names : filters->size;
+	uint32_t n_threads = (uint32_t)conf.parallel > n_jobs ? n_jobs :
 			(uint32_t)conf.parallel;
+	uint32_t job_rps = policy.records_per_second;
+
+	if (recheck) {
+		// Each batch job reads at its share of --records-per-second.
+		job_rps = scan_plan_rps(policy.records_per_second, &n_threads);
+	}
+	else if (! by_node) {
+		scan.concurrent = true;
+
+		// Each scan takes a pool thread per node.
+		uint32_t pool = as.config.thread_pool_size;
+		uint32_t fit = n_node_names > 1 ? pool / n_node_names : n_threads;
+
+		if (fit == 0) {
+			fit = 1;
+		}
+
+		if (n_threads > fit) {
+			err("Warning: the client's %u threads run %u scans at once on %u "
+					"nodes, not --parallel %u", pool, fit, n_node_names, n_threads);
+			n_threads = fit;
+		}
+
+		// A node serves up to n_threads scans at once.
+		job_rps = scan_plan_rps(policy.records_per_second, &n_threads);
+	}
+
+	pthread_t backup_threads[MAX_PARALLEL];
 	backup_thread_args backup_args;
+	memset(&backup_args, 0, sizeof(backup_args));
 	backup_args.conf = &conf;
-	backup_args.shared_fd = NULL;
-	backup_args.bytes = 0;
+	backup_args.shared_fd = shared_fd;
 	cf_queue *job_queue = cf_queue_create(sizeof (backup_thread_args), true);
 
 	if (job_queue == NULL) {
 		err_code("Error while allocating job queue");
+		close_file(&shared_fd, &fd_buf);
 		goto cleanup6;
 	}
 
-	void *fd_buf = NULL;
-
-	// backing up to a single backup file: open the file now and store the file descriptor in
-	// backup_args.shared_fd; it'll be shared by all backup threads
-	if (conf.output_file != NULL && !open_file(&backup_args.bytes,
-			conf.output_file, conf.scan->ns, 0, &backup_args.shared_fd,
-			&fd_buf)) {
-		err("Error while opening shared output file");
-		goto cleanup7;
-	}
-
 	if (verbose) {
-		ver("Pushing %u job(s) to job queue", n_node_names);
+		ver("Pushing %u job(s) to job queue", n_jobs);
 	}
 
-	if (conf.filters_v.size > 0) {
-		// Create backup task for every partition filter.
-		memset(backup_args.node_name, 0, AS_NODE_NAME_SIZE);
-		backup_args.use_partition_filter = true;
+	uint32_t n_queued = 0;
+	// Partition jobs share --max-records by their partition counts, a digest
+	// counting as one. Node jobs share it evenly.
+	uint32_t *weights = NULL;
 
-		as_vector* v = &conf.filters_v;
+	if (! by_node && conf.max_records != 0) {
+		weights = safe_malloc(n_jobs * sizeof(uint32_t));
 
-		for (uint32_t i = 0; i < v->size; i++) {
-			as_partition_filter* f = as_vector_get(&conf.filters_v, i);
+		for (uint32_t i = 0; i < n_jobs; i++) {
+			weights[i] = ((as_partition_filter *)as_vector_get(filters, i))->count;
+		}
+	}
+
+	for (uint32_t i = 0; i < n_jobs; i++) {
+		// Each job gets its share of --max-records. A cap below the number of
+		// jobs leaves some with none, and those don't run.
+		backup_args.max_records = conf.max_records == 0 ? 0 :
+				scan_plan_quota(conf.max_records, weights, n_jobs, i);
+
+		if (conf.max_records != 0 && backup_args.max_records == 0) {
+			continue;
+		}
+
+		if (recheck) {
+			uint32_t start = i * RECHECK_JOB;
+			uint32_t count = conf.recheck_v.size - start < RECHECK_JOB ?
+					conf.recheck_v.size - start : RECHECK_JOB;
+
+			backup_args.recheck = true;
+			backup_args.batch_start = start;
+			backup_args.batch_count = count;
+			backup_args.records_per_second = job_rps;
+			snprintf(backup_args.label, sizeof(backup_args.label),
+					"report records %u-%u", start + 1, start + count);
+		}
+		else if (by_node) {
+			memcpy(backup_args.node_name, (*node_names)[i], AS_NODE_NAME_SIZE);
+			snprintf(backup_args.label, sizeof(backup_args.label), "node %s",
+					(*node_names)[i]);
+			backup_args.records_per_second = policy.records_per_second;
+		}
+		else {
+			as_partition_filter *f = as_vector_get(filters, i);
 
 			memcpy(&backup_args.filter, f, sizeof(as_partition_filter));
-			snprintf(backup_args.node_name, AS_NODE_NAME_SIZE, "PR%u:%u:%u",
-					i, f->begin, f->count);
+			backup_args.use_partition_filter = true;
+			backup_args.records_per_second = job_rps;
 
-			if (cf_queue_push(job_queue, &backup_args) != CF_QUEUE_OK) {
-				err("Error while queueing backup job");
-				goto cleanup8;
+			if (f->digest.init) {
+				snprintf(backup_args.label, sizeof(backup_args.label),
+						"partition %u after a digest", f->begin);
+			}
+			else if (f->count == 1) {
+				snprintf(backup_args.label, sizeof(backup_args.label),
+						"partition %u", f->begin);
+			}
+			else {
+				snprintf(backup_args.label, sizeof(backup_args.label),
+						"partitions %u-%u", f->begin, f->begin + f->count - 1);
 			}
 		}
 
-		as_vector_destroy(&conf.filters_v);
+		if (cf_queue_push(job_queue, &backup_args) != CF_QUEUE_OK) {
+			err("Error while queueing backup job");
+			cf_free(weights);
+			goto cleanup8;
+		}
+
+		n_queued++;
 	}
-	else {
-		// Create backup task for every node.
-		backup_args.use_partition_filter = false;
 
-		for (uint32_t i = 0; i < n_node_names; ++i) {
-			memcpy(backup_args.node_name, (*node_names)[i], AS_NODE_NAME_SIZE);
+	cf_free(weights);
 
-			if (cf_queue_push(job_queue, &backup_args) != CF_QUEUE_OK) {
-				err("Error while queueing backup job");
-				goto cleanup8;
-			}
-		}
+	if (filters->size > 0) {
+		as_vector_destroy(filters);
+	}
+
+	if (n_threads > n_queued) {
+		n_threads = n_queued;
 	}
 
 	uint32_t n_threads_ok = 0;
@@ -2472,8 +2829,9 @@ cleanup9:
 	if (res == EXIT_SUCCESS && conf.fail_on_cdt_depth &&
 			atomic_load(&conf.cdt_depth_over) +
 					atomic_load(&conf.cdt_depth_over_strict) != 0) {
-		inf("Found lists/maps nested deeper than %u levels, exiting with code %d",
-				conf.cdt_max_depth, EXIT_CDT_DEPTH);
+		snprintf(exit_reason, sizeof(exit_reason), "Exiting with code %d: "
+				"lists or maps are nested deeper than %u levels.", EXIT_CDT_DEPTH,
+				conf.cdt_max_depth);
 		res = EXIT_CDT_DEPTH;
 	}
 
@@ -2487,19 +2845,27 @@ cleanup9:
 	}
 
 	if (res == EXIT_SUCCESS && conf.fail_on_vector && n_vector_findings != 0) {
-		inf("Found malformed vectors or vector bytes in lists/maps, exiting "
-				"with code %d", EXIT_VECTOR);
+		snprintf(exit_reason, sizeof(exit_reason), "Exiting with code %d: "
+				"malformed vectors or vector bytes in lists/maps are left.",
+				EXIT_VECTOR);
 		res = EXIT_VECTOR;
 	}
 
+	if (res == EXIT_SUCCESS && conf.fail_on_invalid_keys &&
+			atomic_load(&conf.cdt_list.cf_invalidkey) +
+					atomic_load(&conf.cdt_map.cf_invalidkey) != 0) {
+		snprintf(exit_reason, sizeof(exit_reason), "Exiting with code %d: "
+				"some map keys are ones that Aerospike Database 7.1 and later refuse.",
+				EXIT_INVALID_KEYS);
+		res = EXIT_INVALID_KEYS;
+	}
+
 cleanup8:
-	if (conf.output_file != NULL && !close_file(&backup_args.shared_fd,
-			&fd_buf)) {
+	if (! close_file(&shared_fd, &fd_buf)) {
 		err("Error while closing shared output file");
 		res = EXIT_FAILURE;
 	}
 
-cleanup7:
 	cf_queue_destroy(job_queue);
 
 cleanup6:
@@ -2514,6 +2880,20 @@ cleanup6:
 		res = EXIT_FAILURE;
 	}
 
+	// A later failure overrides the --fail-on reason.
+	if (res == EXIT_FAILURE) {
+		exit_reason[0] = 0;
+	}
+
+	if (atomic_load(&conf.cdt_dup_unchecked) != 0) {
+		err("Warning: %" PRIu64 " map bin(s) could not be fully checked for "
+				"duplicate keys: too many or too long keys with a NaN inside, "
+				"or out of memory", conf.cdt_dup_unchecked);
+	}
+
+	print_summary(&conf, n_node_names, res != EXIT_FAILURE,
+			cf_getms() - scan_start_ms, exit_reason);
+
 cleanup5:
 	if (node_names != NULL) {
 		cf_free(node_names);
@@ -2522,25 +2902,48 @@ cleanup5:
 	aerospike_close(&as, &ae);
 
 cleanup4:
+	// The client frees its copies of the passwords without wiping them: the
+	// TLS key password is the buffer password_find() returned, and the user's
+	// password was copied in by aerospike_init(), and into config_orig with
+	// AEROSPIKE_CLIENT_CONFIG_URL. The client reads them only to connect, and
+	// from the tend thread, which has stopped by now; the TLS settings aren't
+	// reloaded.
+	password_wipe_client(&as);
 	aerospike_destroy(&as);
 
 cleanup3:
-	if (mach_fd != NULL) {
-		fclose(mach_fd);
-	}
-
 cleanup2:
 	if (node_specs != NULL) {
 		cf_free(node_specs);
 	}
 
 cleanup1:
+	cf_free(node_host);
+	sa_config_destroy(&conf.sa);
+
 	if (conf.node_list != NULL) {
 		cf_free(conf.node_list);
 	}
 
+	if (conf.tls_name != NULL) {
+		cf_free(conf.tls_name);
+	}
+
+	if (conf.prefer_racks != NULL) {
+		cf_free(conf.prefer_racks);
+	}
+
 	if (conf.bin_list != NULL) {
 		cf_free(conf.bin_list);
+	}
+
+	cf_free(conf.set_list);
+	as_vector_destroy(&conf.sets_v);
+	cf_free(conf.recheck_file);
+	recheck_destroy(&conf.recheck_v);
+
+	if (conf.set_filter != NULL) {
+		as_exp_destroy(conf.set_filter);
 	}
 
 	if (conf.tls.cafile != NULL) {
@@ -2567,9 +2970,8 @@ cleanup1:
 		cf_free(conf.tls.keyfile);
 	}
 
-	if (conf.tls.keyfile_pw != NULL) {
-		cf_free(conf.tls.keyfile_pw);
-	}
+	// Set only when the run stopped before the client took it.
+	password_free(conf.tls.keyfile_pw);
 
 	if (conf.tls.certfile != NULL) {
 		cf_free(conf.tls.certfile);
@@ -2596,15 +2998,19 @@ config_default(backup_config *conf)
 	conf->remove_files = false;
 	conf->bin_list = NULL;
 	conf->node_list = NULL;
+	conf->set_list = NULL;
+	as_vector_init(&conf->sets_v, AS_SET_MAX_SIZE, 4);
+	conf->recheck_file = NULL;
+	as_vector_init(&conf->recheck_v, sizeof(recheck_rec), 64);
+	conf->set_filter = NULL;
+	conf->tls_name = NULL;
+	conf->prefer_racks = NULL;
 	conf->partition_str = NULL;
 	memset(&conf->filters_v, 0, sizeof(as_vector));
-	conf->directory = NULL;
 	conf->output_file = NULL;
-	conf->compact = false;
-	conf->parallel = DEFAULT_PARALLEL;
-	conf->machine = NULL;
-	conf->bandwidth = 0;
-	conf->file_limit = DEFAULT_FILE_LIMIT * 1024 * 1024;
+	conf->include_bin_data = false;
+	conf->parallel = 0;
+	conf->max_records = 0;
 
 	conf->check_map_keys = true;
 	conf->cdt_depth_only = false;
@@ -2613,7 +3019,10 @@ config_default(backup_config *conf)
 
 	conf->vector_fix = false;
 	conf->vector_only = false;
+	conf->lang_fix = false;
 	conf->fail_on_vector = false;
+	conf->fail_on_invalid_keys = false;
 
 	memset(&conf->tls, 0, sizeof(as_config_tls));
+	sa_config_init(&conf->sa);
 }

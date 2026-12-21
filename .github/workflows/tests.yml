@@ -2,7 +2,7 @@ name: Tests
 
 on:
   push:
-    branches: [ master ]
+    branches: [ master, "release-*" ]
   pull_request:
 
 permissions:
@@ -13,10 +13,12 @@ defaults:
     shell: bash
 
 env:
-  # The C client asvalidation links. Keep in step with .build.yml. It also
-  # needs the depth-limited deserializer (7.6.0+) that the strict differential
-  # test compares against.
-  C_CLIENT_VERSION: "7.6.2"
+  # The C client asvalidation links. Keep in step with the other workflows and
+  # the README's build steps. It also needs the depth-limited deserializer
+  # (7.6.0+) that the strict differential test compares against.
+  C_CLIENT_VERSION: "8.0.0"
+  # The commit of that tag. It is what's built, since a tag can move.
+  C_CLIENT_SHA: "dd87f5dc0c0708befc00b0417055243c4f41ddf2"
 
 jobs:
   unit:
@@ -28,6 +30,11 @@ jobs:
         with:
           egress-policy: audit
 
+      - name: Set up Python 3.14
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
       - name: Install dependencies
         run: |
           sudo apt-get update -y
@@ -36,6 +43,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          submodules: true
           path: main
           fetch-depth: 0
 
@@ -44,14 +52,14 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: client
-          key: c-client-${{ env.C_CLIENT_VERSION }}-ubuntu-24.04
+          key: c-client-${{ env.C_CLIENT_SHA }}-ubuntu-24.04
 
       - name: Checkout C client
         if: steps.cache-client.outputs.cache-hit != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: aerospike/aerospike-client-c
-          ref: ${{ env.C_CLIENT_VERSION }}
+          ref: ${{ env.C_CLIENT_SHA }}
           submodules: recursive
           path: client
 
@@ -65,13 +73,19 @@ jobs:
         working-directory: main
 
   e2e:
-    name: e2e (server 5.7, 8.0, 8.1 and 8.2)
+    name: e2e (server 4.9.0, 5.7.0, 6.4.0, 7.2.0, 8.0.0, 8.1.2 and 8.2.1)
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
         with:
           egress-policy: audit
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
 
       - name: Install dependencies
         run: |
@@ -81,6 +95,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          submodules: true
           path: main
           fetch-depth: 0
 
@@ -89,14 +104,14 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: client
-          key: c-client-${{ env.C_CLIENT_VERSION }}-ubuntu-24.04
+          key: c-client-${{ env.C_CLIENT_SHA }}-ubuntu-24.04
 
       - name: Checkout C client
         if: steps.cache-client.outputs.cache-hit != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: aerospike/aerospike-client-c
-          ref: ${{ env.C_CLIENT_VERSION }}
+          ref: ${{ env.C_CLIENT_SHA }}
           submodules: recursive
           path: client
 

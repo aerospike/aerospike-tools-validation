@@ -36,6 +36,7 @@ typedef struct fix_value_s {
 	uint32_t sz; // the bytes to write
 	as_bytes_type type; // the type to write them as
 	bool is_cdt; // a list/map; data is a copy to free
+	uint32_t kinds; // CDT_WALK_VECTOR and CDT_WALK_LANG: what the write fixes
 } fix_value;
 
 // The bins each write attempt carries, until one isn't refused. Each round is
@@ -43,7 +44,7 @@ typedef struct fix_value_s {
 typedef enum {
 	ROUND_ALL,
 	ROUND_NO_OTHER, // without lists/maps that hold other findings
-	ROUND_TYPE16, // the type-16 bins only
+	ROUND_SCALAR, // the type-16 and language-blob bins only
 	N_ROUNDS
 } fix_round;
 
@@ -125,11 +126,18 @@ bin_names(fix_value *const *set, uint32_t n, char *out, size_t out_sz)
 	}
 }
 
-// Fills vals with what the fix writes for each finding it can fix, and sets
-// *n_vals. Returns the number of lists/maps it can't fix.
+static inline bool
+is_cdt_type(as_bytes_type type)
+{
+	return type == AS_BYTES_LIST || type == AS_BYTES_MAP;
+}
+
+// Fills vals with what the fix writes for each finding it can fix, for the
+// kinds in 'enabled', and sets *n_vals. Returns the number of list/map kinds
+// it can't fix.
 static uint32_t
-prepare_values(as_vector *findings, uint32_t max_depth, fix_value *vals,
-		uint32_t *n_vals)
+prepare_values(as_vector *findings, uint32_t max_depth, uint32_t enabled,
+		fix_value *vals, uint32_t *n_vals)
 {
 	uint32_t n = 0;
 	uint32_t n_unfixable = 0;
@@ -138,16 +146,25 @@ prepare_values(as_vector *findings, uint32_t max_depth, fix_value *vals,
 		vector_finding *f = as_vector_get(findings, i);
 		as_bytes *b = (as_bytes *)f->bin->valuep;
 		as_bytes_type type = as_bytes_get_type(b);
+		uint32_t want = f->kinds & enabled;
 
-		if (type == AS_BYTES_VECTOR) {
-			// A blob holding the scanned bytes, wrapped without a copy.
-			vals[n++] = (fix_value){ .f = f, .data = as_bytes_get(b),
-					.sz = as_bytes_size(b), .type = AS_BYTES_BLOB };
+		if (want == 0) {
 			continue;
 		}
 
-		if (! cdt_walk_vectors_fixable(f->walk_flags)) {
-			n_unfixable++;
+		if (! is_cdt_type(type)) {
+			// A blob holding the scanned bytes, wrapped without a copy.
+			vals[n++] = (fix_value){ .f = f, .data = as_bytes_get(b),
+					.sz = as_bytes_size(b), .type = AS_BYTES_BLOB,
+					.kinds = want };
+			continue;
+		}
+
+		uint32_t kinds = cdt_walk_fixable(f->walk_flags) & want;
+
+		n_unfixable += (uint32_t)__builtin_popcount(want & ~kinds);
+
+		if (kinds == 0) {
 			continue;
 		}
 
@@ -157,14 +174,14 @@ prepare_values(as_vector *findings, uint32_t max_depth, fix_value *vals,
 
 		memcpy(copy, as_bytes_get(b), sz);
 
-		if (! cdt_walk_fix_vectors(copy, sz, max_depth, &value_sz)) {
+		if (! cdt_walk_fix(copy, sz, max_depth, kinds, &value_sz)) {
 			cf_free(copy);
-			n_unfixable++;
+			n_unfixable += (uint32_t)__builtin_popcount(kinds);
 			continue;
 		}
 
 		vals[n++] = (fix_value){ .f = f, .data = copy, .sz = value_sz,
-				.type = type, .is_cdt = true };
+				.type = type, .is_cdt = true, .kinds = kinds };
 	}
 
 	*n_vals = n;
@@ -179,6 +196,7 @@ apply_value(const fix_value *v)
 	as_bytes *b = (as_bytes *)v->f->bin->valuep;
 
 	v->f->written = true;
+	v->f->fixed_kinds = v->kinds;
 
 	if (! v->is_cdt) {
 		as_bytes_set_type(b, AS_BYTES_BLOB);
@@ -192,6 +210,15 @@ apply_value(const fix_value *v)
 	if (v->sz < sz) {
 		as_bytes_truncate(b, sz - v->sz);
 	}
+}
+
+static void
+set_error(vector_finding *f, as_status status, const char *message)
+{
+	f->status = status;
+	// Cut to fit, as the report's error field is.
+	snprintf(f->error, sizeof(f->error), "%.*s", (int)sizeof(f->error) - 1,
+			message);
 }
 
 // Writes the n values of 'set' in one operation with a generation check. On
@@ -232,12 +259,18 @@ write_set(aerospike *as, as_record *rec, fix_value *const *set, uint32_t n,
 			apply_value(set[i]);
 		}
 	}
-	else if (refused_values(status)) {
+	else {
+		for (uint32_t i = 0; i < n; i++) {
+			set_error(set[i]->f, status, error->message);
+		}
+	}
+
+	if (verbose && refused_values(status)) {
 		char names[BIN_NAMES_SZ];
 
 		bin_names(set, n, names, sizeof(names));
-		inf("Record %s: server refused the vector fix of %s: %d - %s", dig,
-				names, error->code, error->message);
+		ver("Record %s: server refused the vector or language blob fix of "
+				"%s: %d - %s", dig, names, error->code, error->message);
 	}
 
 	as_record_destroy(op_rec);
@@ -312,20 +345,28 @@ done:
 		return true;
 	}
 
-	// An earlier write may have gone through.
+	// An earlier write may have gone through. The others end with this
+	// write's error, whether or not they were in it.
 	bool partly = false;
 
 	for (uint32_t i = 0; i < n_vals; i++) {
 		partly = partly || vals[i].f->written;
+
+		if (! vals[i].f->written) {
+			set_error(vals[i].f, status, error.message);
+		}
 	}
 
 	if (status == AEROSPIKE_ERR_RECORD_GENERATION ||
 			status == AEROSPIKE_ERR_RECORD_NOT_FOUND) {
-		ver("Record %s: updated or deleted since it was read, vector fix %s",
-				dig, partly ? "only partly applied" : "not applied");
+		if (verbose) {
+			ver("Record %s: updated or deleted since it was read, vector or "
+					"language blob fix %s", dig,
+					partly ? "only partly applied" : "not applied");
+		}
 	}
 	else {
-		err("Record %s: vector fix failed%s: %d - %s", dig,
+		err("Record %s: vector or language blob fix failed%s: %d - %s", dig,
 				partly ? ", only partly applied" : "", error.code,
 				error.message);
 	}
@@ -340,53 +381,75 @@ done:
 
 vector_fix_outcome
 vector_fix_record(aerospike *as, as_record *rec, as_vector *findings,
-		uint32_t max_depth, vector_stats *st)
+		uint32_t max_depth, uint32_t enabled, vector_stats *vst,
+		lang_stats *lst)
 {
 	fix_value *vals = safe_malloc(sizeof(fix_value) * findings->size);
 	uint32_t n_vals;
-	uint32_t n_unfixable = prepare_values(findings, max_depth, vals, &n_vals);
+	uint32_t n_unfixable = prepare_values(findings, max_depth, enabled, vals,
+			&n_vals);
 	char dig[DIGEST_STR_SZ];
 
 	digest_str(rec, dig);
 
 	bool known = n_vals == 0 || write_values(as, rec, vals, n_vals, dig);
 
-	uint32_t n_fixed = 0;
-	uint32_t n_failed = 0;
-	uint32_t n_cdt_fixed = 0;
-	uint32_t n_cdt_failed = n_unfixable;
-
 	for (uint32_t i = 0; i < n_vals; i++) {
-		fix_value *v = &vals[i];
-		bool fixed = v->f->written;
-
-		if (v->is_cdt) {
-			n_cdt_fixed += fixed ? 1 : 0;
-			n_cdt_failed += fixed ? 0 : 1;
-			cf_free(v->data);
-		}
-		else {
-			n_fixed += fixed ? 1 : 0;
-			n_failed += fixed ? 0 : 1;
+		if (vals[i].is_cdt) {
+			cf_free(vals[i].data);
 		}
 	}
 
 	cf_free(vals);
 
-	stat_add(&st->fixed, n_fixed);
-	stat_add(&st->fix_failed, n_failed);
-	stat_add(&st->cdt_fixed, n_cdt_fixed);
-	stat_add(&st->cdt_fix_failed, n_cdt_failed);
+	// Each kind of each finding the run fixes counts once, as fixed or
+	// failed, under its kind's counters: [0] for a bin of that kind, [1] for
+	// a list or map that holds it.
+	const struct {
+		uint32_t kind;
+		uint64_t *fixed[2];
+		uint64_t *failed[2];
+	} kinds[] = {
+		{ CDT_WALK_VECTOR, { &vst->fixed, &vst->cdt_fixed },
+				{ &vst->fix_failed, &vst->cdt_fix_failed } },
+		{ CDT_WALK_LANG, { &lst->fixed, &lst->cdt_fixed },
+				{ &lst->fix_failed, &lst->cdt_fix_failed } }
+	};
+	bool vector_left = false;
 
-	if (n_unfixable != 0) {
-		ver("Record %s: %u list/map bin(s) not fixed: vector bytes in an "
-				"ordered list or a map key, or nested too deep, or corrupt",
-				dig, n_unfixable);
+	for (uint32_t i = 0; i < findings->size; i++) {
+		const vector_finding *f = as_vector_get(findings, i);
+		as_bytes_type type = as_bytes_get_type((as_bytes *)f->bin->valuep);
+		uint32_t cdt = is_cdt_type(type) ? 1 : 0;
+
+		for (uint32_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); k++) {
+			uint32_t kind = kinds[k].kind;
+
+			if ((f->kinds & kind) == 0) {
+				continue;
+			}
+
+			bool fixed = (f->fixed_kinds & kind) != 0;
+
+			if (kind == CDT_WALK_VECTOR) {
+				vector_left = vector_left || ! fixed;
+			}
+
+			if ((enabled & kind) != 0) {
+				stat_add(fixed ? kinds[k].fixed[cdt] : kinds[k].failed[cdt], 1);
+			}
+		}
+	}
+
+	if (n_unfixable != 0 && verbose) {
+		ver("Record %s: %u list/map finding(s) not fixed: vector or language "
+				"blob bytes in an ordered list or a map key, or nested too "
+				"deep, or corrupt", dig, n_unfixable);
 	}
 
 	if (! known) {
 		return VECTOR_FIX_UNKNOWN;
 	}
 
-	return n_failed + n_cdt_failed == 0 ? VECTOR_FIX_DONE : VECTOR_FIX_LEFT;
+	return vector_left ? VECTOR_FIX_LEFT : VECTOR_FIX_DONE;
 }

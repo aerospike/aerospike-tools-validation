@@ -3,7 +3,7 @@ Version: @VERSION@
 Section: database
 Priority: optional
 Architecture: @ARCH@
-Depends: libc6 (>= 2.7)
+Depends: libc6 (>= 2.7), libssl3 | libssl3t64
 Conflicts: asvalidation
 Replaces: asvalidation
 Maintainer: Aerospike, Inc. <info@aerospike.net>
