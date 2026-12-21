@@ -23,6 +23,7 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -31,6 +32,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <aerospike/aerospike.h>
@@ -48,6 +50,10 @@
 
 // A CA file larger than this isn't one.
 #define CA_FILE_MAX (1024 * 1024)
+
+// How many lines of a TLS key file to look for "ENCRYPTED" in. Certificates can
+// come before the key.
+#define KEY_LINES_MAX 10000
 
 
 //==========================================================
@@ -422,10 +428,130 @@ from_agent(const char *path, const char *what, size_t max_len,
 	return checked(pw, len, len + 1, what, max_len, "", path);
 }
 
+// Whether the PEM key file needs no password: it can be read, and holds neither
+// an "ENCRYPTED PRIVATE KEY" nor an "ENCRYPTED" Proc-Type header. Logs why if
+// not. Only a regular file is read, and only its first lines: a device can be
+// endless, and a FIFO can block.
+static bool
+key_is_plain(const char *path)
+{
+	// O_NONBLOCK, so that opening a FIFO doesn't wait for its writer.
+	int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	struct stat st;
+	FILE *fp = NULL;
+
+	if (fd < 0 || fstat(fd, &st) != 0 ||
+			(S_ISREG(st.st_mode) && (fp = fdopen(fd, "r")) == NULL)) {
+		err("Can't open the TLS key file %.*s%s: %s", err_name_len(path), path,
+				err_name_more(path), strerror(errno));
+
+		if (fd >= 0) {
+			close(fd);
+		}
+
+		return false;
+	}
+
+	if (fp == NULL) {
+		close(fd);
+		err("No TLS key password was given, and the TLS key file %.*s%s isn't a "
+				"regular file, so it isn't read to see whether it needs one",
+				err_name_len(path), path, err_name_more(path));
+		return false;
+	}
+
+	char line[256];
+	bool encrypted = false;
+
+	for (uint32_t i = 0; i < KEY_LINES_MAX && ! encrypted &&
+			fgets(line, sizeof(line), fp) != NULL; i++) {
+		encrypted = strstr(line, "ENCRYPTED") != NULL;
+	}
+
+	bool failed = ferror(fp) != 0;
+
+	if (failed) {
+		err("Can't read the TLS key file %.*s%s: %s", err_name_len(path), path,
+				err_name_more(path), strerror(errno));
+	}
+	else if (encrypted) {
+		err("No TLS key password was typed, or there is no terminal to type it "
+				"on");
+	}
+
+	fclose(fp);
+	return ! failed && ! encrypted;
+}
+
+// password_set_config(), which wipes what this leaves in 'config' if it fails.
+static bool
+set_config(as_config *config, const char *user, const char *pw,
+		as_config_tls *tls, const sa_config *sa)
+{
+	if (user != NULL) {
+		bool ask = strcmp(pw, DEFAULTPASSWORD) == 0;
+		char *password = ask ? password_ask("Enter Password: ", "password") :
+				password_find(pw, "password", AS_PASSWORD_SIZE - 1, false, sa);
+
+		if (password == NULL) {
+			return false;
+		}
+
+		// With no terminal, getpass() can read standard input, and return
+		// nothing at its end.
+		if (ask && password[0] == 0) {
+			err("No password was typed, or there is no terminal to type it on");
+			password_free(password);
+			return false;
+		}
+
+		bool set = as_config_set_user(config, user, password);
+
+		password_free(password);
+
+		if (! set) {
+			err("Invalid password for user name `%s`", user);
+			return false;
+		}
+	}
+
+	if (tls->keyfile != NULL && tls->keyfile_pw != NULL) {
+		bool ask = strcmp(tls->keyfile_pw, DEFAULTPASSWORD) == 0;
+		char *password = ask ?
+				password_ask("Enter TLS-Keyfile Password: ", "TLS key password") :
+				password_find(tls->keyfile_pw, "TLS key password",
+						TLS_KEY_PASSWORD_MAX, true, sa);
+
+		if (password == NULL) {
+			return false;
+		}
+
+		// An empty answer is no terminal, or standard input already read to
+		// its end, as with --recheck -. A key that isn't encrypted needs no
+		// password, as in 2.4: the key is loaded without one.
+		if (ask && password[0] == 0) {
+			password_free(password);
+			password = NULL;
+
+			if (! key_is_plain(tls->keyfile)) {
+				return false;
+			}
+		}
+
+		// The value it replaces can be the password itself.
+		password_free(tls->keyfile_pw);
+		tls->keyfile_pw = password;
+	}
+
+	return true;
+}
+
 
 //==========================================================
 // Public API.
 //
+
+char *DEFAULTPASSWORD = "SomeDefaultRandomPassword";
 
 void
 sa_config_init(sa_config *sa)
@@ -618,6 +744,20 @@ password_ask(const char *prompt, const char *what)
 	// getpass() keeps it in a static buffer.
 	wipe((char *)typed, strlen(typed));
 	return copy;
+}
+
+bool
+password_set_config(as_config *config, const char *user, const char *pw,
+		as_config_tls *tls, const sa_config *sa)
+{
+	if (set_config(config, user, pw, tls, sa)) {
+		return true;
+	}
+
+	// The user's password can be in it by the time the key's can't be had. It's
+	// on main()'s stack, so nothing else wipes it.
+	wipe(config->password, sizeof(config->password));
+	return false;
 }
 
 void

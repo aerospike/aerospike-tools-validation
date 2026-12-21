@@ -27,6 +27,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include <aerospike/as_config.h>
+
 
 //==========================================================
 // Typedefs & constants.
@@ -100,6 +102,23 @@ char *password_find(const char *value, const char *what, size_t max_len,
 // getpass() fails. With no terminal, glibc's getpass() reads standard input
 // instead, and returns an empty password at its end.
 char *password_ask(const char *prompt, const char *what);
+
+// Stands for a password option given without a value: ask for it.
+extern char *DEFAULTPASSWORD;
+
+// Finds or asks for the user's password, if there's a user, and the TLS key's,
+// if there's a key file and a password for it, as password_find() and
+// password_ask() do. Puts the user and the password in 'config', and the key's
+// password in tls->keyfile_pw, in place of the value that says where it is.
+//
+// An empty answer for the user's password is refused. For the key's, it's
+// refused unless the key file can be read and isn't encrypted: then the key
+// needs none, and tls->keyfile_pw is set to NULL.
+//
+// Returns false, with the error logged and no password left in 'config', if
+// either can't be had.
+bool password_set_config(as_config *config, const char *user, const char *pw,
+		as_config_tls *tls, const sa_config *sa);
 
 // Wipes a password from password_find() or password_ask(), and frees it.
 void password_free(char *pw);

@@ -233,7 +233,7 @@ log in with `--auth PKI`: the password modes hash the password outside OpenSSL.
 | `--tls-protocols=TLS_PROTOCOLS` | `-all +TLSv1.2 +TLSv1.3` | The TLS versions to use: `TLSv1`, `TLSv1.1`, `TLSv1.2`, `TLSv1.3` or `all`, each with an optional `+` or `-`, separated by spaces or commas. `TLSv1` and `TLSv1.1` are deprecated. |
 | `--tls-cipher-suite=TLS_CIPHER_SUITE` | | The ciphers to use, separated by colons: TLS 1.2 ciphers in OpenSSL's [cipher list format](https://docs.openssl.org/3.0/man1/openssl-ciphers/#cipher-list-format), and TLS 1.3 suites by name, such as `TLS_AES_256_GCM_SHA384`. If it names no TLS 1.3 suite, TLS 1.3 connections use OpenSSL's default suites, and a warning says so; `--tls-protocols=TLSv1.2` turns TLS 1.3 off. If it names only TLS 1.3 suites, set `--tls-protocols=TLSv1.3` too. |
 | `--tls-keyfile=TLS_KEYFILE` | | Path to the key for mutual authentication (if Aerospike cluster supports it). |
-| `--tls-keyfile-password=TLS_KEYFILE_PASSWORD` | | Password to load protected TLS-keyfile, or [where to get it from](#passwords). User will be prompted on command line if `--tls-keyfile-password` specified and no password is given. If nothing is typed, or there's no terminal, a key that isn't encrypted is loaded without a password, as in 2.4, and an encrypted one stops the run with exit code 1. |
+| `--tls-keyfile-password=TLS_KEYFILE_PASSWORD` | | Password to load protected TLS-keyfile, or [where to get it from](#passwords). User will be prompted on command line if `--tls-keyfile-password` specified and no password is given. If nothing is typed, or there's no terminal, a key that isn't encrypted is loaded without a password, as in 2.4, and an encrypted one stops the run with exit code 1. So does a key file that can't be read, or that isn't a regular file. |
 | `--tls-certfile=TLS_CERTFILE` | | Path to the chain file for mutual authentication (if Aerospike Cluster supports it). |
 | `--tls-cert-blacklist <path>` | | Path to a certificate blocklist file. The file should contain one line for each blocklisted certificate. Each line starts with the certificate serial number expressed in hex. Each entry may optionally specify the issuer name of the certificate (serial numbers are only required to be unique per issuer). Example: `867EC87482B2 /C=US/ST=CA/O=Acme/OU=Engineering/CN=TestChainCA` |
 | `--tls-crl-check` | | Enable CRL checking for leaf certificate. An error occurs if a valid CRL files cannot be found in `TLS_CAPATH`. |
@@ -322,11 +322,11 @@ the order of their paths, sorted byte by byte as asadm and aql read them: where
 two set the same key, the one whose path sorts last wins. A link is followed,
 to a file or to a directory, as in aql, and each file and directory is read
 once, so a loop of links ends. A link to a directory sorts as the directory
-does. As in aql, a walk reads at most 1,000 files and directories, and a
-directory there may hold at most 1,000 entries: past either, the run stops. A file there with an error stops the
-run, as aql 9.4.0 does. A file there that can't be read, a FIFO, socket or
-device, and a directory in it that can't be opened are skipped; a link to
-`/dev/null` is passed over. Files an editor or a package manager leaves there
+does. A run reads at most 1,000 files and 1,000 directories this way, and a
+directory there may hold at most 1,000 entries: past any of these, it stops. A
+file there with an error stops the run, as aql 9.4.0 does. A file there that
+can't be read, a FIFO, socket or device, and a directory in it that can't be
+opened are skipped; a link to `/dev/null` is passed over. Files an editor or a package manager leaves there
 aren't read: vim's swap files (`.NAME.swp`), emacs' `.#NAME` and `#NAME#`, and
 names that end with `~`, `.rpmsave`, `.rpmnew`, `.rpmorig`, `.dpkg-old`,
 `.dpkg-new` or `.dpkg-dist`.

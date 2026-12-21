@@ -195,8 +195,22 @@ test_lines(void)
 			",\"user_key\":{\"type\":\"integer\","
 			"\"value\":-9223372036854775809}", D1), "", RECHECK_KEY_NONE);
 
-	// An integer key that isn't a number at all is still a bad line.
-	static const char *not_numbers[] = { "\"42\"", "true", "null", "{}", "[]" };
+	static const char *numbers[] = { "1.5", "-0.5", "1e5", "1E+30", "2.5e-3" };
+
+	for (size_t i = 0; i < sizeof(numbers) / sizeof(numbers[0]); i++) {
+		char key[96];
+		char name[64];
+
+		snprintf(key, sizeof(key), ",\"user_key\":{\"type\":\"integer\","
+				"\"value\":%s}", numbers[i]);
+		snprintf(name, sizeof(name), "integer key %s", numbers[i]);
+		check_ok(name, line_of(buf, sizeof(buf), "", key, D1), "",
+				RECHECK_KEY_NONE);
+	}
+
+	// An integer key that isn't one whole number is still a bad line.
+	static const char *not_numbers[] = { "\"42\"", "true", "null", "{}", "[]",
+			"1.2.3", "-", "1e", "1e+", "1.", "-.5", "01", "42-5", "1e5e5" };
 
 	for (size_t i = 0; i < sizeof(not_numbers) / sizeof(not_numbers[0]); i++) {
 		char key[96];

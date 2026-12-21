@@ -316,6 +316,61 @@ read_int(json_in *in, int64_t *v)
 	return true;
 }
 
+// Whether 'in' holds one whole JSON number and nothing else.
+static bool
+is_number(json_in in)
+{
+	const char *p = in.p;
+	const char *end = in.end;
+
+	if (p < end && *p == '-') {
+		p++;
+	}
+
+	const char *digits = p;
+
+	while (p < end && *p >= '0' && *p <= '9') {
+		p++;
+	}
+
+	// No digits, or a leading zero.
+	if (p == digits || (*digits == '0' && p - digits > 1)) {
+		return false;
+	}
+
+	if (p < end && *p == '.') {
+		digits = ++p;
+
+		while (p < end && *p >= '0' && *p <= '9') {
+			p++;
+		}
+
+		if (p == digits) {
+			return false;
+		}
+	}
+
+	if (p < end && (*p == 'e' || *p == 'E')) {
+		p++;
+
+		if (p < end && (*p == '+' || *p == '-')) {
+			p++;
+		}
+
+		digits = p;
+
+		while (p < end && *p >= '0' && *p <= '9') {
+			p++;
+		}
+
+		if (p == digits) {
+			return false;
+		}
+	}
+
+	return p == end;
+}
+
 static bool
 skip_value(json_in *in, uint32_t depth)
 {
@@ -453,16 +508,13 @@ read_user_key(json_in *in, recheck_rec *r)
 		// 9.223372036854776e18. The digest picks the record, so a number that
 		// isn't a 64-bit integer drops the key, as a float key is dropped,
 		// rather than stopping the run. Any other value is a bad key.
-		bool number = value.p < value.end && (*value.p == '-' ||
-				(*value.p >= '0' && *value.p <= '9'));
-
-		if (read_int(&value, &r->key_int)) {
-			r->key_type = RECHECK_KEY_INTEGER;
-			return true;
+		if (! is_number(value)) {
+			return false;
 		}
 
-		r->key_type = RECHECK_KEY_NONE;
-		return number;
+		r->key_type = read_int(&value, &r->key_int) ? RECHECK_KEY_INTEGER :
+				RECHECK_KEY_NONE;
+		return true;
 	}
 
 	if (strcmp(type, "float") == 0) {

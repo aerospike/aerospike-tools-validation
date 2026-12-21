@@ -655,6 +655,7 @@ typed_tls() {
 }
 typed_tls "$work/enc.pem" 'No TLS key password was typed'
 typed_tls "$work/plain.pem" 'Error while connecting'
+typed_tls "$work/none.pem" "Can't open the TLS key file $work/none.pem: No such file"
 
 # With no terminal at all, as when --recheck - has read standard input.
 # getpass() opens /dev/tty first, so the run has no controlling terminal:
@@ -682,6 +683,7 @@ no_tty_tls() {
 }
 no_tty_tls "$work/enc.pem" 'No TLS key password was typed'
 no_tty_tls "$work/plain.pem" 'Error while connecting'
+no_tty_tls "$work/none.pem" "Can't open the TLS key file $work/none.pem: No such file"
 expect 1 "missing TLS key password environment variable ASVAL_NO_SUCH" \
 	"${cli[@]}" --tls-enable --tls-keyfile "$work/pw" \
 	--tls-keyfile-password=env:ASVAL_NO_SUCH
@@ -808,16 +810,32 @@ ln -s "$work/linked" "$work/include/tls"
 expect 1 "$agent 127.0.0.1 port 3$" "${sa[@]}"
 rm -r "$work/include/tls.conf" "$work/include/tls" "$work/linked"
 
-# A walk reads at most 1000 files and directories, and a directory there holds
-# at most 1000 entries, as in aql: a link to "/" would walk the file system.
-mkdir -p "$work/many/a" "$work/many/b"
-for i in $(seq 1 600); do : >"$work/many/a/$i.conf"; : >"$work/many/b/$i.conf"; done
+# A run reads at most 1000 files and 1000 directories through include
+# directories, and a directory there holds at most 1000 entries: a link to "/"
+# would walk the file system. The directories don't count as files, so exactly
+# 1000 files are read; the last sets the port.
+mkdir -p "$work/many/a"
+for i in $(seq 1001 2000); do : >"$work/many/a/$i.conf"; done
+printf '[secret-agent]\nsa-port = 4\n' >"$work/many/a/2000.conf"
 ln -s "$work/many" "$work/include/many"
-expect 1 'Error: more than 1000 config files and directories, through an include directory' \
+expect 1 "$agent 127.0.0.1 port 4$" "${sa[@]}"
+mkdir "$work/many/b"
+: >"$work/many/b/1.conf"
+expect 1 'Error: more than 1000 config files, through an include directory' \
 	"${sa[@]}"
 not_started
-for i in $(seq 601 1001); do : >"$work/many/a/$i.conf"; done
+: >"$work/many/a/2001.conf"
 expect 1 "Error: more than 1000 entries in config directory $work/include/many/a" \
+	"${sa[@]}"
+not_started
+rm -r "$work/many/a" "$work/many/b"
+# With $work/include and many itself, 998 more directories make 1000.
+mkdir "$work/many/a" "$work/many/b"
+for i in $(seq 1 996); do mkdir "$work/many/a/$i"; done
+printf '[secret-agent]\nsa-port = 4\n' >"$work/many/b/1.conf"
+expect 1 "$agent 127.0.0.1 port 4$" "${sa[@]}"
+mkdir "$work/many/b/1"
+expect 1 'Error: more than 1000 config directories, through an include directory' \
 	"${sa[@]}"
 not_started
 rm -r "$work/include/many" "$work/many"
