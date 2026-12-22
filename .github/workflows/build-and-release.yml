@@ -995,7 +995,7 @@ jobs:
 
       - name: Send Slack message to TOOLS
         continue-on-error: true
-        uses: step-security/slack-github-action@16410fbfd088e8034b2d1cda051d29ada4097065 # v3.0.3
+        uses: step-security/slack-github-action@fd40160713f6a8cec8aceb5c1e3c0a1e42960eb2 # v4.0.0
         with:
           method: chat.postMessage
           token: ${{ secrets.TOOLS_SLACK_BOT_TOKEN }}
