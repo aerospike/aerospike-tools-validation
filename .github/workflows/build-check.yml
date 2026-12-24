@@ -63,6 +63,9 @@ jobs:
       - name: Test pkg_release.sh
         run: bats .github/bin/test/pkg_release.bats
 
+      - name: Test build_package.sh's hardening check
+        run: bats .github/bin/test/build_package.bats
+
       - name: Test the Build and Release VERSION gate
         run: |
           yq --version

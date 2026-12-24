@@ -29,14 +29,15 @@ rather than testing against whatever it was handed.
 EXPECTED_VERSION=2.3.0-abc123def bats .github/bin/test/test_execute.bats
 ```
 
-`pkg_release.bats` (the rcN to iteration fold), `test_entrypoint.bats` (the Docker
-image entrypoint) and `validate_inputs.bats` (the Build and Release VERSION gate, read
-from the workflow with `yq`) need no package and run on every pull request in
-`build-check.yml`.
+`pkg_release.bats` (the rcN to iteration fold), `build_package.bats` (the check that
+every part of the binary built here is hardened; Linux only, and it needs gcc),
+`test_entrypoint.bats` (the Docker image entrypoint) and `validate_inputs.bats` (the Build
+and Release VERSION gate, read from the workflow with `yq`) need no package and run on
+every pull request in `build-check.yml`.
 
 ```
-bats .github/bin/test/pkg_release.bats .github/bin/test/test_entrypoint.bats \
-    .github/bin/test/validate_inputs.bats
+bats .github/bin/test/pkg_release.bats .github/bin/test/build_package.bats \
+    .github/bin/test/test_entrypoint.bats .github/bin/test/validate_inputs.bats
 ```
 
 These use `[[ ]]` mid-test, which the bash 3.2 that macOS ships does not treat as a

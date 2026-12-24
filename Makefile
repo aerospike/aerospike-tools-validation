@@ -177,7 +177,7 @@ all: $(BINS)
 
 clean:
 	$(MAKE) -C $(DIR_TOML) clean
-	rm -f $(DEPS) $(OBJS) $(BINS) $(VERSION_STAMP)
+	rm -f $(DEPS) $(OBJS) $(BINS) $(BACKUP).map $(VERSION_STAMP)
 	rm -rf $(DIR_TEST_BIN)
 	if [ -d $(DIR_OBJ) ]; then rmdir $(DIR_OBJ); fi
 	if [ -d $(DIR_BIN) ]; then rmdir $(DIR_BIN); fi
@@ -355,8 +355,13 @@ e2e-images:
 bench: all $(DIR_TEST_BIN)/bench_load
 	test/bench/run.sh $(BENCH_ARGS)
 
+# build_package.sh reads the static libraries that asvalidation links from the map.
+ifeq ($(OS), Linux)
+  MAP_FLAGS := -Wl,-Map=$(BACKUP).map
+endif
+
 $(BACKUP): $(BACKUP_OBJ) $(MODULE_OBJ) $(TOML) | $(DIR_BIN)
-	$(CC) $(LDFLAGS) -o $(BACKUP) $(BACKUP_OBJ) $(MODULE_OBJ) $(LIBRARIES)
+	$(CC) $(LDFLAGS) $(MAP_FLAGS) -o $(BACKUP) $(BACKUP_OBJ) $(MODULE_OBJ) $(LIBRARIES)
 
 # Rebuilt when the parser changes, and asvalidation relinked with it.
 $(TOML): $(DIR_TOML)/toml.c $(DIR_TOML)/toml.h
