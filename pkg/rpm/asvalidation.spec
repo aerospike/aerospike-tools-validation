@@ -13,6 +13,11 @@ Obsoletes: asvalidation
 %global debug_package %{nil}
 %global __os_install_post %{nil}
 
+# SHA-256 file digests, whatever the build system's default is. In FIPS mode rpm
+# can't compute MD5, so on a host in that mode a package with MD5 digests stops
+# with "Digest mismatch" (TOOLS-4825; TOOLS-4817 for aql).
+%global _binary_filedigest_algorithm 8
+
 %description
 asvalidation validates, and optionally repairs, Complex Data Type (CDT) bins
 in an Aerospike database.

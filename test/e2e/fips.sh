@@ -2,10 +2,11 @@
 #
 # End-to-end check of an asvalidation el9 rpm on OpenSSL in FIPS mode.
 #
-# Installs the rpm in a RHEL 9 container (UBI 9.6), forces the container's
-# OpenSSL into FIPS mode with OPENSSL_FORCE_FIPS_MODE=1, and checks against
+# Forces the OpenSSL of a RHEL 9 container (UBI 9.6) into FIPS mode with
+# OPENSSL_FORCE_FIPS_MODE=1, installs the rpm there, and checks against
 # Aerospike EE 8.2.1 on TLS, with access control on, that:
 #
+# - The rpm installs in FIPS mode, where rpm can't check MD5 file digests.
 # - PKI logins scan over TLS 1.2 and 1.3, and a fix run and a recheck of its
 #   report work.
 # - ChaCha20, which isn't FIPS-approved, is refused over both versions, though
@@ -124,17 +125,17 @@ docker exec "$name" asadm -U admin -P admin --enable -e \
 docker rm -f "$box" >/dev/null 2>&1 || true
 docker run -d --name "$box" --network "container:$name" -v "$repo/$certs:/certs:ro" \
 	-v "$rpm:/tmp/$(basename "$rpm"):ro" "$ubi" sleep infinity >/dev/null
-openssl_before=$(in_box 0 rpm -q openssl-libs)
-in_box 0 dnf -y install "/tmp/$(basename "$rpm")" >"$work/install.log" 2>&1 ||
-	{ tail "$work/install.log"; exit 1; }
-echo "===== $(in_box 0 rpm -q aerospike-asvalidation) on $(in_box 0 rpm -q openssl-libs)"
-[ "$(in_box 0 rpm -q openssl-libs)" = "$openssl_before" ] ||
-	fail "installing the rpm replaced $openssl_before"
-
 # Guards the checks below: FIPS mode is on, and only where it's asked for.
 in_box 0 openssl md5 /etc/os-release >/dev/null || fail "MD5 is refused without FIPS mode"
 in_box 1 openssl sha256 /etc/os-release >/dev/null || fail "SHA-256 is refused in FIPS mode"
 ! in_box 1 openssl md5 /etc/os-release >/dev/null 2>&1 || fail "MD5 works in FIPS mode"
+
+openssl_before=$(in_box 0 rpm -q openssl-libs)
+in_box 1 dnf -y install "/tmp/$(basename "$rpm")" >"$work/install.log" 2>&1 ||
+	{ tail "$work/install.log"; echo "the rpm can't be installed in FIPS mode"; exit 1; }
+echo "===== $(in_box 0 rpm -q aerospike-asvalidation) on $(in_box 0 rpm -q openssl-libs)"
+[ "$(in_box 0 rpm -q openssl-libs)" = "$openssl_before" ] ||
+	fail "installing the rpm replaced $openssl_before"
 
 expect_version "PKI login" TLSv1.3
 expect_version "PKI login, --tls-protocols=TLSv1.2" TLSv1.2 --tls-protocols=TLSv1.2
