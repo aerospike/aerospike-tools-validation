@@ -77,8 +77,9 @@ assert_hardening() {
 
 # fails_only <message>...: it failed, with these messages and no other
 fails_only() {
-  [ "$status" -ne 0 ]
-  [ "$(sort <<<"$output")" = "$(printf '%s\n' "$@" | sort)" ]
+  # joined, since set -e is off in here when the caller adds a ||
+  [ "$status" -ne 0 ] &&
+    [ "$(sort <<<"$output")" = "$(printf '%s\n' "$@" | sort)" ]
 }
 
 @test "a hardened build passes, and lists its libraries" {
@@ -89,8 +90,35 @@ fails_only() {
   for lib in "$CLIENT_LIB" "$COMMON_LIB" "$MOD_LUA_LIB" "$LUA_LIB" src/toml/libtoml.a "$PWD/libextra.a"; do
     grep -qF -- " $lib" <<<"$output"
   done
-  # the compiler's and the distro's own aren't in it
-  [[ "$output" != *" /usr/lib"* && "$output" != *" /lib"* ]]
+}
+
+@test "the distro's and the compiler's libraries are skipped, but not one built into /usr/lib64" {
+  # The paths ld writes, on EL and Amazon Linux first, then on Debian and Ubuntu.
+  # install_deps.sh builds /usr/lib64/libyaml.a, and libbuilt.a stands for another
+  # built there and linked with -l.
+  cat >map <<'MAP'
+Archive member included to satisfy reference by file (symbol)
+
+/usr/lib64/libyaml.a(api.o)   obj/conf.o (yaml_parser_initialize)
+/usr/lib/gcc/x86_64-redhat-linux/11/../../../../lib64/libbuilt.a(built.o)
+                              obj/conf.o (built)
+/usr/lib64/libc_nonshared.a(atexit.oS)
+                              obj/backup.o (atexit)
+/usr/lib/gcc/x86_64-redhat-linux/11/libgcc.a(_popcountdi2.o)
+                              obj/utils.o (__popcountdi2)
+/usr/lib/x86_64-linux-gnu/libyaml.a(api.o)
+                              obj/conf.o (yaml_parser_initialize)
+/usr/lib/gcc/aarch64-linux-gnu/13/../../../aarch64-linux-gnu/libz.a(inflate.o)
+                              obj/conf.o (inflate)
+/usr/lib/gcc/aarch64-linux-gnu/13/libgcc.a(lse-init.o)
+                              obj/utils.o (__aarch64_have_lse_atomics)
+
+Memory Configuration
+MAP
+  run bash -c 'source "$1"; { set +x; } 2>/dev/null; static_libraries map' _ "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(sort <<<"$output")" = "$(printf '%s\n' /usr/lib64/libyaml.a /usr/lib64/libbuilt.a \
+    "$COMMON_LIB" "$MOD_LUA_LIB" "$LUA_LIB" | sort)" ]
 }
 
 @test "each part is named when it isn't hardened" {
