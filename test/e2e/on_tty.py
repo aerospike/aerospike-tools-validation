@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 Aerospike
+# SPDX-License-Identifier: Apache-2.0
 #
 # Runs a command with its standard output and standard error on a
 # pseudo-terminal, and prints what the terminal shows: each line from its last

@@ -1,26 +1,5 @@
-#
-# Aerospike Backup/Restore
-#
-# Copyright (c) 2008-2026 Aerospike, Inc. All rights reserved.
-#
-# Permission is hereby granted, free of charge, to any person obtaining a copy of
-# this software and associated documentation files (the "Software"), to deal in
-# the Software without restriction, including without limitation the rights to
-# use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
-# of the Software, and to permit persons to whom the Software is furnished to do
-# so, subject to the following conditions:
-#
-# The above copyright notice and this permission notice shall be included in all
-# copies or substantial portions of the Software.
-#
-# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-# SOFTWARE.
-#
+# Copyright 2015 Aerospike
+# SPDX-License-Identifier: Apache-2.0
 
 # make e2e-images builds nothing, so it doesn't need the C client.
 ifneq ($(MAKECMDGOALS),e2e-images)
@@ -198,7 +177,7 @@ all: $(BINS)
 
 clean:
 	$(MAKE) -C $(DIR_TOML) clean
-	rm -f $(DEPS) $(OBJS) $(BINS) $(VERSION_STAMP)
+	rm -f $(DEPS) $(OBJS) $(BINS) $(BACKUP).map $(VERSION_STAMP)
 	rm -rf $(DIR_TEST_BIN)
 	if [ -d $(DIR_OBJ) ]; then rmdir $(DIR_OBJ); fi
 	if [ -d $(DIR_BIN) ]; then rmdir $(DIR_BIN); fi
@@ -376,8 +355,13 @@ e2e-images:
 bench: all $(DIR_TEST_BIN)/bench_load
 	test/bench/run.sh $(BENCH_ARGS)
 
+# build_package.sh reads the static libraries that asvalidation links from the map.
+ifeq ($(OS), Linux)
+  MAP_FLAGS := -Wl,-Map=$(BACKUP).map
+endif
+
 $(BACKUP): $(BACKUP_OBJ) $(MODULE_OBJ) $(TOML) | $(DIR_BIN)
-	$(CC) $(LDFLAGS) -o $(BACKUP) $(BACKUP_OBJ) $(MODULE_OBJ) $(LIBRARIES)
+	$(CC) $(LDFLAGS) $(MAP_FLAGS) -o $(BACKUP) $(BACKUP_OBJ) $(MODULE_OBJ) $(LIBRARIES)
 
 # Rebuilt when the parser changes, and asvalidation relinked with it.
 $(TOML): $(DIR_TOML)/toml.c $(DIR_TOML)/toml.h

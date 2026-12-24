@@ -1,4 +1,6 @@
 #!/usr/bin/env bats
+# Copyright 2026 Aerospike
+# SPDX-License-Identifier: Apache-2.0
 #
 # Post-install smoke tests, run against an INSTALLED asvalidation.
 # Version assertions and EXPECTED_VERSION: see version_lib.sh.
@@ -88,4 +90,15 @@ declared_packages() {
     [ "$owner" != aerospike-asvalidation ]
     grep -qxF "$owner" <<<"$declared"
   done <<<"$loaded"
+}
+
+# In FIPS mode rpm can't compute MD5, so a package with MD5 file digests can't be
+# installed on a host in that mode. 8 is SHA-256.
+@test "the rpm's file digests are SHA-256" {
+  [ "$(installed_with)" = rpm ] || skip "not installed from an rpm"
+
+  run rpm -q --qf '%{FILEDIGESTALGO}' aerospike-asvalidation
+  echo "file digest algorithm: $output"
+  [ "$status" -eq 0 ]
+  [ "$output" = 8 ]
 }

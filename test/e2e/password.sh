@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright 2026 Aerospike
+# SPDX-License-Identifier: Apache-2.0
 #
 # End-to-end check of where asvalidation gets passwords from.
 #

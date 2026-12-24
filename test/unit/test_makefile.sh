@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright 2026 Aerospike
+# SPDX-License-Identifier: Apache-2.0
 #
 # Checks how the Makefiles use VERSION: backup.o is rebuilt when the version
 # changes, pkg/Makefile folds rcN into the package iteration, and a bad

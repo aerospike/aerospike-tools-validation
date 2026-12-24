@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 Aerospike
+# SPDX-License-Identifier: Apache-2.0
 #
 # Checks the server images that test/e2e/lib.sh pins against Docker Hub, and
 # lists each one that has a newer release in its line.

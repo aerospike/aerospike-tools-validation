@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright 2024 Aerospike
+# SPDX-License-Identifier: Apache-2.0
 #
 # Version for aerospike-tools-validation. The VERSION file at the repo root is
 # the source of truth; git only adds the dev-branch suffix.

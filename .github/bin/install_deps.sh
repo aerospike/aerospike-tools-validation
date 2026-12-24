@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright 2026 Aerospike
+# SPDX-License-Identifier: Apache-2.0
+
 set -xeuo pipefail
 
 # asvalidation links the distro's OpenSSL, so its packages use the host's

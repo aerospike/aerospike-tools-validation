@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright 2026 Aerospike
+# SPDX-License-Identifier: Apache-2.0
 #
 # Checks the options and config keys asvalidation 3.0 removed, the required
 # -o, and the exit code of a config file error. Every case stops before the

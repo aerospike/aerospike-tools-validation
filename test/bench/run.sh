@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright 2026 Aerospike
+# SPDX-License-Identifier: Apache-2.0
 #
 # Compares this tree's scan speed with a release's (PRD R34, TOOLS-4738).
 #

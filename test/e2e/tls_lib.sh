@@ -1,4 +1,6 @@
 # shellcheck shell=bash
+# Copyright 2026 Aerospike
+# SPDX-License-Identifier: Apache-2.0
 #
 # Shared by the TLS e2e scripts: the certificates and the server's TLS config.
 # Source it after lib.sh, and set certs to the folder for the certificates.

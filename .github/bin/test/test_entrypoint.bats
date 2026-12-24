@@ -1,4 +1,6 @@
 #!/usr/bin/env bats
+# Copyright 2026 Aerospike
+# SPDX-License-Identifier: Apache-2.0
 #
 # Unit tests for docker/docker-entrypoint.sh. ASVALIDATION_IMAGE_INFO points
 # the script at a fixture, so none of this needs a built image; the release
