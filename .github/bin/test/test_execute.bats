@@ -1,4 +1,6 @@
 #!/usr/bin/env bats
+# Copyright 2026 Aerospike
+# SPDX-License-Identifier: Apache-2.0
 #
 # Post-install smoke tests, run against an INSTALLED asvalidation.
 # Version assertions and EXPECTED_VERSION: see version_lib.sh.

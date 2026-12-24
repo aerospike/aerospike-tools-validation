@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 Aerospike
+# SPDX-License-Identifier: Apache-2.0
 #
 # Summarizes test/bench/run.sh's results: per shape and variant, the median of
 # each run's records per second, by the wall clock and by the server's job

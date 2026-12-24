@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright 2026 Aerospike
+# SPDX-License-Identifier: Apache-2.0
 #
 # Checks build/version against throwaway git repos: the VERSION file decides
 # the version, git only adds the dev-branch suffix.

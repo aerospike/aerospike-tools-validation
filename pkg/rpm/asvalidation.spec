@@ -1,3 +1,6 @@
+# Copyright 2024 Aerospike
+# SPDX-License-Identifier: Apache-2.0
+
 Name: aerospike-asvalidation
 Version: @VERSION@
 Release: @RELEASE@%{?dist}

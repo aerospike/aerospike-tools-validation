@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright 2026 Aerospike
+# SPDX-License-Identifier: Apache-2.0
 #
 # End-to-end check of an asvalidation el9 rpm on OpenSSL in FIPS mode.
 #

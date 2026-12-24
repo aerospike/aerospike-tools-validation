@@ -1,3 +1,6 @@
+# Copyright 2026 Aerospike
+# SPDX-License-Identifier: Apache-2.0
+#
 # Builds the asvalidation packages from bin/asvalidation:
 #   make -C pkg deb      dpkg-deb, for Debian and Ubuntu
 #   make -C pkg rpm      rpmbuild, for EL and Amazon Linux
@@ -101,7 +104,7 @@ prep: check-version
 	install -d $(STAGE_DIR)/usr/share/doc/$(NAME)
 	{ printf 'asvalidation is licensed under the Apache License 2.0. It includes\n'; \
 	  printf 'tomlc99 and jansson, each licensed under the MIT License.\n\n'; \
-	  cat $(PKG_DIR)/../LICENSE-APACHE; \
+	  cat $(PKG_DIR)/../LICENSE; \
 	  printf '\n\ntomlc99, in src/toml:\n\n'; cat $(PKG_DIR)/../LICENSE-TOML; \
 	  printf '\n\njansson, in modules/jansson:\n\n'; cat $(PKG_DIR)/../LICENSE-JANSSON; } \
 		>$(STAGE_DIR)/usr/share/doc/$(NAME)/copyright
