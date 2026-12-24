@@ -175,6 +175,12 @@ jobs:
           source .github/bin/install_deps.sh
           "install_deps_${{ matrix.distro }}"
 
+      # Every image's own default is SHA-256, which would hide a spec that no
+      # longer sets it. With MD5 as the default, the install tests catch that.
+      - name: Make MD5 the default for the rpm's file digests
+        if: matrix.pkg == 'rpm'
+        run: echo '%_binary_filedigest_algorithm 1' >~/.rpmmacros
+
       - name: Build .${{ matrix.pkg }} installer
         env:
           ENV_DISTRO: ${{ matrix.distro }}

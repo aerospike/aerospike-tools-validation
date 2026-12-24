@@ -1,4 +1,4 @@
-// Copyright 2026 Aerospike
+// Copyright 2019 Aerospike
 // SPDX-License-Identifier: Apache-2.0
 
 //==========================================================

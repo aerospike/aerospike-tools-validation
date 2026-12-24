@@ -114,8 +114,11 @@ function build_packages() {
 
 # Prints the static libraries whose code is in asvalidation and that were built
 # here, one a line: those in the linker's map, and the three that the C client's
-# build copies into libaerospike.a. The distro's and the compiler's own, in
-# /usr/lib, aren't ours to harden.
+# build copies into libaerospike.a. It leaves out the distro's and the compiler's
+# own, which aren't ours to harden: Debian's and Ubuntu's in
+# /usr/lib/<arch>-linux-gnu, gcc's in /usr/lib/gcc, and glibc's
+# lib*_nonshared.a. The rest of /usr/lib64 is checked, since install_deps.sh
+# builds libyaml.a into it on EL and Amazon Linux.
 function static_libraries() {
 	local map="$1"
 	local platform
@@ -130,7 +133,10 @@ function static_libraries() {
 		echo "$CLIENTREPO/modules/common/target/$platform/lib/libaerospike-common.a"
 		echo "$CLIENTREPO/modules/mod-lua/target/$platform/lib/libmod_lua.a"
 		echo "$CLIENTREPO/modules/lua/liblua.a"
-	} | grep -vE '^(/usr)?/lib(64)?/' | sort -u
+	} |
+		# gcc finds a -l library as /usr/lib/gcc/<arch>/<n>/../../../../lib64/libx.a
+		sed -E -e ':up' -e 's#/[^/]*[^/.]/\.\./#/#' -e 't up' |
+		grep -vE '/[a-z0-9_]+-linux-gnu/|/lib/gcc/|/lib[a-z]+_nonshared\.a$' | sort -u
 }
 
 # Fails, naming the part, unless its objects or libraries have stack protection
