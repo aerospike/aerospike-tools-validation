@@ -1,3 +1,6 @@
+# Copyright 2026 Aerospike
+# SPDX-License-Identifier: Apache-2.0
+#
 # Builds the asvalidation packages from bin/asvalidation:
 #   make -C pkg deb      dpkg-deb, for Debian and Ubuntu
 #   make -C pkg rpm      rpmbuild, for EL and Amazon Linux
@@ -5,7 +8,8 @@
 #                        only, and never released
 # dpkg-deb and rpmbuild rather than fpm: rpmbuild adds the libraries the
 # binary loads, OpenSSL's among them, to the rpm's Requires, which fpm doesn't
-# by default.
+# by default. For the deb, dpkg-shlibdeps names the packages of those libraries,
+# with the oldest version of each that has the symbols the binary uses.
 
 # Variables required for this Makefile
 PKG_DIR = $(shell dirname $(realpath $(firstword $(MAKEFILE_LIST))))
@@ -43,6 +47,7 @@ DEB_ITERATION := $(ITERATION)$(BUILD_DISTRO)
 DEB_FILE = $(TARGET_DIR)/$(NAME)_$(PKG_VERSION)-$(DEB_ITERATION)_$(DEB_ARCH).deb
 RPM_FILE = $(TARGET_DIR)/$(NAME)-$(RPM_VERSION)-$(ITERATION).$(BUILD_DISTRO).$(RPM_ARCH).rpm
 RPM_TOP = $(BUILD_DIR)/rpm
+DEB_DEPS = $(BUILD_DIR)/deb
 # pkgbuild --version rejects hyphens and underscores; collapse both to dots
 # (2.3.0-1 -> 2.3.0.1). This is the version *inside* the pkg only; the file
 # name below keeps the canonical hyphenated RELEASE.
@@ -57,8 +62,14 @@ MAC_PKG = $(TARGET_DIR)/$(NAME)-$(RELEASE)-macos-$(ARCH).pkg
 .PHONY: deb
 deb: prep
 	install -d $(STAGE_DIR)/DEBIAN
+	# dpkg-shlibdeps wants a source package's control file, but takes nothing from it.
+	install -d $(DEB_DEPS)/debian
+	printf 'Source: $(NAME)\n\nPackage: $(NAME)\nArchitecture: any\n' >$(DEB_DEPS)/debian/control
+	cd $(DEB_DEPS) && dpkg-shlibdeps -O -e$(STAGE_DIR)/opt/aerospike/bin/asvalidation >depends
+	depends=$$(sed -n 's/^shlibs:Depends=//p' $(DEB_DEPS)/depends); \
+	[ -n "$$depends" ] || { echo "ERROR: dpkg-shlibdeps found no dependencies" >&2; exit 1; }; \
 	sed -e 's/@VERSION@/$(PKG_VERSION)-$(DEB_ITERATION)/' -e 's/@ARCH@/$(DEB_ARCH)/' \
-		$(PKG_DIR)/deb/control > $(STAGE_DIR)/DEBIAN/control
+		-e "s/@DEPENDS@/$$depends/" $(PKG_DIR)/deb/control > $(STAGE_DIR)/DEBIAN/control
 	dpkg-deb --root-owner-group -Z xz --build $(STAGE_DIR) $(DEB_FILE)
 
 .PHONY: rpm
@@ -99,11 +110,15 @@ prep: check-version
 	# The licenses of asvalidation and of the code built into it, in the file
 	# Debian names copyright, which images that drop other docs keep.
 	install -d $(STAGE_DIR)/usr/share/doc/$(NAME)
-	{ printf 'asvalidation is licensed under the Apache License 2.0. It includes\n'; \
-	  printf 'tomlc99 and jansson, each licensed under the MIT License.\n\n'; \
-	  cat $(PKG_DIR)/../LICENSE-APACHE; \
-	  printf '\n\ntomlc99, in src/toml:\n\n'; cat $(PKG_DIR)/../LICENSE-TOML; \
-	  printf '\n\njansson, in modules/jansson:\n\n'; cat $(PKG_DIR)/../LICENSE-JANSSON; } \
+	{ printf 'asvalidation is licensed under the Apache License 2.0, and so are the Aerospike\n' && \
+	  printf 'libraries it includes: the C client (aerospike-client-c), aerospike-common,\n' && \
+	  printf 'aerospike-mod-lua and the Secret Agent client (secret-agent-client-c). It also\n' && \
+	  printf 'includes tomlc99, jansson, Lua and libyaml, each licensed under the MIT License.\n\n' && \
+	  cat $(PKG_DIR)/../LICENSE && \
+	  printf '\n\ntomlc99, in src/toml:\n\n' && cat $(PKG_DIR)/../LICENSE-TOML && \
+	  printf '\n\njansson, in modules/jansson:\n\n' && cat $(PKG_DIR)/../LICENSE-JANSSON && \
+	  printf '\n\nLua, in the C client:\n\n' && cat $(PKG_DIR)/../LICENSE-LUA && \
+	  printf '\n\nlibyaml:\n\n' && cat $(PKG_DIR)/../LICENSE-LIBYAML; } \
 		>$(STAGE_DIR)/usr/share/doc/$(NAME)/copyright
 	chmod 644 $(STAGE_DIR)/usr/share/doc/$(NAME)/copyright
 

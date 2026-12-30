@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright 2026 Aerospike
+# SPDX-License-Identifier: Apache-2.0
+#
 # Version assertions shared by test_execute.bats, the workflows' sanity steps
 # and tests.yml, so they cannot drift.
 

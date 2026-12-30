@@ -2,6 +2,7 @@
  * msgpack_in.c
  *
  * Copyright (C) 2019-2026 Aerospike, Inc.
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Portions may be licensed to Aerospike, Inc. under one or more contributor
  * license agreements.

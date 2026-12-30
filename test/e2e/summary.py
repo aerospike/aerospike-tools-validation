@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 Aerospike
+# SPDX-License-Identifier: Apache-2.0
 #
 # Reads asvalidation's standard error, redirected to a file: the banner, then
 # JSON status lines and one JSON summary line, as the product specification

@@ -1,4 +1,6 @@
 # shellcheck shell=bash
+# Copyright 2026 Aerospike
+# SPDX-License-Identifier: Apache-2.0
 #
 # Shared by the e2e scripts: the server container and how the binaries run.
 # Source it after setting repo and changing to it.

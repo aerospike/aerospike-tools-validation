@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 Aerospike
+# SPDX-License-Identifier: Apache-2.0
 #
 # Checks an asvalidation findings report: that every line is a record object as
 # the product specification defines it, and with --expect, that it reports what

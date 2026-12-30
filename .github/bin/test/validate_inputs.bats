@@ -1,4 +1,6 @@
 #!/usr/bin/env bats
+# Copyright 2026 Aerospike
+# SPDX-License-Identifier: Apache-2.0
 #
 # Runs the "Read and validate VERSION" step of build-and-release.yml, read from
 # the workflow with yq, in a throwaway repo. The step's env: block is resolved

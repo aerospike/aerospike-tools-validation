@@ -663,8 +663,8 @@ images workflow runs the check on the 1st of each month and opens a GitHub
 issue when a pin is behind. 4.9, 5.7 and 6.4 get no new releases, so they
 aren't checked.
 
-To check an el9 rpm on a RHEL 9 container's OpenSSL in FIPS mode, with PKI
-logins over TLS to 8.2.1 (needs Docker, python3 and openssl):
+To check that an el9 rpm installs and works on a RHEL 9 container's OpenSSL in
+FIPS mode, with PKI logins over TLS to 8.2.1 (needs Docker, python3 and openssl):
 
     make e2e-fips RPM=aerospike-asvalidation-3.0.0-1.el9.x86_64.rpm
 

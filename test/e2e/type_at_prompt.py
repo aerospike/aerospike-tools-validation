@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 Aerospike
+# SPDX-License-Identifier: Apache-2.0
 #
 # Runs a command on a new pseudo-terminal, as its controlling terminal, the way
 # a user at a terminal runs it, and types TEXT and a newline at each password

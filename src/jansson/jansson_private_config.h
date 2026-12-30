@@ -1,3 +1,6 @@
+// Copyright 2026 Aerospike
+// SPDX-License-Identifier: Apache-2.0
+
 // What jansson's configure would find on the systems asvalidation builds on.
 // Written by hand, so building it needs no autotools. The public part is
 // modules/jansson/android/jansson_config.h, which suits any POSIX system.
