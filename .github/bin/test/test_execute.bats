@@ -119,6 +119,23 @@ declared_packages() {
   done <<<"$loaded"
 }
 
+# Otherwise the package installs on an older release, where asvalidation can't
+# start. An rpm requires each glibc symbol version by name, so this is for debs.
+@test "the deb requires the glibc version that asvalidation needs" {
+  need_package
+  [ "$(installed_with)" = deb ] || skip "not installed from a deb"
+
+  local needs declares
+  needs="$(grep -aoE 'GLIBC_2\.[0-9]+' "$(readlink -f "$(command -v asvalidation)")" |
+    sort -Vu | tail -1)"
+  declares="$(dpkg-query -W -f='${Depends}' aerospike-asvalidation |
+    sed -nE 's/.*libc6 \(>= ([0-9.]+)\).*/\1/p')"
+  echo "needs ${needs:-no glibc version}, declares ${declares:-none}"
+  [ -n "$needs" ]
+  [ -n "$declares" ]
+  dpkg --compare-versions "$declares" ge "${needs#GLIBC_}"
+}
+
 # In FIPS mode rpm can't compute MD5, so a package with MD5 file digests can't be
 # installed on a host in that mode. 8 is SHA-256.
 @test "the rpm's file digests are SHA-256" {

@@ -118,7 +118,7 @@ function build_packages() {
 # own, which aren't ours to harden: Debian's and Ubuntu's in
 # /usr/lib/<arch>-linux-gnu, gcc's in /usr/lib/gcc, and glibc's
 # lib*_nonshared.a. The rest of /usr/lib64 is checked, since install_deps.sh
-# builds libyaml.a into it on EL and Amazon Linux.
+# builds libyaml.a into it.
 function static_libraries() {
 	local map="$1"
 	local platform

@@ -12,11 +12,11 @@ line at all. Asserting the `Build` line is what catches a stale rc binary inside
 rc's package, where the two differ only by the iteration.
 
 It also checks that asvalidation loads `libssl`, `libcrypto` and `libz` from host packages that
-its own package depends on, and that the rpm's file digests are SHA-256, since a host in FIPS
-mode can't install one with MD5 digests. The Docker image run skips both checks, and the
-debs skip the second. `build-check.yml` runs the file on every pull request too, for five
-distros on amd64 and one on arm64. That workflow makes MD5 the default when it builds the
-rpms, so the digest check fails unless the spec sets SHA-256.
+its own package depends on. A deb has to require at least the glibc version the binary needs,
+and an rpm's file digests have to be SHA-256, since a host in FIPS mode can't install one
+with MD5 digests. The Docker image run skips these checks. `build-check.yml` runs the file on
+every pull request too, for five distros on amd64 and one on arm64. That workflow makes MD5
+the default when it builds the rpms, so the digest check fails unless the spec sets SHA-256.
 
 ```
 bats .github/bin/test/test_execute.bats
