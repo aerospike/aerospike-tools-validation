@@ -102,11 +102,15 @@ prep: check-version
 	# The licenses of asvalidation and of the code built into it, in the file
 	# Debian names copyright, which images that drop other docs keep.
 	install -d $(STAGE_DIR)/usr/share/doc/$(NAME)
-	{ printf 'asvalidation is licensed under the Apache License 2.0. It includes\n'; \
-	  printf 'tomlc99 and jansson, each licensed under the MIT License.\n\n'; \
-	  cat $(PKG_DIR)/../LICENSE; \
-	  printf '\n\ntomlc99, in src/toml:\n\n'; cat $(PKG_DIR)/../LICENSE-TOML; \
-	  printf '\n\njansson, in modules/jansson:\n\n'; cat $(PKG_DIR)/../LICENSE-JANSSON; } \
+	{ printf 'asvalidation is licensed under the Apache License 2.0, and so are the Aerospike\n' && \
+	  printf 'libraries it includes: the C client (aerospike-client-c), aerospike-common,\n' && \
+	  printf 'aerospike-mod-lua and the Secret Agent client (secret-agent-client-c). It also\n' && \
+	  printf 'includes tomlc99, jansson, Lua and libyaml, each licensed under the MIT License.\n\n' && \
+	  cat $(PKG_DIR)/../LICENSE && \
+	  printf '\n\ntomlc99, in src/toml:\n\n' && cat $(PKG_DIR)/../LICENSE-TOML && \
+	  printf '\n\njansson, in modules/jansson:\n\n' && cat $(PKG_DIR)/../LICENSE-JANSSON && \
+	  printf '\n\nLua, in the C client:\n\n' && cat $(PKG_DIR)/../LICENSE-LUA && \
+	  printf '\n\nlibyaml:\n\n' && cat $(PKG_DIR)/../LICENSE-LIBYAML; } \
 		>$(STAGE_DIR)/usr/share/doc/$(NAME)/copyright
 	chmod 644 $(STAGE_DIR)/usr/share/doc/$(NAME)/copyright
 

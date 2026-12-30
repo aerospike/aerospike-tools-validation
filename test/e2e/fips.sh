@@ -134,7 +134,7 @@ in_box 1 openssl sha256 /etc/os-release >/dev/null || fail "SHA-256 is refused i
 
 openssl_before=$(in_box 0 rpm -q openssl-libs)
 in_box 1 dnf -y install "/tmp/$(basename "$rpm")" >"$work/install.log" 2>&1 ||
-	{ tail "$work/install.log"; echo "the rpm can't be installed in FIPS mode"; exit 1; }
+	{ tail "$work/install.log"; echo "dnf install in FIPS mode failed, see $work/install.log"; exit 1; }
 echo "===== $(in_box 0 rpm -q aerospike-asvalidation) on $(in_box 0 rpm -q openssl-libs)"
 [ "$(in_box 0 rpm -q openssl-libs)" = "$openssl_before" ] ||
 	fail "installing the rpm replaced $openssl_before"

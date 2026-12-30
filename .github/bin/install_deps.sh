@@ -19,8 +19,8 @@ function build_libyaml_static() {
 	echo "${LIBYAML_SHA256}  yaml.tar.gz" | sha256sum -c -
 	tar -xzf yaml.tar.gz
 	cd "yaml-${LIBYAML_VERSION}"
-	# Ubuntu's compiler sets _FORTIFY_SOURCE, to 3, at -O2 by itself, and a -D
-	# would lower it to 2.
+	# Ubuntu's compiler sets _FORTIFY_SOURCE at -O2 by itself (2 on 22.04, 3 from
+	# 24.04), and a -D could lower it.
 	local cflags="-O2 -fPIC -fstack-protector-strong"
 
 	if ! cc -O2 -dM -E - </dev/null | grep -q _FORTIFY_SOURCE; then

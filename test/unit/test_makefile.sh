@@ -4,7 +4,8 @@
 #
 # Checks how the Makefiles use VERSION: backup.o is rebuilt when the version
 # changes, pkg/Makefile folds rcN into the package iteration, and a bad
-# VERSION stops the package build too.
+# VERSION stops the package build too. Also checks the license file that
+# pkg/Makefile puts in the packages.
 #
 set -euo pipefail
 
@@ -44,7 +45,7 @@ EOF
 chmod +x "$work/cc"
 
 mkdir "$tree"
-cp -R "$repo/Makefile" "$repo/build" "$repo/pkg" "$repo/src" "$repo/.github" "$tree"
+cp -R "$repo/Makefile" "$repo/build" "$repo/pkg" "$repo/src" "$repo/.github" "$repo"/LICENSE* "$tree"
 
 printf '2.3.0\n' >"$tree/VERSION"
 mk obj/backup.o obj/utils.o >/dev/null
@@ -90,6 +91,29 @@ for target in deb rpm osx-pkg; do
 	elif ! grep -q 'ERROR: VERSION is empty' <<<"$out"; then
 		fail "make -C pkg $target did not stop at check-version: $out"
 	fi
+done
+
+# The license file: it names each part of the binary and holds each license, and
+# the package isn't built without one of them.
+printf '2.3.0\n' >"$tree/VERSION"
+mkdir -p "$tree/bin"
+printf '#!/bin/sh\n' >"$tree/bin/asvalidation"
+copyright=$tree/pkg/build/root/usr/share/doc/aerospike-asvalidation/copyright
+check mk -s -C pkg BUILD_DISTRO=ubuntu24.04 prep >/dev/null || fail "make -C pkg prep failed"
+opening=$(sed '/^$/q' "$copyright" | tr '\n' ' ')
+for part in aerospike-client-c aerospike-common aerospike-mod-lua secret-agent-client-c \
+	tomlc99 jansson Lua libyaml; do
+	check grep -qF "$part" <<<"$opening" || fail "the license file doesn't open by naming $part"
+done
+for notice in 'Apache License' 'CK Tan' 'Petri Lehtinen' 'Lua.org, PUC-Rio' 'Kirill Simonov'; do
+	check grep -qF "$notice" "$copyright" || fail "the license file doesn't have the notice of $notice"
+done
+for license in "$repo"/LICENSE*; do
+	license=${license##*/}
+	mv "$tree/$license" "$work/license"
+	check mk -s -C pkg BUILD_DISTRO=ubuntu24.04 prep >/dev/null 2>&1 &&
+		fail "make -C pkg prep succeeded without $license"
+	mv "$work/license" "$tree/$license"
 done
 
 echo "test_makefile: $checks checks, $failures failures"

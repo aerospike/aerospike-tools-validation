@@ -12,7 +12,7 @@
 setup() {
   [ "$(uname -s)" = Linux ] || skip "needs GNU ld and readelf"
   SCRIPT="$(cd "$BATS_TEST_DIRNAME/.." && pwd)/build_package.sh"
-  cd "$BATS_TEST_TMPDIR"
+  cd "$BATS_TEST_TMPDIR" || return 1
   export CLIENTREPO="$PWD/client"
   PLATFORM="$(uname -s)-$(uname -m)"
   CLIENT_OBJ="$CLIENTREPO/target/$PLATFORM/obj/aerospike/aerospike.o"
@@ -24,7 +24,8 @@ setup() {
     "${COMMON_LIB%/*}" "${MOD_LUA_LIB%/*}" "${LUA_LIB%/*}"
 }
 
-# compile <part> <output> [cflags...]: a function that needs both checks
+# compile <part> <output> [cflags...]: compiles a function named <part>
+# whose strcpy into a stack buffer needs both checks
 compile() {
   local part="$1" out="$2"
   shift 2
@@ -33,7 +34,8 @@ compile() {
   gcc -O2 -fPIE "$@" -c "parts/$part.c" -o "$out"
 }
 
-# build [bare part] [link flags...]: the tree, hardened but for that part
+# build [bare part] [link flags...]: builds and links the tree, every part
+# hardened but the bare one
 build() {
   local bare="${1:-}" part flags
   shift || true
@@ -63,7 +65,7 @@ C
   ar rcs "$COMMON_LIB" parts/common.o
   ar rcs "$MOD_LUA_LIB" parts/mod_lua.o
   ar rcs "$LUA_LIB" parts/lua.o
-  ar rcs "$CLIENT_LIB" parts/client.o parts/common.o parts/mod_lua.o parts/lua.o
+  ar rcs "$CLIENT_LIB" "$CLIENT_OBJ" parts/common.o parts/mod_lua.o parts/lua.o
   ar rcs libextra.a parts/extra.o
   if [ $# -eq 0 ]; then set -- -pie -Wl,-z,relro,-z,now; fi
   # as the Makefile links it
@@ -71,20 +73,20 @@ C
     "$CLIENT_LIB" "$PWD/libextra.a" -Lsrc/toml -Wl,-l,:libtoml.a
 }
 
-assert_hardening() {
+run_assert_hardening() {
   run bash -c 'source "$1"; { set +x; } 2>/dev/null; assert_hardening' _ "$SCRIPT"
 }
 
-# fails_only <message>...: it failed, with these messages and no other
+# fails_only <message>...: the last run failed with these messages only
 fails_only() {
-  # joined, since set -e is off in here when the caller adds a ||
+  # One && chain, because set -e is off in here when the caller adds a ||
   [ "$status" -ne 0 ] &&
     [ "$(sort <<<"$output")" = "$(printf '%s\n' "$@" | sort)" ]
 }
 
 @test "a hardened build passes, and lists its libraries" {
   build
-  assert_hardening
+  run_assert_hardening
   [ "$status" -eq 0 ]
   local lib
   for lib in "$CLIENT_LIB" "$COMMON_LIB" "$MOD_LUA_LIB" "$LUA_LIB" src/toml/libtoml.a "$PWD/libextra.a"; do
@@ -92,7 +94,7 @@ fails_only() {
   done
 }
 
-@test "the distro's and the compiler's libraries are skipped, but not one built into /usr/lib64" {
+@test "the distro's and the compiler's libraries are skipped, but not one built here" {
   # The paths ld writes, on EL and Amazon Linux first, then on Debian and Ubuntu.
   # install_deps.sh builds /usr/lib64/libyaml.a, and libbuilt.a stands for another
   # built there and linked with -l.
@@ -112,12 +114,15 @@ Archive member included to satisfy reference by file (symbol)
                               obj/conf.o (inflate)
 /usr/lib/gcc/aarch64-linux-gnu/13/libgcc.a(lse-init.o)
                               obj/utils.o (__aarch64_have_lse_atomics)
+/usr/local/lib/x86_64-linux-gnu/libfoo.a(foo.o)
+                              obj/utils.o (foo)
 
 Memory Configuration
 MAP
   run bash -c 'source "$1"; { set +x; } 2>/dev/null; static_libraries map' _ "$SCRIPT"
   [ "$status" -eq 0 ]
   [ "$(sort <<<"$output")" = "$(printf '%s\n' /usr/lib64/libyaml.a /usr/lib64/libbuilt.a \
+    /usr/local/lib/x86_64-linux-gnu/libfoo.a \
     "$COMMON_LIB" "$MOD_LUA_LIB" "$LUA_LIB" | sort)" ]
 }
 
@@ -128,7 +133,7 @@ MAP
   local part
   for part in "${!names[@]}"; do
     build "$part"
-    assert_hardening
+    run_assert_hardening
     fails_only "${names[$part]} has no stack protection" \
       "${names[$part]} isn't built with FORTIFY_SOURCE" || {
       echo "$part: $output"
@@ -139,7 +144,7 @@ MAP
 
 @test "the Secret Agent client needs only stack protection" {
   build sa
-  assert_hardening
+  run_assert_hardening
   fails_only "the Secret Agent client has no stack protection"
 }
 
@@ -148,7 +153,7 @@ MAP
   compile lua parts/lua.o -fstack-protector-strong -U_FORTIFY_SOURCE
   rm "$LUA_LIB"
   ar rcs "$LUA_LIB" parts/lua.o
-  assert_hardening
+  run_assert_hardening
   fails_only "$LUA_LIB isn't built with FORTIFY_SOURCE"
 }
 
@@ -164,7 +169,7 @@ MAP
     { print }' bin/asvalidation.map >map
   grep -q libother map
   mv map bin/asvalidation.map
-  assert_hardening
+  run_assert_hardening
   [ "$status" -eq 0 ]
   [[ "$output" != *libother* ]]
 }
@@ -172,7 +177,9 @@ MAP
 @test "a missing library or object fails" {
   build
   rm "$LUA_LIB" "$CLIENT_OBJ"
-  assert_hardening
+  # what nm reads when it's given no file
+  cp parts/client.o a.out
+  run_assert_hardening
   [ "$status" -ne 0 ]
   [[ "$output" == *"can't read the symbols of $LUA_LIB"* ]]
   [[ "$output" == *"can't read the symbols of the C client"* ]]
@@ -181,36 +188,86 @@ MAP
 @test "a missing or empty linker map fails" {
   build
   : >bin/asvalidation.map
-  assert_hardening
+  run_assert_hardening
   fails_only "libaerospike.a isn't in bin/asvalidation.map" "libtoml.a isn't in bin/asvalidation.map"
 
   rm bin/asvalidation.map
-  assert_hardening
+  run_assert_hardening
   [ "$status" -ne 0 ]
   [[ "$output" == *"libtoml.a isn't in bin/asvalidation.map"* ]]
 }
 
 @test "the binary has to be position independent, with full RELRO" {
   build "" -no-pie -Wl,-z,relro,-z,now
-  assert_hardening
+  run_assert_hardening
   fails_only "asvalidation isn't a position-independent executable"
 
   build "" -pie -Wl,-z,relro,-z,lazy
-  assert_hardening
+  run_assert_hardening
   fails_only "asvalidation isn't linked with full RELRO"
 }
 
-@test "Lua is built before the client, and both get the hardening flags" {
-  run bash -c 'source "$1"; { set +x; } 2>/dev/null; make() { echo "$*"; }; build_client' _ "$SCRIPT"
+@test "a member of libaerospike.a that belongs to no part checked fails" {
+  build
+  compile stray parts/stray.o -fno-stack-protector -U_FORTIFY_SOURCE
+  ar rs "$CLIENT_LIB" parts/stray.o
+  run_assert_hardening
+  fails_only "$CLIENT_LIB has members that belong to no part checked: stray.o"
+}
+
+@test "the C client's modules have to be among the libraries checked" {
+  build
+  # static_libraries, if it lost sight of one
+  run bash -c 'source "$1"; { set +x; } 2>/dev/null
+    eval "all_$(declare -f static_libraries)"
+    static_libraries() { all_static_libraries "$@" | grep -v libmod_lua; }
+    assert_hardening' _ "$SCRIPT"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"the C client's modules aren't all among the libraries to check"* ]]
+  [[ "$output" == *"$CLIENT_LIB has members that belong to no part checked: mod_lua.o"* ]]
+}
+
+# run_build_client [setup]: runs build_client with a make that prints its arguments
+run_build_client() {
+  run bash -c 'source "$1"; { set +x; } 2>/dev/null
+    make() { echo "$*"; }
+    eval "$2"
+    build_client' _ "$SCRIPT" "${1:-}"
   [ "$status" -eq 0 ]
-  [ "${#lines[@]}" -eq 2 ]
-  [[ "${lines[0]}" == "-C $CLIENTREPO/modules/lua "*"-fstack-protector-strong"* ]]
-  [[ "${lines[0]}" != *"-fno-stack-protector"* ]]
+  [ "${#lines[@]}" -eq 3 ]
+}
+
+@test "the client is cleaned, then Lua is built, then the client, with the hardening flags" {
+  run_build_client
+  [ "${lines[0]}" = "-C $CLIENTREPO clean" ]
+
+  # by mod-lua's own rule, with none of its flags repeated here
+  [[ "${lines[1]}" == "-C $CLIENTREPO/modules/mod-lua "* ]]
+  [[ "${lines[1]}" == *" COMMON=$CLIENTREPO/modules/common "* ]]
+  [[ "${lines[1]}" == *" LUAMOD=$CLIENTREPO/modules/lua "* ]]
+  [[ "${lines[1]}" == *" CPPFLAGS=-fstack-protector-strong"* ]]
+  [[ "${lines[1]}" == *" $CLIENTREPO/modules/lua/liblua.a" ]]
+  [[ "${lines[1]}" != *" CFLAGS="* ]]
+  [[ "${lines[1]}" != *"-march"* ]]
+  [[ "${lines[1]}" != *"-mcpu"* ]]
+
   # in CC, which the client passes on to mod-lua
-  [[ "${lines[1]}" == "-C $CLIENTREPO "*"CC=cc -fstack-protector-strong"* ]]
+  [[ "${lines[2]}" == "-C $CLIENTREPO "*"CC=cc -fstack-protector-strong"* ]]
   if grep -q _FORTIFY_SOURCE <<<"$(cc -O2 -dM -E - </dev/null)"; then
     [[ "$output" != *"_FORTIFY_SOURCE"* ]]
   else
     [ "$(grep -c -- -D_FORTIFY_SOURCE=2 <<<"$output")" -eq 2 ]
   fi
+}
+
+# Whatever compiler this host has.
+@test "FORTIFY_SOURCE is added when the compiler doesn't set it, and only then" {
+  local probe='[ "$*" = "-O2 -dM -E -" ] || { echo "cc $*"; exit 1; }'
+
+  run_build_client "cc() { $probe; echo '#define __OPTIMIZE__ 1'; }"
+  [[ "${lines[1]}" == *" CPPFLAGS=-fstack-protector-strong -D_FORTIFY_SOURCE=2 "* ]]
+  [[ "${lines[2]}" == *"CC=cc -fstack-protector-strong -D_FORTIFY_SOURCE=2" ]]
+
+  run_build_client "cc() { $probe; echo '#define _FORTIFY_SOURCE 3'; }"
+  [[ "$output" != *"_FORTIFY_SOURCE"* ]]
 }

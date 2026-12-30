@@ -1,4 +1,4 @@
-// Copyright 2026 Aerospike
+// Copyright 2019 Aerospike
 // SPDX-License-Identifier: Apache-2.0
 
 // Differential tests: cdt_walk() against two existing implementations on

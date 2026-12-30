@@ -5,10 +5,9 @@
 # and signs packages for 9 distros x 2 arches.
 #
 # This exercises both packaging paths (dpkg-deb on Ubuntu, rpmbuild on EL) on
-# amd64. The macOS package is for local development only, and no workflow
-# builds it. tests.yml verifies
-# the binary build via `make`; this adds the *packaging* step
-# (install_deps -> make -> make -C pkg).
+# amd64, and rpmbuild on arm64 too. The macOS package is for local development
+# only, and no workflow builds it. tests.yml verifies the binary build via
+# `make`; this adds the *packaging* step (install_deps -> make -> make -C pkg).
 
 name: Build check (installer)
 
@@ -117,18 +116,19 @@ jobs:
           echo "OK: deb names carry the dpkg architecture, rpm names the uname one"
 
   installer-build:
-    name: Build .${{ matrix.pkg }} (${{ matrix.distro }}, amd64)
-    runs-on: ubuntu-24.04
+    name: Build .${{ matrix.pkg }} (${{ matrix.distro }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     container: ${{ matrix.container }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { distro: ubuntu24.04, container: 'ubuntu:noble-20251013',      pkg: deb }
-          - { distro: ubuntu26.04, container: 'ubuntu:resolute-20260421',   pkg: deb }
-          - { distro: el8,         container: 'redhat/ubi8:8.10',           pkg: rpm }
-          - { distro: el9,         container: 'redhat/ubi9:9.6',            pkg: rpm }
-          - { distro: el10,        container: 'redhat/ubi10:10.0',          pkg: rpm }
+          - { distro: ubuntu24.04, arch: amd64, container: 'ubuntu:noble-20251013',      pkg: deb, prebuilt_client: true }
+          - { distro: ubuntu26.04, arch: amd64, container: 'ubuntu:resolute-20260421',   pkg: deb }
+          - { distro: el8,         arch: amd64, container: 'redhat/ubi8:8.10',           pkg: rpm }
+          - { distro: el9,         arch: amd64, container: 'redhat/ubi9:9.6',            pkg: rpm }
+          - { distro: el10,        arch: amd64, container: 'redhat/ubi10:10.0',          pkg: rpm }
+          - { distro: el9,         arch: arm64, container: 'redhat/ubi9:9.6',            pkg: rpm }
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
@@ -175,6 +175,29 @@ jobs:
           source .github/bin/install_deps.sh
           "install_deps_${{ matrix.distro }}"
 
+      # Lua is built by mod-lua's own rule, whose flags turn stack protection off.
+      # The compiler goes by the last option, so ours have to come after them.
+      - name: Check the order of Lua's compiler flags
+        run: |
+          set -euo pipefail
+          source .github/bin/build_package.sh
+          { set +x; } 2>/dev/null
+          export CLIENTREPO="$PWD/client"
+          # Prints what build_client's Lua build would run, and skips the rest.
+          make() { case "$*" in *liblua.a) command make -n "$@" ;; esac; }
+          compiles=$(build_client | grep -E -- ' -c .*\.c$')
+          wc -l <<<"${compiles}"
+          if grep -vE -- '-fno-stack-protector .*-fstack-protector-strong' <<<"${compiles}"; then
+            echo "::error::These Lua files would be compiled without stack protection." >&2
+            exit 1
+          fi
+
+      # A tree that was built by hand: the package build has to rebuild it with
+      # the hardening flags, or its own check fails.
+      - name: Build the C client without the hardening flags
+        if: matrix.prebuilt_client
+        run: make -C client -j"$(nproc)"
+
       # Every image's own default is SHA-256, which would hide a spec that no
       # longer sets it. With MD5 as the default, the install tests catch that.
       - name: Make MD5 the default for the rpm's file digests
@@ -207,26 +230,27 @@ jobs:
       - name: Upload the package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: check-${{ matrix.distro }}
+          name: check-${{ matrix.distro }}-${{ matrix.arch }}
           path: target/packages/*.${{ matrix.pkg }}
           retention-days: 1
 
   # Installs each package in a fresh container, which has no build
-  # dependencies, and checks that it declares the OpenSSL it loads.
+  # dependencies, and checks that it declares the OpenSSL and zlib it loads.
   installer-install:
-    name: Install .${{ matrix.pkg }} (${{ matrix.distro }}, amd64)
+    name: Install .${{ matrix.pkg }} (${{ matrix.distro }}, ${{ matrix.arch }})
     needs: installer-build
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     container: ${{ matrix.container }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { distro: ubuntu24.04, container: 'ubuntu:noble-20251013',      pkg: deb }
-          - { distro: ubuntu26.04, container: 'ubuntu:resolute-20260421',   pkg: deb }
-          - { distro: el8,         container: 'redhat/ubi8:8.10',           pkg: rpm }
-          - { distro: el9,         container: 'redhat/ubi9:9.6',            pkg: rpm }
-          - { distro: el10,        container: 'redhat/ubi10:10.0',          pkg: rpm }
+          - { distro: ubuntu24.04, arch: amd64, container: 'ubuntu:noble-20251013',      pkg: deb }
+          - { distro: ubuntu26.04, arch: amd64, container: 'ubuntu:resolute-20260421',   pkg: deb }
+          - { distro: el8,         arch: amd64, container: 'redhat/ubi8:8.10',           pkg: rpm }
+          - { distro: el9,         arch: amd64, container: 'redhat/ubi9:9.6',            pkg: rpm }
+          - { distro: el10,        arch: amd64, container: 'redhat/ubi10:10.0',          pkg: rpm }
+          - { distro: el9,         arch: arm64, container: 'redhat/ubi9:9.6',            pkg: rpm }
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
@@ -239,7 +263,7 @@ jobs:
       - name: Download the package
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: check-${{ matrix.distro }}
+          name: check-${{ matrix.distro }}-${{ matrix.arch }}
           path: packages
 
       - name: Install the package
@@ -271,7 +295,25 @@ jobs:
           "/tmp/bats-core-${BATS_VERSION}/install.sh" /usr/local
 
       - name: Verify installation
+        env:
+          EXPECTED_PKG: ${{ matrix.pkg }}
         run: bats .github/bin/test/test_execute.bats
+
+      # The tests of the package must fail, not skip, when they can't find the
+      # package they were told about, or when EXPECTED_PKG came out empty.
+      - name: Check that the package tests can't skip
+        run: |
+          set -euo pipefail
+          for expected in "${{ matrix.pkg == 'deb' && 'rpm' || 'deb' }}" ""; do
+            if out=$(EXPECTED_PKG="${expected}" bats --tap .github/bin/test/test_execute.bats); then
+              echo "::error::test_execute.bats passed with EXPECTED_PKG='${expected}'" >&2
+              exit 1
+            fi
+            for name in "asvalidation loads the host's OpenSSL and zlib" "the rpm's file digests are SHA-256"; do
+              grep -qE "^not ok [0-9]+ ${name}" <<<"${out}" \
+                || { echo "::error::'${name}' didn't fail with EXPECTED_PKG='${expected}':" >&2; echo "${out}" >&2; exit 1; }
+            done
+          done
 
   fips:
     name: FIPS e2e (el9 rpm)
@@ -311,10 +353,10 @@ jobs:
       - name: Build C client
         run: make -C client -j"$(nproc)"
 
-      - name: Download the el9 rpm
+      - name: Download the el9 amd64 rpm
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: check-el9
+          name: check-el9-amd64
           path: packages
 
       - name: Run the FIPS e2e

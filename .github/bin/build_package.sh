@@ -54,24 +54,24 @@ function assert_system_openssl() {
 # Builds the C client, which parses all the server sends, with the hardening that
 # asvalidation's own code gets.
 function build_client() {
-	# Ubuntu's compiler sets _FORTIFY_SOURCE, to 3, at -O2 by itself, and a -D
-	# would lower it to 2; EL's, Amazon Linux's and Debian's don't set it.
+	# Ubuntu's compiler sets _FORTIFY_SOURCE at -O2 by itself (2 on 22.04, 3 from
+	# 24.04, which a -D would lower), and EL's, Amazon Linux's and Debian's don't.
 	local hardening="-fstack-protector-strong"
 
 	if ! grep -q _FORTIFY_SOURCE <<<"$(cc -O2 -dM -E - </dev/null)"; then
 		hardening+=" -D_FORTIFY_SOURCE=2"
 	fi
 
-	# mod-lua's build compiles Lua with -fno-stack-protector, but only when
-	# there's no liblua.a yet. So build it first, with the flags of mod-lua's
-	# project/modules.mk apart from that one.
-	local lua_flags="-Wall -O2 -std=c99 -DLUA_USE_LINUX -fPIC -fno-common -g"
+	# Neither make below rebuilds what was built with other flags.
+	make -C "$CLIENTREPO" clean
 
-	case "$(uname -m)" in
-	x86_64) lua_flags+=" -march=nocona" ;;
-	aarch64) lua_flags+=" -mcpu=neoverse-n1" ;;
-	esac
-	make -C "$CLIENTREPO/modules/lua" -j"$(nproc)" CFLAGS="$lua_flags $hardening" a
+	# mod-lua compiles Lua with -fno-stack-protector. So build liblua.a first, by
+	# mod-lua's own rule, with the hardening in CPPFLAGS: make puts those after
+	# mod-lua's CFLAGS, and the compiler goes by the last option. The client's
+	# build then keeps this liblua.a.
+	make -C "$CLIENTREPO/modules/mod-lua" -j"$(nproc)" \
+		COMMON="$CLIENTREPO/modules/common" LUAMOD="$CLIENTREPO/modules/lua" \
+		CPPFLAGS="$hardening" "$CLIENTREPO/modules/lua/liblua.a"
 
 	# In CC rather than EXT_CFLAGS: the client gives mod-lua an EXT_CFLAGS of its
 	# own in place of the caller's (CLIENT-6326).
@@ -136,17 +136,31 @@ function static_libraries() {
 	} |
 		# gcc finds a -l library as /usr/lib/gcc/<arch>/<n>/../../../../lib64/libx.a
 		sed -E -e ':up' -e 's#/[^/]*[^/.]/\.\./#/#' -e 't up' |
-		grep -vE '/[a-z0-9_]+-linux-gnu/|/lib/gcc/|/lib[a-z]+_nonshared\.a$' | sort -u
+		grep -vE '^(/usr)?/lib/([a-z0-9_]+-linux-gnu|gcc)/|^(/usr)?/lib64/lib[a-z]+_nonshared\.a$' | sort -u
 }
 
-# Fails, naming the part, unless its objects or libraries have stack protection
-# and FORTIFY_SOURCE checks. The compiler adds them only to functions that need
-# them, so one object with each is enough: a part is built with one set of flags.
+# assert_part_hardened [--stack-only] <part> <file>...: fails, naming the part,
+# unless its objects or libraries have stack protection and FORTIFY_SOURCE checks.
+# --stack-only skips the FORTIFY_SOURCE check. The compiler adds the checks only to
+# functions that need them, so one object with each is enough: a part is built
+# with one set of flags.
 function assert_part_hardened() {
+	local stack_only=0
+
+	if [ "$1" = --stack-only ]; then
+		stack_only=1
+		shift
+	fi
+
 	local part="$1"
 	local symbols fail=0
 	shift
 
+	# With no file, nm would read ./a.out.
+	if [ $# -eq 0 ]; then
+		echo "can't read the symbols of $part: it has no objects" >&2
+		return 1
+	fi
 	if ! symbols=$(nm -u "$@" | sed -nE 's/^ +U (__stack_chk_fail|__[a-z_]+_chk)$/\1/p' | sort -u); then
 		echo "can't read the symbols of $part" >&2
 		return 1
@@ -155,8 +169,7 @@ function assert_part_hardened() {
 		echo "$part has no stack protection" >&2
 		fail=1
 	fi
-	# At level 2 the Secret Agent client makes no call that FORTIFY_SOURCE can check.
-	if [ "$part" != "the Secret Agent client" ] && ! grep -q '_chk$' <<<"$symbols"; then
+	if [ "$stack_only" -eq 0 ] && ! grep -q '_chk$' <<<"$symbols"; then
 		echo "$part isn't built with FORTIFY_SOURCE" >&2
 		fail=1
 	fi
@@ -169,6 +182,7 @@ function assert_part_hardened() {
 function assert_hardening() {
 	local bin="bin/asvalidation"
 	local header segments dynamic libraries lib own client fail=0
+	local client_lib modules unchecked
 
 	header=$(readelf -hW "$bin")
 	segments=$(readelf -lW "$bin")
@@ -189,7 +203,8 @@ function assert_hardening() {
 	mapfile -t own < <(find obj -name '*.o' ! -name 'sa_*' ! -name 'jansson_*')
 	mapfile -t client < <(find "$CLIENTREPO/target/$(uname -s)-$(uname -m)/obj" -name '*.o')
 	assert_part_hardened "asvalidation's own code" "${own[@]}" || fail=1
-	assert_part_hardened "the Secret Agent client" obj/sa_*.o || fail=1
+	# At level 2 the Secret Agent client makes no call that FORTIFY_SOURCE can check.
+	assert_part_hardened --stack-only "the Secret Agent client" obj/sa_*.o || fail=1
 	assert_part_hardened jansson obj/jansson_*.o || fail=1
 	assert_part_hardened "the C client" "${client[@]}" || fail=1
 
@@ -204,6 +219,26 @@ function assert_hardening() {
 	for lib in $libraries; do
 		assert_part_hardened "$lib" "$lib" || fail=1
 	done
+
+	# libaerospike.a passes when any of its members has the checks. So each has to
+	# belong to a part checked above: the client's own objects or its modules.
+	client_lib=$(grep '/libaerospike\.a$' <<<"$libraries" || true)
+	mapfile -t modules < <(grep -E '/(libaerospike-common|libmod_lua|liblua)\.a$' <<<"$libraries")
+	if [ "${#modules[@]}" -ne 3 ]; then
+		echo "the C client's modules aren't all among the libraries to check: ${modules[*]}" >&2
+		fail=1
+	fi
+	if [ -n "$client_lib" ]; then
+		unchecked=$(comm -23 <(ar t "$client_lib" | sort -u) \
+			<({
+				[ "${#client[@]}" -eq 0 ] || basename -a "${client[@]}"
+				for lib in "${modules[@]}"; do ar t "$lib"; done
+			} | sort -u))
+		if [ -n "$unchecked" ]; then
+			echo "$client_lib has members that belong to no part checked:" $unchecked >&2
+			fail=1
+		fi
+	fi
 
 	if [ "$fail" -eq 0 ]; then
 		echo "hardened: asvalidation, the Secret Agent client, jansson, the C client and" $libraries

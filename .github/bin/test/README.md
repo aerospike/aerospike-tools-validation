@@ -11,12 +11,12 @@ Both printed lines are compared. `print_version()` splits the embedded string on
 line at all. Asserting the `Build` line is what catches a stale rc binary inside a later
 rc's package, where the two differ only by the iteration.
 
-It also checks that asvalidation loads `libssl` and `libcrypto` from a host package that its
-own package depends on, and that the rpm's file digests are SHA-256, since a host in FIPS
+It also checks that asvalidation loads `libssl`, `libcrypto` and `libz` from host packages that
+its own package depends on, and that the rpm's file digests are SHA-256, since a host in FIPS
 mode can't install one with MD5 digests. The Docker image run skips both checks, and the
 debs skip the second. `build-check.yml` runs the file on every pull request too, for five
-distros on amd64. That workflow makes MD5 the default when it builds the rpms, so the
-digest check fails unless the spec sets SHA-256.
+distros on amd64 and one on arm64. That workflow makes MD5 the default when it builds the
+rpms, so the digest check fails unless the spec sets SHA-256.
 
 ```
 bats .github/bin/test/test_execute.bats
@@ -30,6 +30,15 @@ rather than testing against whatever it was handed.
 
 ```
 EXPECTED_VERSION=2.3.0-abc123def bats .github/bin/test/test_execute.bats
+```
+
+It also accepts `EXPECTED_PKG`, `deb` or `rpm`, the kind of package asvalidation was
+installed from. Without it, the package checks skip when they find no package, as in the
+Docker image run. With it, they fail instead, and an empty value is an error. Both
+workflows set it.
+
+```
+EXPECTED_PKG=rpm bats .github/bin/test/test_execute.bats
 ```
 
 `pkg_release.bats` (the rcN to iteration fold), `build_package.bats` (the check that

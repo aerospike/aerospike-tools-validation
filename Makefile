@@ -21,8 +21,8 @@ CC := cc
 
 # src/flags.c is only preprocessed: no file is written to /tmp or run.
 DWARF := $(shell $(CC) -E -P src/flags.c)
-# Ubuntu's compiler sets _FORTIFY_SOURCE, to 3, at -O2 by itself, and a -D
-# would lower it to 2.
+# Ubuntu's compiler sets _FORTIFY_SOURCE at -O2 by itself (2 on 22.04, 3 from
+# 24.04), and a -D could lower it.
 FORTIFY := $(if $(findstring _FORTIFY_SOURCE,$(shell $(CC) -O2 -dM -E - \
 		</dev/null 2>/dev/null)),,-D_FORTIFY_SOURCE=2)
 CFLAGS := -std=gnu99 $(DWARF) -O2 -fno-common -fno-strict-aliasing \
@@ -355,7 +355,7 @@ e2e-images:
 bench: all $(DIR_TEST_BIN)/bench_load
 	test/bench/run.sh $(BENCH_ARGS)
 
-# build_package.sh reads the static libraries that asvalidation links from the map.
+# build_package.sh reads this map for the static libraries that asvalidation links.
 ifeq ($(OS), Linux)
   MAP_FLAGS := -Wl,-Map=$(BACKUP).map
 endif
