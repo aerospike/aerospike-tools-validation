@@ -3,7 +3,7 @@
 
 // Tests of the client config that --tls-name and --prefer-racks set up: the
 // default TLS name goes on each host that doesn't give one, and the rack IDs
-// are added in order, or refused.
+// are added in order, or refused. And of the user agent that the client sends.
 
 #include <stdio.h>
 #include <string.h>
@@ -12,6 +12,10 @@
 #include <aerospike/as_host.h>
 
 #include <utils.h>
+
+// The client's name and version in the user agent, defined in the C client.
+extern char *aerospike_client_language;
+extern char *aerospike_client_version;
 
 static uint32_t g_checks;
 static uint32_t g_failures;
@@ -125,12 +129,59 @@ test_client_options(void)
 	as_config_destroy(&c);
 }
 
+// The user agent as the C client makes it, for a user, or none with "".
+static void
+check_user_agent(const char *version, const char *user, as_auth_mode mode,
+		const char *want)
+{
+	as_config c;
+	char got[256];
+
+	as_config_init(&c);
+	c.auth_mode = mode;
+	snprintf(c.user, sizeof(c.user), "%s", user);
+	set_user_agent(&c, version);
+	snprintf(got, sizeof(got), "1,%s-%s,%s", aerospike_client_language,
+			aerospike_client_version, c.app_id != NULL ? c.app_id : "NULL");
+	expect(strcmp(got, want) == 0, "user agent", got);
+	expect(strlen(got) <= 63, "user agent of at most 63 bytes", got);
+	expect(strcmp(c.user, user) == 0, "user agent leaves the user", c.user);
+	as_config_destroy(&c);
+}
+
+static void
+test_user_agent(void)
+{
+	check_user_agent("3.0.0", "", AS_AUTH_INTERNAL,
+			"1,asvalidation-3.0.0,unknown");
+	check_user_agent("3.0.0-rc3", "alice", AS_AUTH_INTERNAL,
+			"1,asvalidation-3.0.0,alice");
+	check_user_agent("3.0.0-rc3-4-gabc1234", "alice", AS_AUTH_EXTERNAL,
+			"1,asvalidation-3.0.0,alice");
+	// The server takes the user from the certificate.
+	check_user_agent("3.0.0", "alice", AS_AUTH_PKI,
+			"1,asvalidation-3.0.0,unknown");
+
+	// 42 bytes are left for the user.
+	check_user_agent("3.0.0", "u23456789012345678901234567890123456789012",
+			AS_AUTH_INTERNAL,
+			"1,asvalidation-3.0.0,u23456789012345678901234567890123456789012");
+	check_user_agent("3.0.0", "u234567890123456789012345678901234567890123",
+			AS_AUTH_INTERNAL,
+			"1,asvalidation-3.0.0,u23456789012345678901234567890123456789012");
+	// A two-byte character that the cut would split is left out.
+	check_user_agent("3.0.0", "u2345678901234567890123456789012345678901\xc3\xa9",
+			AS_AUTH_INTERNAL,
+			"1,asvalidation-3.0.0,u2345678901234567890123456789012345678901");
+}
+
 int
 main(void)
 {
 	test_default_tls_name();
 	test_rack_ids();
 	test_client_options();
+	test_user_agent();
 
 	printf("test_hosts: %u checks, %u failures\n", g_checks, g_failures);
 

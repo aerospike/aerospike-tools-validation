@@ -197,6 +197,12 @@ Default number of partitions to scan: 0 to 4095: all partitions.
 | `-S` or `--services-alternate`                                     | false            | Connect to each node's [`alternate-access-address`](https://aerospike.com/docs/server/reference/configuration?context=all&version=7#network__alternate-access-address). Every node must have one, or asvalidation exits with code 1. |
 | `--prefer-racks RACKID1,...`                                       | disabled         | A comma-separated list of rack IDs to read from, in order of preference: each partition is read from a node on the first listed rack that holds it, and from another node if none does. This limits cross-datacenter traffic. Cannot be combined with `-l`, which scans the nodes it names. |
 
+asvalidation tells each server which client it is, from Aerospike Database 8.1
+on: `asvalidation-3.0.0` with the user name from `-U`, or `unknown` when there is
+none, as with PKI. `show user-agents` in asadm lists it while asvalidation is
+connected. A long user name is cut there, so that the server accepts it; the
+login isn't affected.
+
 ### Output options
 
 | Option | Default | Description|

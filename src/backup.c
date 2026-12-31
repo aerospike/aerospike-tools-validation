@@ -2472,6 +2472,8 @@ main(int32_t argc, char **argv)
 		goto cleanup2;
 	}
 
+	set_user_agent(&as_conf, TOOL_VERSION);
+
 	memcpy(&as_conf.tls, &conf.tls, sizeof(as_config_tls));
 	memset(&conf.tls, 0, sizeof(conf.tls));
 
