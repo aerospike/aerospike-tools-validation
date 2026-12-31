@@ -212,6 +212,63 @@ check_unwritable_report() {
 	[ ! -e "$dir/report.ndjson" ] || fail "unwritable -o: the report was created"
 }
 
+# The user agents of the server's open connections, decoded, one per line.
+user_agents() {
+	docker exec "$name" asinfo -v user-agents 2>/dev/null | tr ';' '\n' |
+		sed -n 's/^user-agent=\(.*\):count=.*/\1/p' |
+		while read -r agent; do
+			printf '%s' "$agent" | openssl base64 -d -A
+			echo
+		done
+}
+
+# The server lists asvalidation under its own name and version, with the user
+# it logs in as, or "unknown" for none. A user agent has at most 63 bytes, so
+# the longest user name is cut there. With "users", for an Enterprise server,
+# which takes any user when it has no access control; a Community one takes
+# none: check_user_agent version [users]
+check_user_agent() {
+	local version longest user want n=0 seen=$work/user-agents pids=() rc=0
+	local users=("")
+
+	version=$(run bin/asvalidation --version | sed -n 's/^Version //p')
+	longest=$(printf 'u%.0s' $(seq 1 63))
+	[ "${2:-}" != users ] || users+=(alice "$longest")
+	rm -f "$work"/agent-?.log
+	: >"$seen"
+
+	# Slow enough that the server, which updates its list once a second, has
+	# each connection on it.
+	for user in "${users[@]}"; do
+		n=$((n + 1))
+		run bin/asvalidation -h "$host" -n test -o "$work/agent-$n.ndjson" -r \
+			--no-config-file --max-records 500 -L 100 ${user:+-U "$user" -Psecret} \
+			>"$work/agent-$n.log" 2>&1 &
+		pids+=($!)
+	done
+
+	while kill -0 "${pids[@]}" 2>/dev/null; do
+		user_agents >>"$seen" || true
+		sleep 0.3
+	done
+
+	for n in "${!pids[@]}"; do
+		wait "${pids[$n]}" || { rc=$?; tail -3 "$work/agent-$((n + 1)).log"; }
+	done
+
+	echo "$1 user agents: $(sort -u "$seen" | grep -c ',asvalidation-') of asvalidation's"
+	[ "$rc" = 0 ] || fail "user agent: exit code $rc, expected 0"
+
+	for user in "${users[@]}"; do
+		want=$(printf '1,asvalidation-%s,%s' "$version" "${user:-unknown}" | head -c 63)
+		grep -qxF "$want" "$seen" ||
+			fail "user agent: the server didn't list $want, but $(sort -u "$seen" | tr '\n' ' ')"
+	done
+
+	! grep -q 'user-agent-set' "$work"/agent-?.log ||
+		fail "user agent: refused: $(grep -h -m 1 'user-agent-set' "$work"/agent-?.log | head -1)"
+}
+
 check_small_stack() {
 	local rc=0
 
@@ -481,6 +538,7 @@ check_small_stack 8.1
 check_sampling 8.1
 check_partitions 8.1
 check_recheck 8.1
+check_user_agent 8.1
 
 upgrade "$image_821" 8.2.1
 check 8.2.1
@@ -490,6 +548,7 @@ check_stdout 8.2.1
 check_terminal 8.2.1
 check_services_alternate 8.2.1
 check_unwritable_report 8.2.1
+check_user_agent 8.2.1 users
 
 if [ "$failures" -ne 0 ]; then
 	echo "e2e: $failures failure(s)"

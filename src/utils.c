@@ -12,6 +12,11 @@
 #define MUTEX_INIT PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP   ///< Mutex initializer on Linux.
 #endif
 
+/// The client's name and version in the user agent it sends to each server.
+/// Defined in the C client, but in none of its headers.
+extern char *aerospike_client_language;
+extern char *aerospike_client_version;
+
 static pthread_mutex_t mutex = MUTEX_INIT;                  ///< Mutex used by safe_lock()
                                                             ///  and safe_unlock().
 bool verbose = false;                                       ///< Enables verbose logging.
@@ -415,6 +420,27 @@ safe_unlock(void)
 	}
 }
 
+/// How many bytes of 's' to keep for at most 'max', cut at the start of a
+/// UTF-8 character.
+static int
+utf8_cut(const char *s, size_t max)
+{
+	size_t len = strnlen(s, max + 1);
+
+	if (len <= max) {
+		return (int)len;
+	}
+
+	len = max;
+
+	// Back up over the continuation bytes of a character the cut would split.
+	while (len > 0 && ((uint8_t)s[len] & 0xc0) == 0x80) {
+		len--;
+	}
+
+	return (int)len;
+}
+
 ///
 /// Turns a string of digits into an unsigned 64-bit value.
 ///
@@ -426,20 +452,7 @@ safe_unlock(void)
 int
 err_name_len(const char *s)
 {
-	size_t len = strnlen(s, ERR_NAME_MAX + 1);
-
-	if (len <= ERR_NAME_MAX) {
-		return (int)len;
-	}
-
-	len = ERR_NAME_MAX;
-
-	// Back up over the continuation bytes of a character the cut would split.
-	while (len > 0 && ((uint8_t)s[len] & 0xc0) == 0x80) {
-		len--;
-	}
-
-	return (int)len;
+	return utf8_cut(s, ERR_NAME_MAX);
 }
 
 const char *
@@ -1145,6 +1158,41 @@ set_client_options(as_config *as_conf, as_policy_scan *policy,
 		parse_rack_ids(prefer_racks, as_conf);
 		policy->replica = AS_POLICY_REPLICA_PREFER_RACK;
 	}
+}
+
+///
+/// Has the client send each server "1,asvalidation-<version>,<user>" as its
+/// user agent, in place of "1,c-<client version>,<user>". The user is the one
+/// as_conf logs in with, or "unknown" for none, as with PKI, where the server
+/// takes the user from the certificate.
+///
+/// Replaces aerospike_client_version, so print that before.
+///
+/// @param as_conf       The client configuration, with its user and auth mode.
+/// @param tool_version  This tool's version. What follows its first "-" is the
+///                      build, and isn't sent.
+///
+void
+set_user_agent(as_config *as_conf, const char *tool_version)
+{
+	static char version[32];
+	char user[AS_USER_SIZE] = "unknown";
+
+	snprintf(version, sizeof(version), "%.*s",
+			(int)strcspn(tool_version, "-"), tool_version);
+	aerospike_client_language = "asvalidation";
+	aerospike_client_version = version;
+
+	if (as_conf->user[0] != 0 && as_conf->auth_mode != AS_AUTH_PKI) {
+		// The server refuses a longer user agent, and the client would log
+		// that and send it again each second.
+		size_t used = strlen("1,asvalidation-,") + strlen(version);
+
+		snprintf(user, sizeof(user), "%.*s",
+				utf8_cut(as_conf->user, USER_AGENT_MAX - used), as_conf->user);
+	}
+
+	as_config_set_app_id(as_conf, user);
 }
 
 ///

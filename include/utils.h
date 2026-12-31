@@ -107,6 +107,12 @@ extern bool check_set_list_servers(aerospike *as,
 extern void set_default_tls_name(as_config *as_conf, const char *tls_name);
 extern void set_client_options(as_config *as_conf, as_policy_scan *policy,
 		const char *tls_name, const char *prefer_racks);
+
+/// The longest user agent a server takes: 84 characters in base64, of the 87
+/// that fit its buffer.
+#define USER_AGENT_MAX 63
+
+extern void set_user_agent(as_config *as_conf, const char *tool_version);
 extern void format_eta(int32_t seconds, char *buffer, size_t size);
 extern void get_node_names(as_cluster *clust, node_spec *node_specs, uint32_t n_node_specs,
 		char (**node_names)[][AS_NODE_NAME_SIZE], uint32_t *n_node_names);
